@@ -133,14 +133,19 @@ static int nitems;
 static part_t ptab[BLK_MAX][4];
 static bool has_mbr[BLK_MAX];
 static bool gpt_disk[BLK_MAX];               /* Setup will replace it with MBR */
+/* CD/DVD drives are not places to install to: Setup lists only the other disks, numbered from 0
+ * among themselves as Windows Setup does */
+static bool hard_disk(int d) { blkdev_t *dv = blk_get(d); return dv && !dv->optical; }
+static int hard_disks(void) { int n = 0; for (int d = 0; d < blk_count() && d < BLK_MAX; d++) n += hard_disk(d); return n; }
+static int disk_no(int d) { int n = 0; for (int i = 0; i < d; i++) n += hard_disk(i); return n; }
 static void disk_desc(int d, char *b, int n) {
     blkdev_t *dv = blk_get(d);
     uint64_t mb = (dv->total_sectors ? dv->total_sectors : dv->sectors) / 2048;
     if (mb >= 1024 * 1024)
-        snprintf(b, n, "%llu GB Disk %d at Id %d on bus %d on %s [%s]", (unsigned long long)(mb / 1024), d, dv->id, dv->busno, dv->driver,
+        snprintf(b, n, "%llu GB Disk %d at Id %d on bus %d on %s [%s]", (unsigned long long)(mb / 1024), disk_no(d), dv->id, dv->busno, dv->driver,
                  gpt_disk[d] ? "GPT -> MBR" : "MBR");
     else
-        snprintf(b, n, "%llu MB Disk %d at Id %d on bus %d on %s [%s]", (unsigned long long)mb, d, dv->id, dv->busno, dv->driver,
+        snprintf(b, n, "%llu MB Disk %d at Id %d on bus %d on %s [%s]", (unsigned long long)mb, disk_no(d), dv->id, dv->busno, dv->driver,
                  gpt_disk[d] ? "GPT -> MBR" : "MBR");
 }
 static void part_desc(item_t *it, char *b, int n) {
@@ -158,6 +163,7 @@ static void build_items(void) {
     char letter = 'C';
     for (int d = 0; d < blk_count() && d < BLK_MAX; d++) {
         blkdev_t *dv = blk_get(d);
+        if (!hard_disk(d)) continue;
         items[nitems++] = (item_t){ .kind = IT_DISK, .disk = d };
         has_mbr[d] = mbr_read(dv, ptab[d]);
         gpt_disk[d] = false;
@@ -552,7 +558,7 @@ static bool do_install(int disk, int slot, int mode) {
     if (gui_setup) gui_setup_progress("Saving settings...", 100, NULL);
     else { ts_progress(16, "Setup is installing the boot loader...", 100, TS_YEL); ts_present(); }
     if (!ok) { message_screen("Setup could not write the boot loader to the disk.\n\nPress ENTER to return.", "ENTER=Continue"); return false; }
-    klog("setup: installed to disk %d partition %d (serial %08x)", disk, slot + 1, serial);
+    klog("setup: installed to disk %d partition %d (serial %08x)", disk_no(disk), slot + 1, serial);
     return true;
 }
 
@@ -627,7 +633,7 @@ static void setup_text_body(bool from_desktop) {
         if (k == KEY_ENTER) break;
         if (k == KEY_F3 && confirm_quit()) { quit_setup(); return; }
     }
-    if (!blk_count()) {
+    if (!hard_disks()) {
         ts_begin("F3=Quit", NULL);
         if (blk_failed[0]) {
             char m[600];
@@ -1217,7 +1223,7 @@ static void sg_disk(window_t *w) {
             blkdev_t *dv = blk_get(it->disk);
             char sz[32], t[32], line[220];
             sg_mb((dv->total_sectors ? dv->total_sectors : dv->sectors) / 2048, sz, sizeof sz);
-            snprintf(t, sizeof t, "Disk %d", it->disk);
+            snprintf(t, sizeof t, "Disk %d", disk_no(it->disk));
             snprintf(line, sizeof line, "%s  -  %s  -  %s%s", dv->model, dv->driver,
                      gpt_disk[it->disk] ? "GPT partition table (will be replaced)" : has_mbr[it->disk] ? "MBR partition table" : "no partition table",
                      dv->total_sectors > dv->sectors ? "  -  2 TiB addressable" : "");
@@ -1271,10 +1277,10 @@ static void sg_disk(window_t *w) {
         char b[240];
         if (it->kind == IT_FREE) {
             char sz[32]; sg_mb(it->sectors / 2048, sz, sizeof sz);
-            snprintf(b, sizeof b, "Selected: Disk %d, unpartitioned space, %s", it->disk, sz);
+            snprintf(b, sizeof b, "Selected: Disk %d, unpartitioned space, %s", disk_no(it->disk), sz);
         } else {
             char sz[32]; sg_mb(it->sectors / 2048, sz, sizeof sz);
-            snprintf(b, sizeof b, "Selected: Disk %d, %c:, Partition %d, %s, %s%s", it->disk, it->letter, it->slot + 1,
+            snprintf(b, sizeof b, "Selected: Disk %d, %c:, Partition %d, %s, %s%s", disk_no(it->disk), it->letter, it->slot + 1,
                      it->fat ? (it->fskind == FS_NTFS ? "NTFS" : "FAT32") : "not formatted", sz, it->fat ? "" : " (will be formatted)");
         }
         draw_text_ellipsis(s, FONT_UI, bx, sy, bw - 190, b, BLACK);
@@ -1304,7 +1310,7 @@ static void sg_confirm(window_t *w) {
     char sz[32], b[260];
     sg_mb(it->sectors / 2048, sz, sizeof sz);
     draw_text(s, FONT_UI_BOLD, bx, y, "Install to", BLACK); y += 20;
-    snprintf(b, sizeof b, "Disk %d, Partition %d (%c:)  -  %s", it->disk, it->slot + 1, it->letter, sz);
+    snprintf(b, sizeof b, "Disk %d, Partition %d (%c:)  -  %s", disk_no(it->disk), it->slot + 1, it->letter, sz);
     draw_text(s, FONT_LARGE, bx + 12, y, b, HEX(0x1E3287)); y += 28;
     snprintf(b, sizeof b, "%s, %s, %s", dv->model, dv->driver, gpt_disk[it->disk] ? "GPT (will become MBR)" : has_mbr[it->disk] ? "MBR" : "no table");
     draw_text_ellipsis(s, FONT_UI, bx + 12, y, bw - 12, b, HEX(0x505050)); y += 26;
@@ -1377,7 +1383,7 @@ static void sg_new_partition(void) {
     bool capped = false;
     if (bootinfo.is_efi && secs > 100u * 1024 * 2048) { secs = 100u * 1024 * 2048; capped = true; }
     char sz[32], q[360]; sg_mb(secs / 2048, sz, sizeof sz);
-    snprintf(q, sizeof q, "Create a %s partition on Disk %d?%s%s", sz, disk,
+    snprintf(q, sizeof q, "Create a %s partition on Disk %d?%s%s", sz, disk_no(disk),
              capped ? "\n\nThe FAT32 system partition is limited to 100 GB; the rest of the disk stays unpartitioned." : "",
              gpt_disk[disk] ? "\n\nThis disk uses GPT. Creating the partition writes a new MBR table and erases every existing partition on this disk." : "");
     if (!gui_confirm("Create partition", q, "Create", "Cancel")) return;
@@ -1395,7 +1401,7 @@ static void sg_delete_partition(void) {
     if (SG.sel < 0 || items[SG.sel].kind != IT_PART) return;
     item_t it = items[SG.sel];
     char sz[32], q[360]; sg_mb(it.sectors / 2048, sz, sizeof sz);
-    snprintf(q, sizeof q, "Delete %c: Partition %d on Disk %d (%s)?\n\nEvery file on that partition will be lost.", it.letter, it.slot + 1, it.disk, sz);
+    snprintf(q, sizeof q, "Delete %c: Partition %d on Disk %d (%s)?\n\nEvery file on that partition will be lost.", it.letter, it.slot + 1, disk_no(it.disk), sz);
     if (!gui_confirm("Delete partition", q, "Delete", "Cancel")) return;
     memset(&ptab[it.disk][it.slot], 0, sizeof ptab[it.disk][it.slot]);
     if (!write_ptab(it.disk)) { gui_setup_message("Setup could not write the partition table to the disk."); return; }
@@ -1540,12 +1546,12 @@ static void desk_confirm(void *ctx, int r) { if (r == IDYES) wm_defer(desk_run, 
 void setup_launch_from_desktop(void) {
     if (system_volume) {
         char m[300];
-        snprintf(m, sizeof m, OS_NAME " is already installed on this computer and is running from Disk %d, Partition %d.\n\nTo reinstall, start the computer from the " OS_NAME " CD and choose \"Install " OS_NAME "\".", system_disk_index, system_part_index + 1);
+        snprintf(m, sizeof m, OS_NAME " is already installed on this computer and is running from Disk %d, Partition %d.\n\nTo reinstall, start the computer from the " OS_NAME " CD and choose \"Install " OS_NAME "\".", disk_no(system_disk_index), system_part_index + 1);
         msgbox("Setup", m, MBI_INFO, MBX_OK, NULL, NULL);
         return;
     }
     storage_init();
-    if (!blk_count()) {
+    if (!hard_disks()) {
         msgbox("Setup", "Setup did not find a hard disk in this computer.\n\nIn QEMU, start the CD with a disk attached: make run-install", MBI_WARNING, MBX_OK, NULL, NULL);
         return;
     }
