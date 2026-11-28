@@ -259,6 +259,44 @@ static uint32_t kpt_crc32(const uint8_t *p, uint32_t n) {
     return ~c;
 }
 static uint32_t kpt_le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+/* the kernel file on the CD Setup started from (\boot\wrld.elf, which GRUB loaded), if it is the
+ * one the parts file describes */
+static const vnode_t *kernel_on_cd(uint32_t total, uint32_t crc) {
+    for (char l = 'D'; l <= 'Z'; l++) {
+        if (vfs_drive_kind(l) != 3) continue;
+        char p[24]; snprintf(p, sizeof p, "%c:\\boot\\wrld.elf", l);
+        const vnode_t *f = vfs_resolve(p, NULL);
+        if (!f || f->dir || !f->data || f->size != total) continue;
+        if (kpt_crc32(f->data, total) == crc) { klog("setup: copying the kernel from %c:\\boot\\wrld.elf", l); return f; }
+        klog("setup: %s is not the kernel this CD was made with", p);
+    }
+    return NULL;
+}
+/* logs which parts of the kernel's code and constants in memory differ from the file: what
+ * wrote there is a clue (a device's DMA, or a stray pointer) */
+static void kernel_diff(const uint8_t *k, uint32_t n, const uint8_t *elf) {
+    int runs = 0; uint32_t bytes = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *r = k + 20 + 16 * i;
+        uint32_t off = kpt_le32(r), ln = kpt_le32(r + 4), va = kpt_le32(r + 8);
+        const uint8_t *mem = (const uint8_t *)(uintptr_t)va, *want = elf + off;
+        for (uint32_t j = 0; j < ln;) {
+            if (mem[j] == want[j]) { j++; continue; }
+            uint32_t a = j, e = j + 1;                     /* a run of differences, joined across gaps under 64 bytes */
+            for (uint32_t g = e; g < ln && g - e < 64; g++) if (mem[g] != want[g]) e = g + 1;
+            for (uint32_t g = a; g < e; g++) bytes += mem[g] != want[g];
+            if (runs++ < 24) {
+                char hm[50] = "", hw[50] = "";
+                for (uint32_t g = 0; g < 16 && a + g < e; g++) {
+                    snprintf(hm + 3 * g, 4, "%02x ", mem[a + g]); snprintf(hw + 3 * g, 4, "%02x ", want[a + g]);
+                }
+                klog("setup: kernel memory %08x-%08x changed: %s(was %s)", va + a, va + e - 1, hm, hw);
+            }
+            j = e;
+        }
+    }
+    klog("setup: %u bytes of the kernel's code and constants changed in memory, in %d places", bytes, runs);
+}
 static uint8_t *kernel_image(vnode_t *kpt, uint32_t *len, char *err, int ecap) {
     const uint8_t *k = kpt->data; uint32_t ks = kpt->size;
     if (!k || ks < 20 || memcmp(k, "WRLDKPT1", 8)) { snprintf(err, ecap, "The kernel parts file C:\\boot\\wrld.kpt is damaged."); return NULL; }
@@ -279,7 +317,15 @@ static uint8_t *kernel_image(vnode_t *kpt, uint32_t *len, char *err, int ecap) {
     }
     if ((uint32_t)(rend - rest) != total - pos) { kfree(out); snprintf(err, ecap, "The kernel parts file C:\\boot\\wrld.kpt is damaged."); return NULL; }
     memcpy(out + pos, rest, total - pos);
-    if (kpt_crc32(out, total) != crc) { kfree(out); snprintf(err, ecap, "The kernel in memory does not match the one on the installation media (C:\\boot\\wrld.kpt). Restart from the CD and run Setup again."); return NULL; }
+    if (kpt_crc32(out, total) != crc) {
+        /* something wrote into the kernel's code or constants after GRUB loaded them: take the
+         * kernel from the CD instead, and log where memory differs from it */
+        klog("setup: the kernel in memory does not match C:\\boot\\wrld.kpt");
+        const vnode_t *cd = kernel_on_cd(total, crc);
+        if (!cd) { kfree(out); snprintf(err, ecap, "The kernel in memory does not match the one on the installation media (C:\\boot\\wrld.kpt), and Setup cannot read \\boot\\wrld.elf from the CD. Restart from the CD and run Setup again."); return NULL; }
+        kernel_diff(k, n, cd->data);
+        memcpy(out, cd->data, total);
+    }
     *len = total;
     return out;
 }
