@@ -198,8 +198,29 @@ static inline uintptr_t call_pe_entry(void *fn, uintptr_t unused) { (void)unused
 static inline uintptr_t call_tls_cb(void *fn, uintptr_t a, uintptr_t b, uintptr_t c) { if (WOW_CB(fn)) return (uint32_t)wow_call3(fn, a, b, c); return ((uintptr_t (WINAPI *)(uintptr_t, uintptr_t, uintptr_t))fn)(a, b, c); }
 static inline uint32_t call_thread_proc(void *fn, void *arg) { if (WOW_CB(fn)) return (uint32_t)wow_call1(fn, (uintptr_t)arg); return ((uint32_t (WINAPI *)(void *))fn)(arg); }
 static inline void call_void_proc(void *fn) { if (WOW_CB(fn)) { wow_call0(fn); return; } ((void (WINAPI *)(void))fn)(); }
+/* COM objects (Direct3D, DirectInput, DirectSound): their method table for the calling
+ * process; a 32-bit program gets a table of 32-bit stubs (wow64.c, built once per interface) */
+void **wow_vtable(void *const *vt64, int n, const char *iface, const char *const *names, const int *nargs);
+#define WOW_VT_FOR(fn, vtables, ncols, methods, nmethods, iface_names)                                         \
+    static void **fn(int iface) {                                                                              \
+        w32_proc_t *p_ = w32_cur();                                                                            \
+        if (p_ && p_->wow) {                                                                                   \
+            static void **vt32_[ARRAY_LEN(iface_names)];                                                       \
+            build_vtables();                                                                                   \
+            if (!vt32_[iface]) {                                                                               \
+                const char *nm_[ncols] = { 0 }; int na_[ncols];                                                \
+                for (unsigned i_ = 0; i_ < (ncols); i_++) na_[i_] = -1;                                         \
+                for (unsigned i_ = 0; i_ < (nmethods); i_++)                                                   \
+                    if ((methods)[i_].iface == iface && (methods)[i_].index < (ncols)) { nm_[(methods)[i_].index] = (methods)[i_].name; na_[(methods)[i_].index] = (methods)[i_].nargs; } \
+                vt32_[iface] = wow_vtable((void *const *)vtables[iface], ncols, iface_names[iface], nm_, na_);       \
+            }                                                                                                  \
+            if (vt32_[iface]) return vt32_[iface];                                                             \
+        }                                                                                                      \
+        return vtables[iface];                                                                                 \
+    }
 #else
 #define WOW_CB(fn) 0                                     /* no WoW64 on the 32-bit edition */
+#define WOW_VT_FOR(fn, vtables, ncols, methods, nmethods, iface_names) static void **fn(int iface) { (void)iface_names; return vtables[iface]; }
 static inline uint64_t wow_call0(const void *f) { (void)f; return 0; }
 static inline uint64_t wow_call1(const void *f, uintptr_t a) { (void)f; (void)a; return 0; }
 static inline uint64_t wow_call2(const void *f, uintptr_t a, uintptr_t b) { (void)f; (void)a; (void)b; return 0; }

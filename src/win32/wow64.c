@@ -159,7 +159,9 @@ static uint64_t generic(const void *fn, const char *sig, uint32_t *a, wow_ret_t 
 }
 uint64_t wow_dispatch(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     if (f->custom) return f->custom(f, a, r);
-    return generic(f->fn, f->sig, a, r);
+    uint64_t res = generic(f->fn, f->sig, a, r);
+    if (f->aux > 0) r->pop = MAX(r->pop, (uint32_t)f->aux * 4);                /* a COM method: 'this' and the interface's arguments, whatever the implementation declares */
+    return res;
 }
 
 /* ---------------------------------------------------------------- calling into the program */
@@ -321,7 +323,7 @@ static uint64_t t_HandleArray(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     HANDLE hs[64];
     for (uint32_t i = 0; i < cnt && h32; i++) hs[i] = (HANDLE)wptr(h32[i]);
     uint64_t v[8];
-    for (int i = 0; i < n; i++) v[i] = i == ai ? (uintptr_t)hs : (uint64_t)(int64_t)(int32_t)ARG(i);
+    for (int i = 0; i < n; i++) v[i] = i == ai ? (h32 ? (uintptr_t)hs : 0) : wptr(ARG(i));
     double x;
     return wow_call64(f->fn, v, MAX(n, 4), 0, &x);
 }
@@ -598,8 +600,208 @@ static uint64_t t_SendMessage(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     return send_translated(f->fn, v, n, mi);
 }
 
+/* ---------------------------------------------------------------- COM: Direct3D, DXGI, DirectInput, DirectSound
+ * Their objects are the same for 32-bit programs; only the method table differs: a table of
+ * 32-bit stubs (wow_vtable), so 'this' and the other arguments are converted like any call.
+ * These methods take or fill structures with pointer-sized fields. */
+static uint64_t t_unimplemented(wow_fn_t *f, uint32_t *a, wow_ret_t *r);
+static void put64(uint8_t *b, int o, uint64_t v) { memcpy(b + o, &v, 8); }
+static uint64_t call_v(wow_fn_t *f, uint64_t *v, int n) { double x; while (n < 4) v[n++] = 0; return wow_call64(f->fn, v, n, 0, &x); }
+static void out_obj(uint32_t at, uint64_t v) { if (at) *(uint32_t *)(uintptr_t)at = (uint32_t)v; }
+/* D3DPRESENT_PARAMETERS: Direct3D 9 (aux 9: hwnd at 28 of 56 bytes, 32 of 64) or 8 (24 of 52, 24 of 56) */
+static void pp_in(int aux, const uint8_t *s, uint8_t *d) {
+    memset(d, 0, 64);
+    if (!s) return;
+    int at = aux == 9 ? 28 : 24, at64 = aux == 9 ? 32 : 24;
+    memcpy(d, s, at); put64(d, at64, wptr(get32(s, at))); memcpy(d + at64 + 8, s + at + 4, 24);
+}
+static void pp_out(int aux, const uint8_t *s, uint8_t *d) {
+    if (!d) return;
+    int at = aux == 9 ? 28 : 24, at64 = aux == 9 ? 32 : 24;
+    memcpy(d, s, at); memcpy(d + at + 4, s + at64 + 8, 24);
+}
+static uint64_t m_CreateDevice(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(7); uint8_t pp[64]; uint64_t o = 0;
+    pp_in(f->aux, PTR(5), pp);
+    uint64_t v[8] = { wptr(ARG(0)), ARG(1), ARG(2), wptr(ARG(3)), ARG(4), PTR(5) ? (uintptr_t)pp : 0, PTR(6) ? (uintptr_t)&o : 0 };
+    uint64_t res = call_v(f, v, 7);
+    pp_out(f->aux, pp, PTR(5)); out_obj(ARG(6), o);
+    return res;
+}
+static uint64_t m_Reset(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(2); uint8_t pp[64];
+    pp_in(f->aux, PTR(1), pp);
+    uint64_t v[4] = { wptr(ARG(0)), PTR(1) ? (uintptr_t)pp : 0 };
+    uint64_t res = call_v(f, v, 2);
+    pp_out(f->aux, pp, PTR(1));
+    return res;
+}
+/* D3DLOCKED_RECT { Pitch, pBits }: a texture's LockRect(level, lr, rect, flags) (aux 0) or a surface's (lr, rect, flags) */
+static uint64_t m_LockRect(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    int li = f->aux ? 1 : 2, n = f->aux ? 4 : 5;
+    POP(n);
+    struct { int32_t pitch; uintptr_t bits; } lr = { 0, 0 };
+    uint64_t v[6]; for (int i = 0; i < n; i++) v[i] = wptr(ARG(i));
+    v[li] = PTR(li) ? (uintptr_t)&lr : 0;
+    uint64_t res = call_v(f, v, n);
+    if (PTR(li)) { put32(PTR(li), 0, lr.pitch); put32(PTR(li), 4, (uint32_t)lr.bits); }
+    return res;
+}
+/* D3D10_SUBRESOURCE_DATA { pSysMem, SysMemPitch, SysMemSlicePitch }: 12 bytes, 16 for 64-bit */
+static void *subres_in(const uint8_t *s, uint32_t n) {
+    if (!s || !n) return NULL;
+    uint8_t *d = kzalloc(n * 16);
+    for (uint32_t i = 0; d && i < n; i++) { put64(d, i * 16, get32(s, i * 12)); put32(d, i * 16 + 8, get32(s, i * 12 + 4)); put32(d, i * 16 + 12, get32(s, i * 12 + 8)); }
+    return d;
+}
+static uint64_t m_CreateBuffer10(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4); uint64_t o = 0;
+    void *init = subres_in(PTR(2), 1);
+    uint64_t v[4] = { wptr(ARG(0)), ARG(1), (uintptr_t)init, PTR(3) ? (uintptr_t)&o : 0 };
+    uint64_t res = call_v(f, v, 4);
+    kfree(init); out_obj(ARG(3), o);
+    return res;
+}
+static uint64_t m_CreateTexture2D10(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4); uint64_t o = 0;
+    const uint8_t *td = PTR(1);
+    uint32_t mips = td ? get32(td, 8) : 1, arr = td ? MAX(get32(td, 12), 1u) : 1;
+    if (!mips && td) { uint32_t s = MAX(get32(td, 0), get32(td, 4)); mips = 1; while (s > 1) { s >>= 1; mips++; } }
+    void *init = subres_in(PTR(2), MIN(MAX(mips, 1u) * arr, 1024u));
+    uint64_t v[4] = { wptr(ARG(0)), ARG(1), (uintptr_t)init, PTR(3) ? (uintptr_t)&o : 0 };
+    uint64_t res = call_v(f, v, 4);
+    kfree(init); out_obj(ARG(3), o);
+    return res;
+}
+/* D3D10_INPUT_ELEMENT_DESC: SemanticName, then six UINTs: 28 bytes, 32 for 64-bit */
+static uint64_t m_CreateInputLayout10(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(6); uint64_t o = 0;
+    uint32_t n = MIN(ARG(2), 64u); const uint8_t *s = PTR(1);
+    uint8_t *el = kzalloc(MAX(n, 1u) * 32);
+    for (uint32_t i = 0; el && s && i < n; i++) { put64(el, i * 32, get32(s, i * 28)); memcpy(el + i * 32 + 8, s + i * 28 + 4, 24); }
+    uint64_t v[6] = { wptr(ARG(0)), s ? (uintptr_t)el : 0, ARG(2), ARG(3), ARG(4), PTR(5) ? (uintptr_t)&o : 0 };
+    uint64_t res = call_v(f, v, 6);
+    kfree(el); out_obj(ARG(5), o);
+    return res;
+}
+/* D3D10_MAPPED_TEXTURE2D { pData, RowPitch } */
+static uint64_t m_Map2D(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(5);
+    struct { uintptr_t data; uint32_t pitch; } m = { 0, 0 };
+    uint64_t v[5] = { wptr(ARG(0)), ARG(1), ARG(2), ARG(3), PTR(4) ? (uintptr_t)&m : 0 };
+    uint64_t res = call_v(f, v, 5);
+    if (PTR(4)) { put32(PTR(4), 0, (uint32_t)m.data); put32(PTR(4), 4, m.pitch); }
+    return res;
+}
+/* DXGI_SWAP_CHAIN_DESC: OutputWindow at 44 of 60 bytes, 48 of 72 for 64-bit */
+static void swd_in(const uint8_t *s, uint8_t *d) { memset(d, 0, 72); if (!s) return; memcpy(d, s, 44); put64(d, 48, wptr(get32(s, 44))); memcpy(d + 56, s + 48, 12); }
+static void swd_out(const uint8_t *s, uint8_t *d) { if (!d) return; memcpy(d, s, 44); put32(d, 44, (uint32_t)*(const uint64_t *)(s + 48)); memcpy(d + 48, s + 56, 12); }
+static uint64_t m_SwapGetDesc(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(2); uint8_t d[72] = { 0 };
+    uint64_t v[4] = { wptr(ARG(0)), PTR(1) ? (uintptr_t)d : 0 };
+    uint64_t res = call_v(f, v, 2);
+    swd_out(d, PTR(1));
+    return res;
+}
+static uint64_t m_CreateSwapChain(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4); uint8_t d[72]; uint64_t o = 0;
+    swd_in(PTR(2), d);
+    uint64_t v[4] = { wptr(ARG(0)), wptr(ARG(1)), PTR(2) ? (uintptr_t)d : 0, PTR(3) ? (uintptr_t)&o : 0 };
+    uint64_t res = call_v(f, v, 4);
+    out_obj(ARG(3), o);
+    return res;
+}
+static uint64_t t_D3D10CreateDeviceAndSwapChain(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(8); uint8_t d[72]; uint64_t sw = 0, dev = 0;
+    swd_in(PTR(5), d);
+    uint64_t v[8] = { wptr(ARG(0)), ARG(1), wptr(ARG(2)), ARG(3), ARG(4), PTR(5) ? (uintptr_t)d : 0, PTR(6) ? (uintptr_t)&sw : 0, PTR(7) ? (uintptr_t)&dev : 0 };
+    uint64_t res = call_v(f, v, 8);
+    out_obj(ARG(6), sw); out_obj(ARG(7), dev);
+    return res;
+}
+/* DIDATAFORMAT and its DIOBJECTDATAFORMATs (pguid first): 24 + 16 per object, 32 + 24 for 64-bit */
+static uint64_t m_SetDataFormat(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(2);
+    const uint8_t *s = PTR(1);
+    if (!s) { uint64_t v[4] = { wptr(ARG(0)), 0 }; return call_v(f, v, 2); }
+    uint32_t osz = MAX(get32(s, 4), 16u), n = MIN(get32(s, 16), 300u);
+    const uint8_t *objs = (const uint8_t *)(uintptr_t)get32(s, 20);
+    uint8_t *d = kzalloc(32 + n * 24);
+    if (!d) return 0x8007000E;
+    put32(d, 0, 32); put32(d, 4, 24); put32(d, 8, get32(s, 8)); put32(d, 12, get32(s, 12)); put32(d, 16, n); put64(d, 24, objs ? (uintptr_t)(d + 32) : 0);
+    for (uint32_t i = 0; objs && i < n; i++) {
+        const uint8_t *o = objs + i * osz; uint8_t *e = d + 32 + i * 24;
+        put64(e, 0, get32(o, 0)); put32(e, 8, get32(o, 4)); put32(e, 12, get32(o, 8)); put32(e, 16, get32(o, 12));
+    }
+    uint64_t v[4] = { wptr(ARG(0)), (uintptr_t)d };
+    uint64_t res = call_v(f, v, 2);
+    kfree(d);
+    return res;
+}
+/* DSBUFFERDESC: lpwfxFormat at 16, then guid3DAlgorithm: 36 bytes, 40 for 64-bit */
+static uint64_t m_CreateSoundBuffer(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4); uint8_t d[40] = { 0 }; uint64_t o = 0;
+    const uint8_t *s = PTR(1);
+    if (s) { memcpy(d, s, 16); put32(d, 0, 40); put64(d, 16, get32(s, 16)); if (get32(s, 0) >= 36) memcpy(d + 24, s + 20, 16); }
+    uint64_t v[4] = { wptr(ARG(0)), s ? (uintptr_t)d : 0, PTR(2) ? (uintptr_t)&o : 0, wptr(ARG(3)) };
+    uint64_t res = call_v(f, v, 4);
+    out_obj(ARG(2), o);
+    return res;
+}
+/* DSBPOSITIONNOTIFY { dwOffset, hEventNotify }: 8 bytes, 16 for 64-bit */
+static uint64_t m_SetNotify(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(3);
+    uint32_t n = MIN(ARG(1), 64u); const uint8_t *s = PTR(2);
+    uint8_t d[64 * 16];
+    for (uint32_t i = 0; s && i < n; i++) { put32(d, i * 16, get32(s, i * 8)); put32(d, i * 16 + 4, 0); put64(d, i * 16 + 8, wptr(get32(s, i * 8 + 4))); }
+    uint64_t v[4] = { wptr(ARG(0)), ARG(1), s ? (uintptr_t)d : 0 };
+    return call_v(f, v, 3);
+}
+#define ARR(ci, ai, n) ((ci) | (ai) << 4 | (n) << 8)
+static const struct { const char *name; wow_custom_t fn; int aux; } mcustoms[] = {
+    { "IDirect3D9::CreateDevice", m_CreateDevice, 9 }, { "IDirect3D8::CreateDevice", m_CreateDevice, 8 },
+    { "IDirect3DDevice9::Reset", m_Reset, 9 }, { "IDirect3DDevice8::Reset", m_Reset, 8 },
+    { "IDirect3DTexture9::LockRect", m_LockRect, 0 }, { "IDirect3DTexture8::LockRect", m_LockRect, 0 },
+    { "IDirect3DSurface9::LockRect", m_LockRect, 1 }, { "IDirect3DSurface8::LockRect", m_LockRect, 1 },
+    { "ID3D10Device::CreateBuffer", m_CreateBuffer10, 0 }, { "ID3D10Device::CreateTexture2D", m_CreateTexture2D10, 0 },
+    { "ID3D10Device::CreateInputLayout", m_CreateInputLayout10, 0 }, { "ID3D10Texture2D::Map", m_Map2D, 0 },
+    { "IDXGISwapChain::GetDesc", m_SwapGetDesc, 0 }, { "IDXGIFactory::CreateSwapChain", m_CreateSwapChain, 0 },
+    { "ID3D10Device::IASetVertexBuffers", t_HandleArray, ARR(2, 3, 6) }, { "ID3D10Device::SOSetTargets", t_HandleArray, ARR(1, 2, 4) },
+    { "ID3D10Device::OMSetRenderTargets", t_HandleArray, ARR(1, 2, 4) },
+    { "ID3D10Device::VSSetConstantBuffers", t_HandleArray, ARR(2, 3, 4) }, { "ID3D10Device::PSSetConstantBuffers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D10Device::GSSetConstantBuffers", t_HandleArray, ARR(2, 3, 4) }, { "ID3D10Device::VSSetShaderResources", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D10Device::PSSetShaderResources", t_HandleArray, ARR(2, 3, 4) }, { "ID3D10Device::GSSetShaderResources", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D10Device::VSSetSamplers", t_HandleArray, ARR(2, 3, 4) }, { "ID3D10Device::PSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D10Device::GSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
+    { "IDirectInputDevice8A::SetDataFormat", m_SetDataFormat, 0 },
+    { "IDirectSound8::CreateSoundBuffer", m_CreateSoundBuffer, 0 }, { "IDirectSoundNotify::SetNotificationPositions", m_SetNotify, 0 },
+};
+/* a 32-bit method table for a 64-bit one; names[i] is method i's name (for the translators above) */
+void **wow_vtable(void *const *vt64, int n, const char *iface, const char *const *names, const int *nargs) {
+    static struct { void *const *vt64; uint32_t *vt32; } maps[96]; static int nmaps;
+    for (int i = 0; i < nmaps; i++) if (maps[i].vt64 == vt64) return (void **)(uintptr_t)maps[i].vt32;
+    uint32_t *t = kzalloc(n * 4);
+    if (!t) return NULL;
+    for (int i = 0; i < n; i++) {
+        if (!vt64[i]) continue;
+        const char *mn = names && names[i] ? names[i] : "?";
+        char full[96]; snprintf(full, sizeof full, "%s::%s", iface, mn);
+        wow_fn_t *f = NULL;
+        for (unsigned k = 0; k < ARRAY_LEN(mcustoms) && !f; k++) if (!strcmp(mcustoms[k].name, full)) f = stub_for(vt64[i], NULL, mcustoms[k].fn, mcustoms[k].aux, iface, mn);
+        if (!f) {
+            const char *sig = sig_of(vt64[i], NULL, NULL);
+            if (sig) f = stub_for(vt64[i], sig, NULL, nargs[i] + 1, iface, mn);
+            else { klog("wow64: no signature for %s", full); f = stub_for(NULL, "v:", t_unimplemented, 0, iface, mn); }
+        }
+        t[i] = (uint32_t)(uintptr_t)f;
+    }
+    if (nmaps < (int)ARRAY_LEN(maps)) { maps[nmaps].vt64 = vt64; maps[nmaps].vt32 = t; nmaps++; }
+    return (void **)(uintptr_t)t;
+}
+
 /* ---------------------------------------------------------------- binding */
 static const struct { const char *name; wow_custom_t fn; int aux; } customs[] = {
+    { "D3D10CreateDeviceAndSwapChain", t_D3D10CreateDeviceAndSwapChain, 0 },
     { "GetStartupInfoA", t_GetStartupInfo, 0 }, { "GetStartupInfoW", t_GetStartupInfo, 0 },
     { "GetSystemInfo", t_GetSystemInfo, 0 }, { "GetNativeSystemInfo", t_GetSystemInfo, 1 },
     { "GlobalMemoryStatus", t_GlobalMemoryStatus, 0 }, { "VirtualQuery", t_VirtualQuery, 0 },
@@ -652,6 +854,7 @@ uintptr_t wow_bind(w32_proc_t *p, const char *dll, const char *name, void *fn64)
         if (!strcmp(name, "_ftol")) return (uintptr_t)wow_ftol32;
         if (!strcmp(name, "_ftol2") || !strcmp(name, "_ftol2_sse")) return (uintptr_t)wow_ftol2_32;
         if (!strcmp(name, "_iob")) return (uintptr_t)iob32;
+        if (!strcmp(name, "__p__iob")) { wow_fn_t *f = stub_for(NULL, NULL, t_iob_func, 0, dll, name); return f ? (uintptr_t)f : 0; }
         if (!strcmp(name, "__initenv")) return (uintptr_t)&p->wow_initenv;
         if (!strcmp(name, "_environ")) { p->wow_envp_var = (uint32_t)(uintptr_t)p->wow_envp; return (uintptr_t)&p->wow_envp_var; }
         if (!strcmp(name, "__argv")) { p->wow_argv_var = (uint32_t)(uintptr_t)p->wow_argv; return (uintptr_t)&p->wow_argv_var; }

@@ -48,6 +48,8 @@ typedef struct { int iface; const char *name; void *fn; } impl_t;
 static void *vtables[IF_COUNT][40];
 static bool vt_ready;
 static void build_vtables(void);
+static const char *const iface_names[IF_COUNT] = { "IDirectInput8A", "IDirectInput7A", "IDirectInputDevice8A" };
+WOW_VT_FOR(vt_for, vtables, 40, methods, ARRAY_LEN(methods), iface_names)        /* 32-bit programs: their own method tables */
 
 /* ---------------- objects ---------------- */
 typedef struct { void **vt; int refs; bool wide; int version; } di_t;
@@ -71,7 +73,7 @@ static void *com_new(int iface, size_t size) {
     di_t *o = w32_alloc(P, (uint32_t)size);
     if (!o) return NULL;
     memset(o, 0, size);
-    o->vt = vtables[iface]; o->refs = 1;
+    o->vt = vt_for(iface); o->refs = 1;
     return o;
 }
 static HRESULT WINAPI QueryInterface(di_t *self, const uint32_t *iid, void **out) {
@@ -83,7 +85,7 @@ static HRESULT WINAPI QueryInterface(di_t *self, const uint32_t *iid, void **out
 static uint32_t WINAPI AddRef(di_t *self) { return ++self->refs; }
 static uint32_t WINAPI Release(di_t *self) {
     if (--self->refs > 0) return self->refs;
-    if (self->vt == vtables[IF_DEV]) kfree(((dev_t *)self)->ev);
+    if (self->vt == vt_for(IF_DEV)) kfree(((dev_t *)self)->ev);
     self->vt = NULL;
     w32_free(P, self);
     return 0;
@@ -264,7 +266,8 @@ static HRESULT WINAPI EnumObjects(dev_t *d, void *cb, void *ref, uint32_t flags)
         *(uint32_t *)(oi + 20) = axis ? i * 4 : 12 + (i - 3);
         *(uint32_t *)(oi + 24) = (axis ? 1 : 4) | (axis ? i : i - 3) << 8;
         for (int k = 0; names[i][k]; k++) { if (d->wide) ((uint16_t *)(oi + 32))[k] = names[i][k]; else oi[32 + k] = names[i][k]; }
-        if (!((int (WINAPI *)(const void *, void *))cb)(oi, ref)) break;
+        int go = WOW_CB(cb) ? (int)wow_call2(cb, (uintptr_t)oi, (uintptr_t)ref) : ((int (WINAPI *)(const void *, void *))cb)(oi, ref);   /* a 32-bit program's callback */
+        if (!go) break;
     }
     return DI_OK;
 }
@@ -303,7 +306,8 @@ static HRESULT WINAPI EnumDevices(di_t *di, uint32_t type, void *cb, void *ref, 
         uint8_t inst[1200]; memset(inst, 0, sizeof inst);
         *(uint32_t *)inst = di->wide ? (di->version >= 0x500 ? 1092 : 1060) : (di->version >= 0x500 ? 580 : 564);
         fill_instance(inst, di->wide, dev, di->version);
-        if (!((int (WINAPI *)(const void *, void *))cb)(inst, ref)) break;
+        int go = WOW_CB(cb) ? (int)wow_call2(cb, (uintptr_t)inst, (uintptr_t)ref) : ((int (WINAPI *)(const void *, void *))cb)(inst, ref);
+        if (!go) break;
     }
     return DI_OK;
 }

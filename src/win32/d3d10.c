@@ -82,6 +82,10 @@ typedef struct { int iface; const char *name; void *fn; } impl_t;
 static void *vtables[IF_COUNT][100];
 static bool vt_ready;
 static void build_vtables(void);
+static const char *const iface_names[IF_COUNT] = { "IDXGISwapChain", "IDXGIFactory", "IDXGIAdapter", "IDXGIDevice", "ID3D10Device", "ID3D10Buffer",
+    "ID3D10Texture2D", "ID3D10RenderTargetView", "ID3D10DepthStencilView", "ID3D10ShaderResourceView", "ID3D10VertexShader", "ID3D10PixelShader",
+    "ID3D10GeometryShader", "ID3D10InputLayout", "ID3D10SamplerState", "ID3D10RasterizerState", "ID3D10DepthStencilState", "ID3D10BlendState" };
+WOW_VT_FOR(vt_for, vtables, 100, methods, ARRAY_LEN(methods), iface_names)       /* 32-bit programs: their own method tables */
 
 typedef struct com { void **vt; int refs; int kind; struct device *dev; } com_t;
 static void *com_new(int kind, size_t size, struct device *dev) {
@@ -89,7 +93,7 @@ static void *com_new(int kind, size_t size, struct device *dev) {
     com_t *o = w32_alloc(w32_cur(), (uint32_t)size);
     if (!o) return NULL;
     memset(o, 0, size);
-    o->vt = vtables[kind]; o->refs = 1; o->kind = kind; o->dev = dev;
+    o->vt = vt_for(kind); o->refs = 1; o->kind = kind; o->dev = dev;
     return o;
 }
 static void ref(void *o) { if (o) ((com_t *)o)->refs++; }

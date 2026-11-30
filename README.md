@@ -402,9 +402,16 @@ double-click one, or run it from the Run box or the Command Prompt. Try the 32-b
   `OPENFILENAME`, the C runtime's `_iob`, argv and environment, 32-bit `time_t` functions,
   `setjmp`/`longjmp`, and the variable arguments of the `printf`/`scanf` families.
   `IsWow64Process` says yes; `PROCESSOR_ARCHITECTURE` is `x86`, `PROCESSOR_ARCHITEW6432` is `AMD64`.
-- **Not yet:** COM interfaces (Direct3D 8/9/10, DirectInput, DirectSound: their objects have
-  64-bit method tables), and structures not listed above, where they contain pointers. A 32-bit
-  program that needs those may fail; `dmesg | grep wow` shows what it called.
+- **DirectX:** Direct3D 8, 9 and 10, DXGI, DirectInput 8 and DirectSound work for 32-bit
+  programs (`d3dcube.exe`, `d3d10cube.exe` and `dxdemo.exe` in `C:\Samples\x86`). Their objects
+  are the same ones 64-bit programs get, but with a 32-bit method table: each method goes through
+  a stub like any other call, and the methods whose structures hold pointers or window handles
+  are translated (`D3DPRESENT_PARAMETERS`, `D3DLOCKED_RECT`, `DXGI_SWAP_CHAIN_DESC`,
+  `D3D10_SUBRESOURCE_DATA`, `D3D10_INPUT_ELEMENT_DESC`, `D3D10_MAPPED_TEXTURE2D`, the arrays of
+  buffers, views and samplers, `DIDATAFORMAT`, `DSBUFFERDESC`, `DSBPOSITIONNOTIFY`), as are the
+  enumeration callbacks.
+- **Not yet:** other COM interfaces, and structures not listed above, where they contain
+  pointers. A 32-bit program that needs those may fail; `dmesg | grep wow` shows what it called.
 
 ### Administrative Tools
 

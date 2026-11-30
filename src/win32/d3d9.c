@@ -70,6 +70,9 @@ typedef struct { int iface; const char *name; void *fn; } impl_t;
 static void *vtables[IF_COUNT][128];
 static bool vt_ready;
 static void build_vtables(void);
+static const char *const iface_names[IF_COUNT] = { "IDirect3D9", "IDirect3DDevice9", "IDirect3DTexture9", "IDirect3DVertexBuffer9", "IDirect3DIndexBuffer9",
+    "IDirect3DSurface9", "IDirect3D8", "IDirect3DDevice8", "IDirect3DTexture8", "IDirect3DVertexBuffer8", "IDirect3DIndexBuffer8", "IDirect3DSurface8" };
+WOW_VT_FOR(vt_for, vtables, 128, methods, ARRAY_LEN(methods), iface_names)       /* 32-bit programs: their own method tables */
 
 /* ---------------- objects ---------------- */
 typedef struct { void **vt; int refs; int kind; } com_t;
@@ -109,7 +112,7 @@ static void *com_new(int iface, int kind, size_t size) {
     com_t *o = w32_alloc(w32_cur(), (uint32_t)size);
     if (!o) return NULL;
     memset(o, 0, size);
-    o->vt = vtables[iface]; o->refs = 1; o->kind = kind;
+    o->vt = vt_for(iface); o->refs = 1; o->kind = kind;
     return o;
 }
 static HRESULT WINAPI QueryInterface(com_t *self, const void *iid, void **out) { (void)iid; if (out) *out = NULL; (void)self; return E_NOINTERFACE; }
@@ -540,7 +543,7 @@ static HRESULT WINAPI CreateDevice8(com_t *s, uint32_t a, uint32_t type, uintptr
     if (!pp8 || !out) return D3DERR_INVALIDCALL;
     pparams_t pp; pp_from8(&pp, pp8);
     HRESULT r = CreateDevice(s, a, type, focus, behaviour, &pp, out);
-    if (r == S_OK) { (*out)->c.vt = vtables[IF_DEVICE8]; pp8->bb_w = pp.bb_w; pp8->bb_h = pp.bb_h; }
+    if (r == S_OK) { (*out)->c.vt = vt_for(IF_DEVICE8); pp8->bb_w = pp.bb_w; pp8->bb_h = pp.bb_h; }
     return r;
 }
 static HRESULT WINAPI DevGetDeviceCaps8(device_t *d, uint32_t *caps) { (void)d; if (!caps) return D3DERR_INVALIDCALL; fill_caps8(caps); return S_OK; }
@@ -558,11 +561,11 @@ static HRESULT WINAPI SetTextureStageState8(device_t *d, uint32_t st, uint32_t t
 static HRESULT WINAPI GetTextureStageState8(device_t *d, uint32_t st, uint32_t ty, uint32_t *v) { if (!v) return D3DERR_INVALIDCALL; *v = (ty == 16 || ty == 17) ? (d->linear ? 2 : 1) : 0; return S_OK; }
 static HRESULT WINAPI CreateTexture8(device_t *d, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t fmt, uint32_t pool, texture_t **out) {
     HRESULT r = CreateTexture(d, w, h, levels, usage, fmt, pool, out, NULL);
-    if (r == S_OK) (*out)->c.vt = vtables[IF_TEXTURE8];
+    if (r == S_OK) (*out)->c.vt = vt_for(IF_TEXTURE8);
     return r;
 }
-static HRESULT WINAPI CreateVertexBuffer8(device_t *d, uint32_t len, uint32_t usage, uint32_t fvf, uint32_t pool, buffer_t **out) { HRESULT r = make_buffer(IF_VB, len, fvf, out); if (r == S_OK) (*out)->c.vt = vtables[IF_VB8]; return r; }
-static HRESULT WINAPI CreateIndexBuffer8(device_t *d, uint32_t len, uint32_t usage, uint32_t fmt, uint32_t pool, buffer_t **out) { HRESULT r = make_buffer(IF_IB, len, fmt, out); if (r == S_OK) (*out)->c.vt = vtables[IF_IB8]; return r; }
+static HRESULT WINAPI CreateVertexBuffer8(device_t *d, uint32_t len, uint32_t usage, uint32_t fvf, uint32_t pool, buffer_t **out) { HRESULT r = make_buffer(IF_VB, len, fvf, out); if (r == S_OK) (*out)->c.vt = vt_for(IF_VB8); return r; }
+static HRESULT WINAPI CreateIndexBuffer8(device_t *d, uint32_t len, uint32_t usage, uint32_t fmt, uint32_t pool, buffer_t **out) { HRESULT r = make_buffer(IF_IB, len, fmt, out); if (r == S_OK) (*out)->c.vt = vt_for(IF_IB8); return r; }
 static HRESULT WINAPI ResourceManagerDiscardBytes(device_t *d, uint32_t n) { (void)d; (void)n; return S_OK; }
 static HRESULT WINAPI SetRenderState8(device_t *d, uint32_t s, uint32_t v) { return SetRenderState(d, s, v); }
 static HRESULT WINAPI ValidateDevice8(device_t *d, uint32_t *passes) { (void)d; if (passes) *passes = 1; return S_OK; }

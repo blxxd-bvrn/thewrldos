@@ -43,6 +43,8 @@ typedef struct { int iface; const char *name; void *fn; } impl_t;
 static void *vtables[IF_COUNT][32];
 static bool vt_ready;
 static void build_vtables(void);
+static const char *const iface_names[IF_COUNT] = { "IDirectSound8", "IDirectSoundBuffer8", "IDirectSound3DBuffer", "IDirectSound3DListener", "IDirectSoundNotify" };
+WOW_VT_FOR(vt_for, vtables, 32, methods, ARRAY_LEN(methods), iface_names)        /* 32-bit programs: their own method tables */
 
 /* ---------------- objects ---------------- */
 typedef struct { void **vt; int refs; } ds_t;
@@ -72,7 +74,7 @@ static void *com_new(int iface, size_t size) {
     build_vtables();
     ds_t *o = kzalloc(size);
     if (!o) return NULL;
-    o->vt = vtables[iface]; o->refs = 1;
+    o->vt = vt_for(iface); o->refs = 1;
     return o;
 }
 /* decibels (hundredths) to a linear gain out of 4096: 10^(v/2000) */
@@ -177,7 +179,7 @@ static HRESULT WINAPI QueryInterfaceBuf(buf_t *b, const uint32_t *iid, void **ou
     if (which < 0) return DSERR_NOINTERFACE;
     int slot = which == IF_NOTIFY ? 1 : 0;
     if (!b->sub[slot]) { sub_t *s = com_new(which, sizeof(sub_t)); if (!s) return DSERR_OUTOFMEMORY; s->owner = b; b->sub[slot] = s; }
-    sub_t *s = b->sub[slot]; s->vt = vtables[which];
+    sub_t *s = b->sub[slot]; s->vt = vt_for(which);
     b->refs++; *out = s;
     return DS_OK;
 }
@@ -221,7 +223,7 @@ static HRESULT WINAPI DuplicateSoundBuffer(ds_t *s, buf_t *src, buf_t **out) {
     if (!src || !out || src->primary) return DSERR_INVALIDPARAM;
     buf_t *b = com_new(IF_BUF, sizeof(buf_t));
     if (!b) return DSERR_OUTOFMEMORY;
-    *b = *src; b->vt = vtables[IF_BUF]; b->refs = 1; b->playing = false; b->pos = 0; b->nnotes = 0; b->sub[0] = b->sub[1] = NULL; b->pid = P->pid;
+    *b = *src; b->vt = vt_for(IF_BUF); b->refs = 1; b->playing = false; b->pos = 0; b->nnotes = 0; b->sub[0] = b->sub[1] = NULL; b->pid = P->pid;
     b->data = kmalloc(src->size); if (!b->data) { kfree(b); return DSERR_OUTOFMEMORY; }
     memcpy(b->data, src->data, src->size);
     uintptr_t fl = irq_save(); b->next = bufs; bufs = b; irq_restore(fl);
@@ -359,6 +361,7 @@ static HRESULT WINAPI DirectSoundCreate(const void *guid, ds_t **out, void *oute
 static HRESULT WINAPI DirectSoundEnumerateA(void *cb, void *ctx) {
     if (!cb || !audio_present()) return DS_OK;
     static const uint32_t dev[4] = { 0xDEF00000, 0x11D29A2B, 0xD13CFC8A, 0x5751F10C };
+    if (WOW_CB(cb)) { if (wow_call4(cb, 0, (uintptr_t)"Primary Sound Driver", (uintptr_t)"", (uintptr_t)ctx)) wow_call4(cb, (uintptr_t)dev, (uintptr_t)audio_device_name(), (uintptr_t)"wrldsnd.sys", (uintptr_t)ctx); return DS_OK; }   /* a 32-bit program's callback */
     if (!((int (WINAPI *)(const void *, const char *, const char *, void *))cb)(NULL, "Primary Sound Driver", "", ctx)) return DS_OK;
     ((int (WINAPI *)(const void *, const char *, const char *, void *))cb)(dev, audio_device_name(), "wrldsnd.sys", ctx);
     return DS_OK;
@@ -369,6 +372,7 @@ static HRESULT WINAPI DirectSoundEnumerateW(void *cb, void *ctx) {
     uint16_t a[64], b[64], e[1] = { 0 }; const char *n = audio_device_name(); int i = 0;
     const char *p = "Primary Sound Driver"; for (i = 0; p[i]; i++) a[i] = p[i]; a[i] = 0;
     for (i = 0; n[i] && i < 63; i++) b[i] = (uint8_t)n[i]; b[i] = 0;
+    if (WOW_CB(cb)) { if (wow_call4(cb, 0, (uintptr_t)a, (uintptr_t)e, (uintptr_t)ctx)) wow_call4(cb, (uintptr_t)dev, (uintptr_t)b, (uintptr_t)e, (uintptr_t)ctx); return DS_OK; }
     if (!((int (WINAPI *)(const void *, const uint16_t *, const uint16_t *, void *))cb)(NULL, a, e, ctx)) return DS_OK;
     ((int (WINAPI *)(const void *, const uint16_t *, const uint16_t *, void *))cb)(dev, b, e, ctx);
     return DS_OK;
