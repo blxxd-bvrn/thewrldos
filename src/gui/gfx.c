@@ -654,6 +654,15 @@ static int face_for_cp(int font, uint32_t cp, int prev)
     return primary;
 }
 
+/* the font, or the Arabic face text falls back to, has a glyph for cp (Character Map) */
+bool font_has_char(int font, uint32_t cp) {
+    ttf_face_t *f = font_face(font);
+    if (!f) return cp >= 0x20 && cp < 0x7F;
+    if (ttf_glyph_index(f, cp)) return true;
+    ttf_face_t *a = ttf_get(TF_ARABIC);
+    return a && ttf_glyph_index(a, cp);
+}
+
 static int shape_build_slow(int font, const char *s, int span,
                             pplaced_t **out, int *out_n, int *out_w)
 {

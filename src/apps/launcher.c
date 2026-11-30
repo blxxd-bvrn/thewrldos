@@ -30,17 +30,54 @@ const app_info_t app_table[] = {
     { "logonmaker", "Logon Skin Maker", "Make your own welcome screen skin", ICON_CP_APPEARANCE },
     { "security", "WRLD Security Center", "Firewall, password, web protection and system health", ICON_CP_SYSTEM },
     { "search", "The WRLD Search", "Find files, folders, programs and settings", ICON_SEARCH },
+    { "regedit", "Registry Editor", "View and change the registry", ICON_SYS_FILE },
+    { "msconfig", "System Configuration", "Startup selection, boot menu, startup programs", ICON_CP_SYSTEM },
+    { "taskschd", "Task Scheduler", "Start programs at set times", ICON_CP_DATETIME },
+    { "diskmgmt", "Disk Management", "Disks, partitions and volumes", ICON_DRIVE },
+    { "defrag", "Disk Defragmenter", "Put the pieces of files together", ICON_CP_HARDWARE },
+    { "gpedit", "Local Group Policy Editor", "Restrict what can be done on this computer", ICON_LOCK },
+    { "cleanmgr", "Disk Cleanup", "Free space on the disk", ICON_RECYCLE_FULL },
+    { "compmgmt", "Computer Management", "Events, devices, storage and services", ICON_COMPUTER },
+    { "mdsched", "Windows Memory Diagnostic", "Check the memory for problems", ICON_CP_DEVICES },
+    { "rstrui", "System Restore", "Restore the computer's settings to an earlier time", ICON_RESTART },
+    { "charmap", "Character Map", "Copy special characters", ICON_CP_FONTS },
     { "about", "About " OS_NAME, "Version information", ICON_ABOUT },
     { "help", "Help and Support", "Read the manual", ICON_HELP },
     { "setup", "Install " OS_NAME, "Install to a hard disk", ICON_SETUP },
 };
 const int app_count = ARRAY_LEN(app_table);
+/* Windows' names for the tools: "gpedit.msc", "regedit.exe", "regedt32", "dfrgui"... */
+static const struct { const char *alias, *id; } app_aliases[] = {
+    { "regedt32", "regedit" }, { "dfrgui", "defrag" }, { "dfrg", "defrag" }, { "schtasks", "taskschd" }, { "tasksched", "taskschd" },
+    { "memdiag", "mdsched" }, { "sysrestore", "rstrui" }, { "restore", "rstrui" }, { "systemconfig", "msconfig" },
+    { "cleanup", "cleanmgr" }, { "diskpart", "diskmgmt" }, { "policy", "gpedit" },
+};
+static const char *app_canon(const char *name, char *buf, int cap) {
+    strlcpy(buf, name, cap);
+    int l = strlen(buf);
+    if (l > 4 && (!strcasecmp(buf + l - 4, ".exe") || !strcasecmp(buf + l - 4, ".msc"))) buf[l - 4] = 0;
+    for (unsigned i = 0; i < ARRAY_LEN(app_aliases); i++) if (!strcasecmp(buf, app_aliases[i].alias)) return app_aliases[i].id;
+    return buf;
+}
 const app_info_t *app_find(const char *id) {
+    char cb[64]; id = app_canon(id, cb, sizeof cb);
     if (!strcasecmp(id, "xplorerlite") || !strcasecmp(id, "wrldbrowser") || !strcasecmp(id, "browser")) id = "xplorer";
     for (int i = 0; i < app_count; i++) if (!strcasecmp(app_table[i].id, id)) return &app_table[i]; return NULL; }
 
 void app_launch(const char *name, const char *arg) {
-    if (!strcasecmp(name, "explorer")) explorer_open(arg ? arg : USER_DOCS);
+    char cb[64]; name = app_canon(name, cb, sizeof cb);
+    if (!strcasecmp(name, "regedit")) { if (arg && str_ends_with_ci(arg, ".reg")) regedit_import(arg); else regedit_open(); }
+    else if (!strcasecmp(name, "msconfig")) msconfig_open();
+    else if (!strcasecmp(name, "taskschd")) taskschd_open();
+    else if (!strcasecmp(name, "diskmgmt")) diskmgmt_open();
+    else if (!strcasecmp(name, "defrag")) defrag_open();
+    else if (!strcasecmp(name, "gpedit")) gpedit_open();
+    else if (!strcasecmp(name, "cleanmgr")) cleanmgr_open();
+    else if (!strcasecmp(name, "compmgmt")) compmgmt_open();
+    else if (!strcasecmp(name, "mdsched")) mdsched_open();
+    else if (!strcasecmp(name, "rstrui")) rstrui_open();
+    else if (!strcasecmp(name, "charmap")) charmap_open();
+    else if (!strcasecmp(name, "explorer")) explorer_open(arg ? arg : USER_DOCS);
     else if (!strcasecmp(name, "notepad")) notepad_open(arg);
     else if (!strcasecmp(name, "wordpad") || !strcasecmp(name, "write")) wordpad_open(arg);
     else if (!strcasecmp(name, "xplorerlite") || !strcasecmp(name, "classicbrowser")) browser_classic_open(arg);   /* the built-in engine */
@@ -89,7 +126,7 @@ int file_icon(vnode_t *n) {
     if (!strcasecmp(e, "wav") || !strcasecmp(e, "mp3") || !strcasecmp(e, "wma") || !strcasecmp(e, "m3u")) return ICON_MUSIC_FILE;
     if (!strcasecmp(e, "bmp") || !strcasecmp(e, "png") || !strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "gif")) return ICON_IMAGE_FILE;
     if (!strcasecmp(e, "html") || !strcasecmp(e, "htm") || !strcasecmp(e, "url")) return ICON_BROWSER;
-    if (!strcasecmp(e, "dll") || !strcasecmp(e, "sys")) return ICON_SYS_FILE;
+    if (!strcasecmp(e, "dll") || !strcasecmp(e, "sys") || !strcasecmp(e, "reg")) return ICON_SYS_FILE;
     if (!strcasecmp(e, "lnk")) {
         /* shortcut: icon of the target app */
         if (n->data && n->size) { char t[64]; int l = MIN(n->size, 63u); memcpy(t, n->data, l); t[l] = 0; char *nl = strchr(t, '\n'); if (nl) *nl = 0; char *r = strchr(t, '\r'); if (r) *r = 0;
@@ -120,6 +157,7 @@ const char *file_type_name(vnode_t *n) {
     if (!strcasecmp(e, "bmp")) return "Bitmap Image";
     if (!strcasecmp(e, "dll")) return "Application Extension";
     if (!strcasecmp(e, "lnk")) return "Shortcut";
+    if (!strcasecmp(e, "reg")) return "Registration Entries";
     if (!strcasecmp(e, "html") || !strcasecmp(e, "htm")) return "HTML Document";
     if (!strcasecmp(e, "url")) return "Internet Shortcut";
     if (!strcasecmp(e, "wrldstyle")) return "Visual Style";
@@ -212,6 +250,10 @@ bool shell_open(const char *path, const char *cwd) {
         pkg_installer_open(full);
     } else if (!strcasecmp(e, "zip") || !strcasecmp(e, "rar") || !strcasecmp(e, "cbz") || !strcasecmp(e, "cbr")) {
         extract_open(full);
+    } else if (!strcasecmp(e, "reg")) {
+        regedit_import(full);
+    } else if (!strcasecmp(e, "msc")) {
+        app_launch(n->name, NULL);
     } else if (mdec_known_ext(e)) {
         mediaplayer_open(full);
     } else if (!strcasecmp(e, "wrldlogon")) {

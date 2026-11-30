@@ -55,6 +55,22 @@ void wordpad_open(const char *path);          /* a file the user opened, for Rec
 void mediaplayer_open(const char *path);
 void demo3d_open(void);                    /* WRLD 3D: the 3D engine's test */   /* NULL: My Music */
 void imageview_open(const char *path);
+/* Administrative Tools (src/apps/admin) and Character Map */
+void regedit_open(void);
+void regedit_import(const char *path);       /* a .reg file, after asking */
+void msconfig_open(void);
+void taskschd_open(void);
+void diskmgmt_open(void);
+void defrag_open(void);
+void gpedit_open(void);
+void cleanmgr_open(void);
+void compmgmt_open(void);
+void mdsched_open(void);
+void rstrui_open(void);
+void charmap_open(void);
+/* Group Policy (gpedit.c): a policy that is set to Enabled; policy_blocked also tells the user */
+bool policy_on(const char *key);
+bool policy_blocked(const char *key);
 void properties_open(vnode_t *n);
 void bundle_open(vnode_t *app);
 

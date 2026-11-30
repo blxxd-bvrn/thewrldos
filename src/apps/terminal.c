@@ -343,6 +343,7 @@ static void term_task(void *arg) {
     kfree(j);
 }
 void terminal_open(const char *path, const char *cwd) {
+    if (!path && policy_blocked("pol_nocmd")) return;
     window_t *w;
     char title[128];
     if (path) snprintf(title, sizeof title, "%s", path_basename(path)); else strcpy(title, "Command Prompt");

@@ -193,6 +193,17 @@ pub unsafe extern "C" fn persist_flush() {
     if n != 0 { klog(c"persist: wrote %d file(s) to the system disk".as_ptr(), n as c_int); }
     FLUSHING = false;
 }
+/// Keeps the write-back task off the system volume while the defragmenter moves clusters on
+/// it: true when it was free (then persist_unlock must follow), false while a flush runs.
+#[no_mangle]
+pub unsafe extern "C" fn persist_trylock() -> CBool {
+    let _g = NoIrq::new();
+    if FLUSHING { return 0; }
+    FLUSHING = true;
+    1
+}
+#[no_mangle]
+pub unsafe extern "C" fn persist_unlock() { let _g = NoIrq::new(); FLUSHING = false; }
 #[no_mangle]
 pub unsafe extern "C" fn persist_pending() -> c_int { let _g = NoIrq::new(); (*core::ptr::addr_of!(DIRTY)).len() as c_int }
 extern "C" fn flush_task(_: *mut c_void) {

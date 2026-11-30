@@ -26,7 +26,7 @@ static const struct { const char *name; int icon; const char *links[3]; const ch
 };
 static const applet_t applets[] = {
     { "system", "System", "View basic information about your computer", ICON_CP_SYSTEM, CAT_SYSTEM },
-    { "admin", "Administrative Tools", "Task Manager, devices, storage and shell restart", ICON_TASKMGR, CAT_SYSTEM },
+    { "admin", "Administrative Tools", "Registry, policies, disks, scheduled tasks and more", ICON_TASKMGR, CAT_SYSTEM },
     { "devices", "Device Manager", "See every device and the driver that runs it", ICON_CP_DEVICES, CAT_HARDWARE },
     { "::taskmgr", "Task Manager", "See running programs and performance", ICON_TASKMGR, CAT_SYSTEM },
     { "network", "Network and Sharing Center", "View network status", ICON_CP_NETWORK, CAT_NETWORK },
@@ -792,19 +792,32 @@ static void page_admin(window_t *w, cp_t *c, int ox, int oy) {
         { "Command Prompt", "A shell with administration commands", ICON_TERMINAL, 7 },
         { "Restart Shell Manager", "Recover the desktop, taskbar and window manager", ICON_RESTART, 8 },
         { "WRLD Security Center", "Firewall, password, web protection and system health", ICON_CP_SYSTEM, 9 },
+        { "Computer Management", "Events, devices, storage and services", ICON_COMPUTER, 10 },
+        { "Registry Editor", "View and change the registry", ICON_SYS_FILE, 11 },
+        { "System Configuration", "Startup selection, boot menu, startup programs", ICON_CP_SYSTEM, 12 },
+        { "Task Scheduler", "Start programs at set times", ICON_CP_DATETIME, 13 },
+        { "Disk Management", "Disks, partitions and volumes", ICON_DRIVE, 14 },
+        { "Disk Defragmenter", "Put the pieces of files together", ICON_CP_HARDWARE, 15 },
+        { "Disk Cleanup", "Free space on the disk", ICON_RECYCLE_FULL, 16 },
+        { "Local Group Policy Editor", "Restrict what can be done", ICON_LOCK, 17 },
+        { "Windows Memory Diagnostic", "Check the memory for problems", ICON_CP_DEVICES, 18 },
+        { "System Restore", "Restore earlier settings", ICON_RESTART, 19 },
+        { "Character Map", "Copy special characters", ICON_CP_FONTS, 20 },
     };
-    int act = 0, y = oy + 72;
+    int act = 0, y = oy + 64;
+    const int ncol = 3, rowh = 46;
+    int colw = (s->w - ox - 40) / ncol;
     for (unsigned i = 0; i < ARRAY_LEN(tools); i++) {
-        int col = i % 2, row = i / 2;
-        int x = ox + 20 + col * ((s->w - ox - 40) / 2), yy = y + row * 58;
-        rect_t r = R(x - 4, yy - 4, (s->w - ox - 40) / 2 - 8, 50);
+        int col = i % ncol, row = i / ncol;
+        int x = ox + 20 + col * colw, yy = y + row * rowh;
+        rect_t r = R(x - 4, yy - 4, colw - 8, rowh - 6);
         if (ui_hover(w, r)) fill_round_rect(s, r.x, r.y, r.w, r.h, 4, T.face_light);
         if (ui_click_area(w, r)) act = tools[i].action;
         draw_icon(s, tools[i].icon, 32, x, yy + 2);
         draw_text(s, FONT_UI_BOLD, x + 42, yy + 2, tools[i].name, T.text);
         draw_text_ellipsis(s, FONT_SMALL, x + 42, yy + 20, r.w - 46, tools[i].desc, T.gray_text);
     }
-    int sy = y + 5 * 58 + 10;
+    int sy = y + (int)((ARRAY_LEN(tools) + ncol - 1) / ncol) * rowh + 8;
     draw_text(s, FONT_UI_BOLD, ox + 20, sy, "Storage devices", T.link_head);
     hline(s, ox + 150, sy + 8, s->w - ox - 180, T.face_dark); sy += 24;
     for (int i = 0; i < blk_count() && i < 8; i++) {
@@ -822,6 +835,17 @@ static void page_admin(window_t *w, cp_t *c, int ox, int oy) {
     case 7: terminal_open(NULL, NULL); break;
     case 8: msgbox("Restart Shell Manager", "This restarts the desktop, taskbar, sidebar and window manager. All open windows will be closed, but the computer keeps running.", MBI_WARNING, MBX_YESNO, admin_restart_cb, NULL); break;
     case 9: security_open(); break;
+    case 10: compmgmt_open(); break;
+    case 11: regedit_open(); break;
+    case 12: msconfig_open(); break;
+    case 13: taskschd_open(); break;
+    case 14: diskmgmt_open(); break;
+    case 15: defrag_open(); break;
+    case 16: cleanmgr_open(); break;
+    case 17: gpedit_open(); break;
+    case 18: mdsched_open(); break;
+    case 19: rstrui_open(); break;
+    case 20: charmap_open(); break;
     }
 }
 static void page_system(window_t *w, cp_t *c, int ox, int oy) {
@@ -1328,6 +1352,7 @@ static void cp_menu(window_t *w, int id) {
 }
 static void cp_destroy(window_t *w) { kfree(w->data); }
 void control_open(const char *page) {
+    if (policy_blocked("pol_nocontrolpanel")) return;
     /* "control inetcpl.cpl", as in Windows: the Internet Options dialog alone */
     if (page && (!strcasecmp(page, "inetcpl.cpl") || !strcmp(page, "::inetopts"))) { inetopts_open(0); return; }
     if (page && (!strcasecmp(page, "ncpa.cpl") || !strcmp(page, "::ncpa"))) { netconn_open(); return; }

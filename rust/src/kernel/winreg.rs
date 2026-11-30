@@ -57,6 +57,16 @@ fn with_reg(f: impl FnOnce(&mut Registry) -> i32) -> i32 {
     e
 }
 
+/// Forget the registry in memory, so the next use reads registry.dat again (System Restore
+/// has put an older copy back). False while the registry is in use.
+#[no_mangle]
+pub extern "C" fn registry_reload() -> super::CBool {
+    if REG.busy.replace(true) { return 0; }
+    unsafe { *REG.reg.get() = None; }
+    REG.busy.set(false);
+    1
+}
+
 // ---------------------------------------------------------------- the program's arguments
 
 /// The longest buffer taken from a size the program gives (keeps slices valid on 32-bit).

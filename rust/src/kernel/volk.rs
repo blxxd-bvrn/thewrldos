@@ -47,6 +47,20 @@ pub unsafe extern "C" fn vol_fs_name(v: *mut Vol) -> *const c_char { match &*v {
 #[no_mangle]
 pub extern "C" fn vol_part_type(kind: c_int) -> u8 { if kind == FS_NTFS { 0x07 } else { 0x0C } }
 
+/// The defragmenter's functions: FAT32 only (false / -1 on NTFS).
+#[no_mangle]
+pub unsafe extern "C" fn vol_frag_map(v: *mut Vol, map: *mut u8, n: c_int, used: *mut u32, breaks: *mut u32) -> CBool {
+    match &*v { Vol::Fat(x) => fat::fat32_frag_map(*x, map, n, used, breaks), Vol::Ntfs(_) => 0 }
+}
+#[no_mangle]
+pub unsafe extern "C" fn vol_file_extents(v: *mut Vol, path: *const c_char) -> c_int {
+    match &*v { Vol::Fat(x) => fat::fat32_file_extents(*x, path), Vol::Ntfs(_) => -1 }
+}
+#[no_mangle]
+pub unsafe extern "C" fn vol_defrag_file(v: *mut Vol, path: *const c_char) -> c_int {
+    match &*v { Vol::Fat(x) => fat::fat32_defrag_file(*x, path), Vol::Ntfs(_) => -1 }
+}
+
 macro_rules! dispatch {
     ($(fn $name:ident($($a:ident: $t:ty),*) -> $r:ty => $f:ident, $n:ident;)*) => {$(
         #[no_mangle]

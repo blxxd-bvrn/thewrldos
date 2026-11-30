@@ -31,7 +31,7 @@ LDFLAGS := $(firstword $(ARCHFLAGS)) -nostdlib -no-pie -static -T src/arch/$(ARC
 # --no-warn-rwx-segments only exists in binutils 2.39+ (Ubuntu 22.04 ships 2.38)
 LDFLAGS += $(shell $(CC) -Wl,--help 2>/dev/null | grep -q -- --no-warn-rwx-segments && echo -Wl,--no-warn-rwx-segments)
 
-CSRC    := $(wildcard src/kernel/*.c src/gui/*.c src/apps/*.c src/apps/accessories/*.c src/apps/games/*.c src/win32/*.c src/shell/*.c src/net/*.c src/linux/*.c src/usb/*.c)
+CSRC    := $(wildcard src/kernel/*.c src/gui/*.c src/apps/*.c src/apps/accessories/*.c src/apps/games/*.c src/apps/admin/*.c src/win32/*.c src/shell/*.c src/net/*.c src/linux/*.c src/usb/*.c)
 # Mbed TLS 4.1 (TLS 1.3/1.2 for XplorerLite, wget and curl): the TLS library and
 # TF-PSA-Crypto, built freestanding against the same C library shim as QuickJS,
 # configured by third_party/mbedtls-config. src/tls/*.c is the glue.
@@ -188,7 +188,7 @@ dual:
 	cp grub/grub-dual.cfg $(DUALDIR)/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS) cpuid" -o wrldos.iso $(DUALDIR) -- -volid THE_WRLD_OS
 
-$(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc src/apps/*.h)
+$(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc src/apps/*.h src/apps/admin/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

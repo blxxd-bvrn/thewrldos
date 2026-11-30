@@ -378,6 +378,46 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   text compression and its filters for programs, pictures and sound. Archives that need a
   password or are split into parts (`.part1.rar`, `.r00`) are reported, not extracted.
 
+### Administrative Tools
+
+Start menu > All Programs > Administrative Tools, Control Panel > Administrative Tools, or the
+Run box (Windows' names work too: `regedit`, `msconfig`, `taskschd.msc`, `diskmgmt.msc`,
+`dfrgui`, `gpedit.msc`, `cleanmgr`, `compmgmt.msc`, `mdsched`, `rstrui`, `charmap`):
+
+- **Registry Editor** (`regedit`): the registry Win32 programs use (`C:\WRLD\registry.dat`):
+  keys and values, new/modify/rename/delete, Find (F3 finds the next), and `.reg` files in and
+  out (REGEDIT4 and version 5). Double-clicking a `.reg` file imports it after asking, and a
+  restore point is made first.
+- **System Configuration** (`msconfig`): normal, diagnostic or selective startup (the Startup
+  folder and the scheduled tasks), the installed system's boot menu (default entry and timeout
+  in `C:\boot\grub\grub.cfg`), the kernel's tasks, the Startup folder's programs (disabled ones
+  move to `C:\WRLD\Startup Disabled`) and a list of tools.
+- **Task Scheduler** (`taskschd.msc`): programs or command lines that start once, daily,
+  weekly, every N minutes or at log on (`C:\WRLD\Tasks\tasks.txt`). The Start menu's
+  `Programs\Startup` folder now runs at log on too.
+- **Disk Management** (`diskmgmt.msc`): the volumes and every disk's MBR partitions, drawn to
+  scale, with properties and eject. It does not change partitions (Setup does).
+- **Disk Defragmenter** (`dfrgui`): on an installed FAT32 system it draws the volume from the
+  FAT, counts the files in pieces, and moves each into one run of free clusters (the write-back
+  task waits meanwhile). The live session's C: is in memory, where nothing is fragmented;
+  NTFS volumes are not defragmented yet.
+- **Local Group Policy Editor** (`gpedit.msc`): ten policies that take effect at once: no Run
+  box, no Shut Down, no Control Panel, no Command Prompt, no Registry Editor, no Task Manager,
+  no startup programs, no scheduled tasks, no new tasks, System Restore off.
+- **Disk Cleanup** (`cleanmgr`): the Recycle Bin, temporary files (also Linux's `/tmp`),
+  browser cookies and site data, the recent documents list, log files and older restore points.
+- **Computer Management** (`compmgmt.msc`): Task Scheduler, Event Viewer (the kernel log),
+  Performance, Device Manager, Disk Management and Services in one window.
+- **Windows Memory Diagnostic** (`mdsched`): address, solid-bit, checkerboard and random
+  pattern tests on free memory (Basic, Standard or Extended); the result goes to
+  `C:\WRLD\Logs\MemoryDiagnostic.txt`.
+- **System Restore** (`rstrui`): restore points of the system's settings (wrld.ini, the
+  registry, the Start menu, scheduled tasks, styles, the hardware profile; not your documents),
+  made by hand, once a day at log on and before a registry import. Restoring makes an undo point.
+
+Accessories > System Tools > **Character Map** (`charmap`): every character of the Liberation
+fonts by Unicode block; double-click to collect them and Copy to put them on the clipboard.
+
 ## What's inside
 
 ### 32-bit and 64-bit (`src/arch/i686`, `src/arch/x86_64`)

@@ -130,6 +130,7 @@ static void tm_paint(window_t *w) {
 static window_t *tm_win;
 static void tm_destroy(window_t *w) { kfree(w->data); tm_win = NULL; }
 void taskmgr_open(void) {
+    if (policy_blocked("pol_notaskmgr")) return;
     if (tm_win && wm_alive(tm_win)) { wm_focus(tm_win); return; }
     window_t *w = wm_create(OS_NAME " Task Manager", -1, -1, 540, 470, WF_RESIZABLE);
     tm_t *t = kzalloc(sizeof *t); t->sel = -1; t->tab = 1; t->last_idle = idle_ticks; t->last_tick = timer_ticks();

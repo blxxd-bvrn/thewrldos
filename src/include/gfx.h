@@ -8,6 +8,7 @@ enum { FONT_DISPLAY_BI = FONT_COUNT, FONT_DISPLAY, FONT_ALL };   /* bold italic 
 /* any size of a family, made on demand (TrueType): a font id for draw_text, text_width & co */
 enum { FAM_SANS, FAM_SERIF, FAM_MONO };
 int font_sized(int family, int px, bool bold, bool italic);
+bool font_has_char(int font, uint32_t cp);   /* a glyph for this code point (or its fallback face) */
 
 #define RGB(r,g,b)    (0xFF000000u | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
 #define RGBA(r,g,b,a) (((uint32_t)(a) << 24) | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))

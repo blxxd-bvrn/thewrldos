@@ -469,6 +469,97 @@ impl<D: Dev> Vol<D> {
         self.file_data(e.clus, e.size)
     }
 
+    // ------------------------------------------------------------ the defragmenter
+
+    /// The data area as `map.len()` slices for the defragmenter's picture: 0 free, 1 in use,
+    /// 2 in use with a break in a chain (a cluster whose next is not the one after it).
+    /// Returns (clusters in use, chain breaks).
+    pub fn frag_map(&self, map: &mut [u8]) -> (u32, u32) {
+        for m in map.iter_mut() { *m = 0; }
+        let (mut used, mut breaks) = (0u32, 0u32);
+        let n = map.len() as u64;
+        for c in 2..self.nclus + 2 {
+            let v = self.fget(c);
+            if v == 0 { continue; }
+            used += 1;
+            let brk = !self.is_eoc(v) && v != c + 1;
+            if brk { breaks += 1; }
+            if n == 0 { continue; }
+            let b = ((c - 2) as u64 * n / self.nclus as u64) as usize;
+            if let Some(s) = map.get_mut(b) { if brk { *s = 2; } else if *s == 0 { *s = 1; } }
+        }
+        (used, breaks)
+    }
+    /// The runs of adjacent clusters in the chain at `c` (0 for an empty file).
+    fn extents(&self, mut c: u32) -> u32 {
+        let (mut runs, mut n, mut prev) = (0u32, 0u32, 0u32);
+        while !self.is_eoc(c) && n <= self.nclus {
+            if prev == 0 || c != prev + 1 { runs += 1; }
+            prev = c;
+            c = self.fget(c);
+            n += 1;
+        }
+        runs
+    }
+    /// The first of `n` adjacent free clusters, if there are that many in a row.
+    fn free_run(&self, n: u32) -> Option<u32> {
+        let (mut start, mut len) = (0u32, 0u32);
+        for c in 2..self.nclus + 2 {
+            if self.fget(c) == 0 {
+                if len == 0 { start = c; }
+                len += 1;
+                if len >= n { return Some(start); }
+            } else { len = 0; }
+        }
+        None
+    }
+    /// How many pieces a file is in, or None when there is no such file.
+    pub fn file_extents(&mut self, path: &[u8]) -> Option<u32> {
+        let p = split(path);
+        let (last, dirs) = p.split_last()?;
+        let pc = self.walk_dirs(dirs, false);
+        if pc == 0 { return None; }
+        let d = self.dir_load(pc)?;
+        let e = Self::dir_find(&d, last)?;
+        if e.is_dir() { return None; }
+        Some(self.extents(e.clus))
+    }
+    /// Moves a file that is in pieces into one run of free clusters: Ok(true) when it was
+    /// moved, Ok(false) when it was already in one piece (or is empty or a folder), Err when
+    /// there is no free run long enough or the disk failed (the file is then unchanged: its
+    /// old clusters are freed only after the copy and its directory entry are written).
+    pub fn defrag_file(&mut self, path: &[u8]) -> Result<bool, &'static str> {
+        let p = split(path);
+        let Some((last, dirs)) = p.split_last() else { return Err("no such file") };
+        let pc = self.walk_dirs(dirs, false);
+        if pc == 0 { return Err("no such file"); }
+        let Some(mut d) = self.dir_load(pc) else { return Err("cannot read the folder") };
+        let Some(e) = Self::dir_find(&d, last) else { return Err("no such file") };
+        if e.is_dir() || e.clus == 0 || self.extents(e.clus) <= 1 { return Ok(false); }
+        let n = self.chain_len(e.clus);
+        if n == 0 || n > self.free_count { return Err("not enough free space"); }
+        let Some(start) = self.free_run(n) else { return Err("no free space in one piece") };
+        let bytes = n as usize * self.csz as usize;
+        let mut buf = Vec::new();
+        if buf.try_reserve_exact(bytes).is_err() { return Err("not enough memory"); }
+        buf.resize(bytes, 0);
+        if !self.read_chain(e.clus, &mut buf) { return Err("read error"); }
+        let total = n * self.spc;
+        let mut s = 0u32;
+        while s < total {
+            let k = (total - s).min(128);
+            if !self.dev.write(self.clus_lba(start) + s, k, &buf[s as usize * 512..(s + k) as usize * 512]) { return Err("write error"); }
+            s += k;
+        }
+        for i in 0..n { let c = start + i; self.fset(c, if i + 1 == n { EOC } else { c + 1 }); }
+        self.free_count = self.free_count.saturating_sub(n);
+        let r = &mut d.buf[e.idx * 32..e.idx * 32 + 32];
+        put16(r, 20, (start >> 16) as u16); put16(r, 26, start as u16);
+        if !self.dir_store(&d) { self.free_chain(start); return Err("write error"); }
+        self.free_chain(e.clus);
+        Ok(true)
+    }
+
     /// A file's data: `size` bytes from its chain, checked against the chain's length before
     /// anything is allocated.
     fn file_data(&mut self, clus: u32, size: u32) -> Option<Vec<u8>> {

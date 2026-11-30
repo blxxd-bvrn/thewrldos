@@ -172,6 +172,7 @@ static int dialog_loop(const char *title, int kind) {
     return result;
 }
 void shell_show_shutdown(void) {
+    if (policy_blocked("pol_noshutdown")) return;
     int r = dialog_loop(T.classic ? "Shut Down " OS_NAME : "Turn off computer", 0);
     if (r == 0) {   /* stand by: blank the screen until input */
         gfx_clear(&screen, BLACK); gfx_present(CURSOR_ARROW, -100, -100);
@@ -295,6 +296,7 @@ void shell_logoff(void) {
     if (startmenu_is_open()) startmenu_toggle();
     welcome_screen();
     wm_redraw_all();
+    { extern void sched_logon(void); sched_logon(); }
 }
 void shell_logoff_dialog(void) {
     int r = dialog_loop(T.classic ? "Log Off " OS_NAME : "Log Off " OS_NAME, 1);
@@ -398,6 +400,7 @@ static void run_paint(window_t *w) {
     else if (browse) { wm_destroy(w); explorer_open("C:\\"); }
 }
 void shell_show_run(void) {
+    if (policy_blocked("pol_norun")) return;
     window_t *w = wm_create("Run", 8, SCREEN_H - T.taskbar_h - 190, 350, 132, WF_NO_MAX | WF_NO_MIN);
     w->paint = run_paint; w->icon = ICON_RUN;
     ui_textbox_select_all(w);

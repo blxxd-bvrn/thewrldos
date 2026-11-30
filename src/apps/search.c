@@ -47,7 +47,7 @@ static const struct { const char *name, *page, *words; int icon; } settings_list
     { "Default Programs", "defaults", "file types associations open with", ICON_EXE },
     { "System", "system", "computer information memory processor version about", ICON_CP_SYSTEM },
     { "Device Manager", "devices", "hardware drivers devices usb", ICON_CP_DEVICES },
-    { "Administrative Tools", "admin", "storage disks shell restart", ICON_TASKMGR },
+    { "Administrative Tools", "admin", "storage disks shell restart registry regedit policy gpedit msconfig startup scheduler defragment cleanup memory restore", ICON_TASKMGR },
     { "Taskbar and Start Menu", "taskbar", "start menu taskbar quick launch sidebar", ICON_CP_TASKBAR },
     { "Fonts", "fonts", "typefaces text", ICON_CP_FONTS },
     { "Ease of Access Center", "ease", "accessibility magnify contrast", ICON_CP_EASE },

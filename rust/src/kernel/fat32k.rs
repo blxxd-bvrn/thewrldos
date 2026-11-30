@@ -104,6 +104,27 @@ pub unsafe extern "C" fn fat32_read(v: *mut FatVol, path: *const c_char, len: *m
 }
 #[no_mangle]
 pub unsafe extern "C" fn fat32_sync(v: *mut FatVol) { if let Some(v) = vol(v) { v.sync(); } }
+/// The defragmenter's picture of the volume (see `Vol::frag_map`); false if there is none.
+#[no_mangle]
+pub unsafe extern "C" fn fat32_frag_map(v: *mut FatVol, map: *mut u8, n: c_int, used: *mut u32, breaks: *mut u32) -> CBool {
+    let Some(v) = vol(v) else { return 0 };
+    let m: &mut [u8] = if map.is_null() || n <= 0 { &mut [] } else { core::slice::from_raw_parts_mut(map, n as usize) };
+    let (u, b) = v.frag_map(m);
+    if !used.is_null() { *used = u; }
+    if !breaks.is_null() { *breaks = b; }
+    1
+}
+/// The pieces a file is in: 0 for an empty file, -1 when there is no such file.
+#[no_mangle]
+pub unsafe extern "C" fn fat32_file_extents(v: *mut FatVol, path: *const c_char) -> c_int {
+    vol(v).and_then(|v| v.file_extents(cpath(path))).map(|n| n as c_int).unwrap_or(-1)
+}
+/// Moves a file in pieces into one: 1 moved, 0 already in one piece, -1 could not.
+#[no_mangle]
+pub unsafe extern "C" fn fat32_defrag_file(v: *mut FatVol, path: *const c_char) -> c_int {
+    let Some(v) = vol(v) else { return -1 };
+    match v.defrag_file(cpath(path)) { Ok(true) => 1, Ok(false) => 0, Err(_) => -1 }
+}
 
 /// Puts a volume's folders and files into the VFS (reusing nodes that are already there).
 struct VfsTree { last_tick: u32 }

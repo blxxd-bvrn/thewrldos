@@ -1412,6 +1412,17 @@ static const struct { const char *file, *target; } sm_seed[] = {
     { "Programs\\Games\\Solitaire.lnk", "solitaire" },
     { "Programs\\Games\\Orbit Pinball.lnk", "pinball" },
     { "Programs\\Games\\WRLD Sentinel.lnk", "sentinel" },
+    { "Programs\\Administrative Tools\\Registry Editor.lnk", "regedit\nView and change the registry" },
+    { "Programs\\Administrative Tools\\System Configuration.lnk", "msconfig\nStartup selection, boot menu, startup programs" },
+    { "Programs\\Administrative Tools\\Task Scheduler.lnk", "taskschd\nStart programs at set times" },
+    { "Programs\\Administrative Tools\\Disk Management.lnk", "diskmgmt\nDisks, partitions and volumes" },
+    { "Programs\\Administrative Tools\\Disk Defragmenter.lnk", "defrag\nPut the pieces of files together" },
+    { "Programs\\Administrative Tools\\Local Group Policy Editor.lnk", "gpedit\nRestrict what can be done on this computer" },
+    { "Programs\\Administrative Tools\\Disk Cleanup.lnk", "cleanmgr\nFree space on the disk" },
+    { "Programs\\Administrative Tools\\Computer Management.lnk", "compmgmt\nEvents, devices, storage and services" },
+    { "Programs\\Administrative Tools\\Windows Memory Diagnostic.lnk", "mdsched\nCheck the memory for problems" },
+    { "Programs\\Administrative Tools\\System Restore.lnk", "rstrui\nRestore earlier settings" },
+    { "Programs\\Accessories\\System Tools\\Character Map.lnk", "charmap\nCopy special characters" },
 };
 /* the folders, with the shortcuts above, on first use; later additions (a newer version's
  * games) are added once each, recorded in sm_seeded, so a shortcut the user deleted stays gone */
@@ -2281,6 +2292,7 @@ void shell_tick(void) {
           lastc = gui_composes; lastt = now;
       } }
     if (strcmp(b, last_clock)) { strcpy(last_clock, b); wm_need_redraw = true; }
+    { extern void sched_tick(void); sched_tick(); }          /* the Task Scheduler's due tasks */
     if (balloon_until && (int32_t)(timer_ticks() - balloon_until) > 0) { balloon_until = 0; wm_need_redraw = true; }
 }
 void shell_paint_overlays(canvas_t *c) {

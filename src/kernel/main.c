@@ -192,6 +192,7 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     { extern void mousekeys_boot_check(void); mousekeys_boot_check(); }   /* no mouse: the keypad moves the pointer */
     media_init();                                    /* CDs, DVDs and USB sticks become drive letters */
     devmgr_boot_check();                             /* "Found New Hardware" replaces the welcome balloon when there is some */
+    { extern void sched_logon(void); sched_logon(); }   /* the Startup folder and "At log on" tasks (run once the desktop is up) */
     shellmanager_start();                            /* shellmanager.exe: desktop, taskbar, sidebar and windows */
     for (;;) task_sleep(10000);                      /* System task stays alive; the shell task runs the GUI */
 }
