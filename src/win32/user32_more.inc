@@ -1471,6 +1471,7 @@ static subcls_t subs[64];
 static LRESULT WINAPI DefSubclassProc(HWND h, UINT m, WPARAM w, LPARAM l);
 static LRESULT WINAPI subclass_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     for (int i = 63; i >= 0; i--) if (subs[i].h == h && subs[i].fn) {
+        if (WOW_CB(subs[i].fn)) return (LRESULT)(int32_t)wow_call6(subs[i].fn, h, m, (uint32_t)w, (uint32_t)l, subs[i].id, subs[i].data);
         return ((LRESULT (WINAPI *)(HWND, UINT, WPARAM, LPARAM, uintptr_t, uintptr_t))subs[i].fn)(h, m, w, l, subs[i].id, subs[i].data);
     }
     return DefWindowProcA(h, m, w, l);

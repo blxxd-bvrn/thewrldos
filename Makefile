@@ -192,6 +192,24 @@ $(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc s
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# WoW64 (64-bit edition, src/win32/wow64.c): the signature of every built-in Win32 API
+# function, read from the preprocessed sources (tools/gen_wow_sigs.py), so 32-bit programs'
+# calls can be translated. Each file includes its table at the end.
+ifeq ($(ARCH),x86_64)
+WOWSIG  := $(BUILD)/wowsig
+WOW_TUS := compat d3d10 d3d9 dinput dsound gl kernel32 msvcp60 msvcrt shell_va user32 vulkan ws2_32
+CFLAGS  += -I$(WOWSIG)
+$(WOWSIG)/%.sig.inc: src/win32/%.c $(wildcard src/win32/*.inc src/win32/*.h src/include/*.h) tools/gen_wow_sigs.py
+	@mkdir -p $(WOWSIG)
+	$(CC) $(CFLAGS) -DWOW_SCAN -E -P $< -o $(WOWSIG)/$*.i
+	python3 tools/gen_wow_sigs.py c $* $(WOWSIG)/$*.i $@
+$(WOWSIG)/rust.sig.inc: $(wildcard rust/src/kernel/*.rs) tools/gen_wow_sigs.py
+	@mkdir -p $(WOWSIG)
+	python3 tools/gen_wow_sigs.py rust $@ rust/src/kernel/w32k32.rs rust/src/kernel/w32misc.rs rust/src/kernel/w32shell.rs rust/src/kernel/winreg.rs
+$(foreach t,$(WOW_TUS),$(BUILD)/win32/$(t).o): $(BUILD)/win32/%.o: $(WOWSIG)/%.sig.inc
+$(BUILD)/win32/wow64.o: $(WOWSIG)/rust.sig.inc
+endif
+
 $(BUILD)/media/%.o: src/media/%.c src/include/mp3glue.h src/include/mediadec.h third_party/minimp3/minimp3.h
 	@mkdir -p $(dir $@)
 	$(CC) $(filter-out -DLEXBOR_STATIC,$(LXB_CFLAGS)) -iquote src/include -Wall -Wno-unused-function -c $< -o $@

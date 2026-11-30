@@ -367,3 +367,8 @@ const w32_api_t dinput_api[] = {
     X("dinput", DllCanUnloadNow), { "dinput", "DirectInputCreate", (void *)DirectInputCreateA },
     { NULL, NULL, NULL }
 };
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("dinput.sig.inc")
+#include "dinput.sig.inc"
+#endif

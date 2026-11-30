@@ -25,6 +25,13 @@ typedef va_list w32_va_list;
 #define w32_va_copy(d, s) __builtin_va_copy(d, s)
 #define W32_MACHINE 0x014C
 #endif
+#ifdef WOW_SCAN
+/* tools/gen_wow_sigs.py reads the preprocessed sources: mark the two conventions */
+#undef WINAPI
+#undef CDECL
+#define WINAPI WOWSTD
+#define CDECL WOWCDECL
+#endif
 /* LLP64: handles and WPARAM/LPARAM/LRESULT are pointer-sized, DWORD/LONG stay 32-bit */
 typedef uint32_t DWORD, UINT, COLORREF;
 typedef uint16_t ATOM;
@@ -118,6 +125,10 @@ struct w32_proc {
     uintptr_t fdh[64]; uint8_t fdfl[64];        /* C runtime file descriptors: kernel32 handles (0-2: the console) */
     WCHAR **wargv, **wenvp; WCHAR *wcmdln;      /* wide copies, made when a program asks */
     int umask;
+    /* WoW64 (64-bit edition): a 32-bit program (wow64.c) */
+    bool wow;
+    uint32_t *wow_tls_array;                    /* 32-bit TLS pointer array (TEB+0x2C) */
+    uint32_t *wow_argv, *wow_envp, *wow_wargv; uint32_t wow_argv_var, wow_envp_var, wow_wargv_var, wow_initenv;
 };
 
 w32_proc_t *w32_cur(void);
@@ -166,13 +177,36 @@ void w32_dll_group(const char *dll, char *g, int cap);
 
 /* calling into the program */
 #ifdef __x86_64__
+/* WoW64 (wow64.c): a function pointer from a 32-bit program is 32-bit code, called through a
+ * switch to compatibility mode; the kernel's own functions (built-in window classes, the
+ * thunks of imported functions) are called directly. */
+extern int wow_active;                                   /* 32-bit processes running */
+bool wow_is32(const void *fn);
+uint64_t wow_call(const void *fn, int n, const uintptr_t *args);
+LRESULT wow_wndproc(void *fn, HWND h, UINT m, WPARAM w, LPARAM l);
+#define WOW_CB(fn) (wow_active && wow_is32(fn))
+static inline uint64_t wow_call0(const void *f) { return wow_call(f, 0, NULL); }
+static inline uint64_t wow_call1(const void *f, uintptr_t a) { uintptr_t v[] = { a }; return wow_call(f, 1, v); }
+static inline uint64_t wow_call2(const void *f, uintptr_t a, uintptr_t b) { uintptr_t v[] = { a, b }; return wow_call(f, 2, v); }
+static inline uint64_t wow_call3(const void *f, uintptr_t a, uintptr_t b, uintptr_t c) { uintptr_t v[] = { a, b, c }; return wow_call(f, 3, v); }
+static inline uint64_t wow_call4(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) { uintptr_t v[] = { a, b, c, d }; return wow_call(f, 4, v); }
+static inline uint64_t wow_call5(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { uintptr_t v[] = { a, b, c, d, e }; return wow_call(f, 5, v); }
+static inline uint64_t wow_call6(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t g) { uintptr_t v[] = { a, b, c, d, e, g }; return wow_call(f, 6, v); }
 typedef LRESULT (WINAPI *w32_wndproc_t)(HWND, UINT, WPARAM, LPARAM);
-static inline LRESULT call_wndproc(void *fn, HWND h, UINT m, WPARAM w, LPARAM l) { return ((w32_wndproc_t)fn)(h, m, w, l); }
-static inline uintptr_t call_pe_entry(void *fn, uintptr_t unused) { (void)unused; return ((uintptr_t (WINAPI *)(void))fn)(); }
-static inline uintptr_t call_tls_cb(void *fn, uintptr_t a, uintptr_t b, uintptr_t c) { return ((uintptr_t (WINAPI *)(uintptr_t, uintptr_t, uintptr_t))fn)(a, b, c); }
-static inline uint32_t call_thread_proc(void *fn, void *arg) { return ((uint32_t (WINAPI *)(void *))fn)(arg); }
-static inline void call_void_proc(void *fn) { ((void (WINAPI *)(void))fn)(); }
+static inline LRESULT call_wndproc(void *fn, HWND h, UINT m, WPARAM w, LPARAM l) { if (WOW_CB(fn)) return wow_wndproc(fn, h, m, w, l); return ((w32_wndproc_t)fn)(h, m, w, l); }
+static inline uintptr_t call_pe_entry(void *fn, uintptr_t unused) { (void)unused; if (WOW_CB(fn)) return (uint32_t)wow_call0(fn); return ((uintptr_t (WINAPI *)(void))fn)(); }
+static inline uintptr_t call_tls_cb(void *fn, uintptr_t a, uintptr_t b, uintptr_t c) { if (WOW_CB(fn)) return (uint32_t)wow_call3(fn, a, b, c); return ((uintptr_t (WINAPI *)(uintptr_t, uintptr_t, uintptr_t))fn)(a, b, c); }
+static inline uint32_t call_thread_proc(void *fn, void *arg) { if (WOW_CB(fn)) return (uint32_t)wow_call1(fn, (uintptr_t)arg); return ((uint32_t (WINAPI *)(void *))fn)(arg); }
+static inline void call_void_proc(void *fn) { if (WOW_CB(fn)) { wow_call0(fn); return; } ((void (WINAPI *)(void))fn)(); }
 #else
+#define WOW_CB(fn) 0                                     /* no WoW64 on the 32-bit edition */
+static inline uint64_t wow_call0(const void *f) { (void)f; return 0; }
+static inline uint64_t wow_call1(const void *f, uintptr_t a) { (void)f; (void)a; return 0; }
+static inline uint64_t wow_call2(const void *f, uintptr_t a, uintptr_t b) { (void)f; (void)a; (void)b; return 0; }
+static inline uint64_t wow_call3(const void *f, uintptr_t a, uintptr_t b, uintptr_t c) { (void)f; (void)a; (void)b; (void)c; return 0; }
+static inline uint64_t wow_call4(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) { (void)f; (void)a; (void)b; (void)c; (void)d; return 0; }
+static inline uint64_t wow_call5(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { (void)f; (void)a; (void)b; (void)c; (void)d; (void)e; return 0; }
+static inline uint64_t wow_call6(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t g) { (void)f; (void)a; (void)b; (void)c; (void)d; (void)e; (void)g; return 0; }
 /* assembly helpers (src/arch/i686/isr.asm) that survive stdcall/cdecl mix-ups */
 extern uint32_t call_wndproc(void *fn, uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
 extern uint32_t call_pe_entry(void *fn, uint32_t unused);

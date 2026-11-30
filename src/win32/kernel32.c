@@ -778,3 +778,8 @@ const w32_export_t advapi32_exports[] = {
 const int advapi32_count = ARRAY_LEN(advapi32_exports);
 const w32_export_t shell32_exports[] = { E(ShellExecuteA), E(SHGetFolderPathA) };
 const int shell32_count = ARRAY_LEN(shell32_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("kernel32.sig.inc")
+#include "kernel32.sig.inc"
+#endif

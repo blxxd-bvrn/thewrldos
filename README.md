@@ -378,6 +378,34 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   text compression and its filters for programs, pictures and sound. Archives that need a
   password or are split into parts (`.part1.rar`, `.r00`) are reported, not extracted.
 
+### 32-bit programs on the 64-bit edition (WoW64)
+
+The 64-bit edition runs 32-bit (x86) Windows programs too, as 64-bit Windows does with WoW64:
+double-click one, or run it from the Run box or the Command Prompt. Try the 32-bit samples in
+`C:\Samples\x86` (`hello.exe`, `dlldemo.exe` with its 32-bit `mathlib.dll`, `winhello.exe`,
+`glcube.exe`, `ccdemo.exe`). Properties shows "(runs in WoW64)" for them.
+
+- **How:** the program runs in the processor's 32-bit compatibility mode (a 32-bit code segment,
+  FS pointing at a 32-bit TEB), with its image and 32-bit DLLs in the 4..16 MiB window of its
+  address space. Each function it imports from a built-in DLL is bound to a small stub that
+  switches to 64-bit mode and calls the 64-bit implementation (`src/arch/x86_64/wow64.asm`,
+  `src/win32/wow64.c`). The arguments are converted by each function's signature, which
+  `tools/gen_wow_sigs.py` reads from the C and Rust sources at build time (about 3,300
+  functions): 32- and 64-bit integers, pointers and handles, floats and doubles, stdcall and
+  cdecl, results in `eax`, `edx:eax` or `st0`. Window procedures, threads, the entry point and
+  CRT callbacks are called back in 32-bit mode.
+- **Translated structures:** the ones whose layout differs between 32 and 64 bits: startup
+  and system information, memory status, critical sections, handle arrays, `CreateProcess`,
+  window classes, `MSG`, `PAINTSTRUCT`, the messages a 32-bit window procedure receives
+  (`CREATESTRUCT`, `WINDOWPOS`, `NCCALCSIZE_PARAMS`, owner-draw items, `WM_NOTIFY` headers,
+  `WM_COPYDATA`), common-control items (`LVITEM`, `LVCOLUMN`, `TCITEM`, `TBBUTTON`, `TVITEM`),
+  `OPENFILENAME`, the C runtime's `_iob`, argv and environment, 32-bit `time_t` functions,
+  `setjmp`/`longjmp`, and the variable arguments of the `printf`/`scanf` families.
+  `IsWow64Process` says yes; `PROCESSOR_ARCHITECTURE` is `x86`, `PROCESSOR_ARCHITEW6432` is `AMD64`.
+- **Not yet:** COM interfaces (Direct3D 8/9/10, DirectInput, DirectSound: their objects have
+  64-bit method tables), and structures not listed above, where they contain pointers. A 32-bit
+  program that needs those may fail; `dmesg | grep wow` shows what it called.
+
 ### Administrative Tools
 
 Start menu > All Programs > Administrative Tools, Control Panel > Administrative Tools, or the

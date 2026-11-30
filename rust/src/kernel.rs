@@ -915,16 +915,27 @@ fn pe_layout() -> [u32; 4] {
     [size_of::<PeHdr>() as u32, offset_of!(PeHdr, entry) as u32, offset_of!(PeHdr, dir_rva) as u32, size_of::<PeTls>() as u32]
 }
 
+/// The kind of image C kept: the edition's own, or (64-bit edition, WoW64) a 32-bit one.
+fn arch_of(h: &PeHdr) -> pe::Arch { if h.machine == 0x014C { pe::Arch::X86 } else { pe::Arch::X64 } }
+
 /// The headers again from what C kept (the directories and flags; no sections).
 fn headers_of(h: &PeHdr) -> pe::Headers {
-    let mut x = pe::Headers { characteristics: h.characteristics as u16, nrva: 16, image_base: h.image_base, ..pe::Headers::default() };
+    let mut x = pe::Headers { characteristics: h.characteristics as u16, nrva: 16, image_base: h.image_base, machine: h.machine as u16, ..pe::Headers::default() };
     for i in 0..16 { x.dirs[i] = (h.dir_rva[i], h.dir_size[i]); }
     x
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn pe_parse(file: *const u8, n: u32, dll: CBool, out: *mut PeHdr, err: *mut c_char, ecap: c_int) -> CBool {
-    match pe::parse(in_slice(file, n), dll != 0, ARCH) {
+    pe_parse_as(file, n, dll, out, err, ecap, ARCH)
+}
+/// A 32-bit (x86) image, for WoW64 on the 64-bit edition.
+#[no_mangle]
+pub unsafe extern "C" fn pe_parse32(file: *const u8, n: u32, dll: CBool, out: *mut PeHdr, err: *mut c_char, ecap: c_int) -> CBool {
+    pe_parse_as(file, n, dll, out, err, ecap, pe::Arch::X86)
+}
+unsafe fn pe_parse_as(file: *const u8, n: u32, dll: CBool, out: *mut PeHdr, err: *mut c_char, ecap: c_int, arch: pe::Arch) -> CBool {
+    match pe::parse(in_slice(file, n), dll != 0, arch) {
         Ok(h) => {
             if out.is_null() { return 1; }
             let mut o = PeHdr {
@@ -943,7 +954,8 @@ pub unsafe extern "C" fn pe_parse(file: *const u8, n: u32, dll: CBool, out: *mut
 #[no_mangle]
 pub unsafe extern "C" fn pe_load_image(file: *const u8, n: u32, dll: CBool, img: *mut u8, size: u32) {
     let f = in_slice(file, n);
-    if let Ok(h) = pe::parse(f, dll != 0, ARCH) { pe::load_image(f, &h, out_slice(img, size)); }
+    // the edition's own kind, else a 32-bit image (WoW64)
+    if let Ok(h) = pe::parse(f, dll != 0, ARCH).or_else(|_| pe::parse(f, dll != 0, pe::Arch::X86)) { pe::load_image(f, &h, out_slice(img, size)); }
 }
 
 #[no_mangle]
@@ -967,7 +979,7 @@ pub unsafe extern "C" fn pe_bind_imports(img: *mut u8, size: u32, h: *const PeHd
     let (Some(dll), Some(entry)) = (dll, entry) else { return 0 };
     if h.is_null() { return 0; }
     // the callbacks may load other DLLs (other images); this one is only touched here
-    pe::bind_imports(out_slice(img, size), &headers_of(&*h), ARCH,
+    pe::bind_imports(out_slice(img, size), &headers_of(&*h), arch_of(&*h),
         |name| dll(ctx, CStr256::new(name).ptr()),
         |m, dname, imp, _slot| {
             let d = CStr256::new(dname);
@@ -1022,7 +1034,7 @@ pub unsafe extern "C" fn pe_resource_data(img: *const u8, size: u32, entry: u32,
 #[no_mangle]
 pub unsafe extern "C" fn pe_tls(img: *const u8, size: u32, h: *const PeHdr, base: u64, out: *mut PeTls) -> CBool {
     if h.is_null() { return 0; }
-    give(out, pe::tls(in_slice(img, size), &headers_of(&*h), base, ARCH).map(|t| PeTls {
+    give(out, pe::tls(in_slice(img, size), &headers_of(&*h), base, arch_of(&*h)).map(|t| PeTls {
         callbacks: t.callbacks, data_off: t.data_off, data_len: t.data_len, zero_fill: t.zero_fill, index_off: t.index_off.unwrap_or(0xFFFF_FFFF),
     }))
 }

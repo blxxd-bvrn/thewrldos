@@ -14,6 +14,25 @@ const uint32_t rust_pe_layout[4] = { sizeof(pe_hdr_t), offsetof(pe_hdr_t, entry)
 
 w32_proc_t *w32_cur(void) { task_t *t = task_current(); return t ? (w32_proc_t *)t->proc : NULL; }
 
+/* WoW64 (wow64.c, 64-bit edition): 32-bit programs */
+#ifdef __x86_64__
+extern bool pe_parse32(const uint8_t *file, uint32_t n, bool dll, pe_hdr_t *out, char *err, int ecap);
+uintptr_t wow_bind(w32_proc_t *p, const char *dll, const char *name, void *fn64);
+void wow_process_init(w32_proc_t *p);
+void wow_process_exit(w32_proc_t *p);
+uint8_t *wow_new_teb(w32_proc_t *p, task_t *t);
+/* the image's headers, of either kind; *x86 says which */
+static bool parse_any(const uint8_t *d, uint32_t n, bool dll, pe_hdr_t *h, char *err, int ecap, bool *x86) {
+    *x86 = false;
+    if (pe_parse(d, n, dll, h, err, ecap)) return true;
+    char e2[300];
+    if (pe_parse32(d, n, dll, h, e2, sizeof e2)) { *x86 = true; return true; }
+    return false;
+}
+#else
+static bool parse_any(const uint8_t *d, uint32_t n, bool dll, pe_hdr_t *h, char *err, int ecap, bool *x86) { *x86 = false; return pe_parse(d, n, dll, h, err, ecap); }
+#endif
+
 /* ---------------- process heap ---------------- */
 #define AMAGIC 0x57334841
 void *w32_alloc(w32_proc_t *p, uint32_t n) {
@@ -156,14 +175,15 @@ static void *make_thunk(const char *dll, const char *name) {
 
 /* ---------------- probing ---------------- */
 bool pe_probe(vnode_t *n, char *desc, int cap) {
-    pe_hdr_t pi; char err[300];
-    if (!n || n->dir || !pe_parse(n->data, n->size, false, &pi, err, sizeof err)) { if (desc) strlcpy(desc, n && !n->dir ? err : "Not a file", cap); return false; }
-    if (desc) snprintf(desc, cap, "Win32 %s %s application, %u sections, image base 0x%llx", ARCH_NAME, pi.subsystem == 2 ? "GUI" : "console", pi.nsections, (unsigned long long)pi.image_base);
+    pe_hdr_t pi; char err[300]; bool x86;
+    if (!n || n->dir || !parse_any(n->data, n->size, false, &pi, err, sizeof err, &x86)) { if (desc) strlcpy(desc, n && !n->dir ? err : "Not a file", cap); return false; }
+    if (desc) snprintf(desc, cap, "Win32 %s %s application%s, %u sections, image base 0x%llx", x86 ? "x86" : ARCH_NAME, pi.subsystem == 2 ? "GUI" : "console",
+                       x86 && ARCH_BITS == 64 ? " (runs in WoW64)" : "", pi.nsections, (unsigned long long)pi.image_base);
     return true;
 }
 bool pe_is_gui(vnode_t *n) {
-    pe_hdr_t pi; char err[300];
-    if (!pe_parse(n->data, n->size, false, &pi, err, sizeof err)) return false;
+    pe_hdr_t pi; char err[300]; bool x86;
+    if (!parse_any(n->data, n->size, false, &pi, err, sizeof err, &x86)) return false;
     return pi.subsystem == 2;
 }
 
@@ -180,6 +200,7 @@ static void free_proc(w32_proc_t *p) {
     p->nmods = 0;
 #ifdef __x86_64__
     vm_space_free(p->space);
+    wow_process_exit(p);
 #else
     paging_free_dir(p->pagedir);
     for (int i = 0; i < p->nptabs; i++) kfree_aligned(p->ptabs[i]);
@@ -201,7 +222,7 @@ void pe_task_cleanup(task_t *t) {
 }
 void w32_exit_process(int code) {
     w32_proc_t *p = w32_cur();
-    if (p && !p->exiting) { p->exiting = true; for (int i = p->natexit - 1; i >= 0; i--) p->atexit_fns[i](); }
+    if (p && !p->exiting) { p->exiting = true; for (int i = p->natexit - 1; i >= 0; i--) { if (WOW_CB(p->atexit_fns[i])) wow_call0(p->atexit_fns[i]); else p->atexit_fns[i](); } }
     task_exit(code);
     for (;;) {}
 }
@@ -213,7 +234,10 @@ w32_proc_t *pe_find(int pid) { for (int i = 0; i < 64; i++) if (procs[i] && proc
 static void pe_main(void *arg) {
     w32_proc_t *p = arg;
     w32_run_dll_inits(p);
-    if (p->tls_callbacks) {
+    if (p->tls_callbacks && p->wow) {                  /* a 32-bit image: 4-byte entries */
+        uint32_t *cb = (uint32_t *)p->tls_callbacks;
+        for (int i = 0; i < 16 && cb[i]; i++) call_tls_cb((void *)(uintptr_t)cb[i], p->base, 1, 0);
+    } else if (p->tls_callbacks) {
         uintptr_t *cb = (uintptr_t *)p->tls_callbacks;
         for (int i = 0; i < 16 && cb[i]; i++) call_tls_cb((void *)cb[i], p->base, 1, 0);
     }
@@ -257,11 +281,18 @@ static void build_args(w32_proc_t *p) {
     snprintf(e, sizeof e, "USERNAME=%s", user_name); p->envp[nf + 1] = strdup(e);
     snprintf(e, sizeof e, "COMPUTERNAME=%s", computer_name); p->envp[nf + 2] = strdup(e);
     snprintf(e, sizeof e, "USERDOMAIN=%s", computer_name); p->envp[nf + 3] = strdup(e);
+    if (p->wow) {                                        /* WoW64: what 32-bit programs see on 64-bit Windows */
+        for (int i = 0; i < nf; i++) if (!strncmp(p->envp[i], "PROCESSOR_ARCHITECTURE=", 23)) p->envp[i] = (char *)"PROCESSOR_ARCHITECTURE=x86";
+        p->envp[nf + 4] = (char *)"PROCESSOR_ARCHITEW6432=AMD64";
+    }
     p->acmdln = strdup(p->cmdline);
 }
 
 /* TEB for a thread; the PEB is shared by the process */
 uint8_t *w32_new_teb(w32_proc_t *p, task_t *t) {
+#ifdef __x86_64__
+    if (p->wow) return wow_new_teb(p, t);
+#endif
     uint8_t *teb = kzalloc(4096);
     uintptr_t top = (uintptr_t)t->stack + t->stack_size, bottom = (uintptr_t)t->stack;
 #ifdef __x86_64__
@@ -356,6 +387,13 @@ static bool range_free(w32_proc_t *p, uint64_t a, uint32_t size) {
 /* an address for a DLL of this size: its preferred base when that is usable, else the next free one */
 static uintptr_t dll_address(w32_proc_t *p, uint64_t pref, uint32_t size, bool reloc) {
 #ifdef __x86_64__
+    if (p->wow) {                                     /* a 32-bit DLL: in the 4..16 MiB window, after the program */
+        if (!reloc) return pref >= WIN_LO && pref + size <= WIN_HI && !(pref & 0xFFF) && range_free(p, pref, size) ? (uintptr_t)pref : 0;
+        uintptr_t a = (p->dll_next + 0xFFFF) & ~(uintptr_t)0xFFFF;
+        if (a + size > WIN_HI) return 0;
+        p->dll_next = a + size;
+        return a;
+    }
     if (pref >= 0x100000000ull && pref + size <= DLL_TOP64 && !(pref & 0xFFF) && range_free(p, pref, size)) return pref;
     if (!reloc) return 0;
     uintptr_t a = (p->dll_next + 0xFFFF) & ~(uintptr_t)0xFFFF;
@@ -401,8 +439,9 @@ static w32_mod_t *load_mod(w32_proc_t *p, const char *name, int depth) {
     char path[300];
     if (!find_dll_file(p, name, path, sizeof path)) return NULL;
     vnode_t *n = vfs_resolve(path, NULL);
-    pe_hdr_t pi; char err[200];
-    if (!pe_parse(n->data, n->size, true, &pi, err, sizeof err)) { klog("w32: %s: %s", path, err); return NULL; }
+    pe_hdr_t pi; char err[200]; bool x86;
+    if (!parse_any(n->data, n->size, true, &pi, err, sizeof err, &x86)) { klog("w32: %s: %s", path, err); return NULL; }
+    if (x86 != (bool)p->wow) { klog("w32: %s: a %s DLL cannot be loaded into a %s program", path, x86 ? "32-bit" : "64-bit", p->wow ? "32-bit" : "64-bit"); return NULL; }
     uint32_t size = (pi.size_image + 0xFFF) & ~0xFFFu;
     if (!size || size > 64u * 1024 * 1024) return NULL;
     bool reloc = pi.dir_size[5] && !(pi.characteristics & 1);
@@ -445,7 +484,12 @@ void *w32_mod_export(w32_proc_t *p, w32_mod_t *m, const char *name, uint32_t ord
         if (!dot) return NULL;
         *dot = 0;
         char dll[96]; snprintf(dll, sizeof dll, "%s.dll", fw);
-        if (w32_is_system_dll(dll)) return builtin_import(p, dll, dot + 1);
+        if (w32_is_system_dll(dll)) {
+#ifdef __x86_64__
+            if (p->wow) return (void *)wow_bind(p, dll, dot + 1, builtin_import(p, dll, dot + 1));
+#endif
+            return builtin_import(p, dll, dot + 1);
+        }
         w32_mod_t *o = load_mod(p, dll, 1);
         return o && o != m ? w32_mod_export(p, o, dot + 1, 0) : NULL;
     }
@@ -481,6 +525,16 @@ static uintptr_t bind_entry(void *ctx, uintptr_t mod, const char *dll, const cha
     w32_mod_t *m = (w32_mod_t *)mod;
     char name[256];
     if (fname) strlcpy(name, fname, sizeof name); else snprintf(name, sizeof name, "Ordinal%u", ord);
+#ifdef __x86_64__
+    if (b->p->wow) {                                  /* a 32-bit program: its DLLs' code as it is, the built-in DLLs through WoW64 */
+        void *fn = m ? w32_mod_export(b->p, m, fname ? name : NULL, fname ? 0 : ord) : NULL;
+        if (fn) return (uintptr_t)fn;
+        if (m) { b->unresolved++; klog("w32: %s: unresolved import %s!%s", path_basename(b->p->path), dll, name); }
+        uintptr_t s = wow_bind(b->p, dll, name, m ? NULL : builtin_import(b->p, dll, name));
+        if (!m && !builtin_import(b->p, dll, name)) { b->unresolved++; klog("w32: %s: unresolved import %s!%s", path_basename(b->p->path), dll, name); }
+        return s;
+    }
+#endif
     void *fn = m ? w32_mod_export(b->p, m, fname ? name : NULL, fname ? 0 : ord) : builtin_import(b->p, dll, name);
     if (!fn) { fn = make_thunk(dll, name); b->unresolved++; klog("w32: %s: unresolved import %s!%s", path_basename(b->p->path), dll, name); }
     return (uintptr_t)fn;
@@ -506,16 +560,19 @@ void w32_run_dll_inits(w32_proc_t *p) {
 int pe_spawn(const char *path, const char *args, console_t *con, char *err, int ecap) {
     vnode_t *n = vfs_resolve(path, NULL);
     if (!n || n->dir) { snprintf(err, ecap, "File not found: %s", path); return -1; }
-    pe_hdr_t pi;
-    if (!pe_parse(n->data, n->size, false, &pi, err, ecap)) return -1;
+    pe_hdr_t pi; bool x86 = false;
+    if (!parse_any(n->data, n->size, false, &pi, err, ecap, &x86)) return -1;
     uint32_t size = (pi.size_image + 0xFFF) & ~0xFFFu;
     uint64_t pref = pi.image_base, base = pref;
     bool has_reloc = pi.dir_size[5] && !(pi.characteristics & 1);
+    bool wow = ARCH_BITS == 64 && x86;                    /* a 32-bit program on the 64-bit edition: WoW64 */
 #ifdef __x86_64__
     /* the preferred base works if it is 2 MiB aligned and either in the program
-     * window (4..16 MiB) or above the kernel's 4 GiB, inside the first 512 GiB */
+     * window (4..16 MiB) or above the kernel's 4 GiB, inside the first 512 GiB;
+     * a 32-bit program must be in the window */
     bool in_window = base >= WIN_LO && base + size <= WIN_HI;
-    bool high_ok = base >= 0x100000000ull && base + size <= (1ull << 39);
+    bool high_ok = !wow && base >= 0x100000000ull && base + size <= (1ull << 39);
+    if (wow && size > WIN_HI - WIN_LO) { snprintf(err, ecap, "Program image too large (%u KB).", size / 1024); return -1; }
     if (!((in_window || high_ok) && !(base & 0xFFF) && size <= 64u * 1024 * 1024)) {
         if (!has_reloc) { snprintf(err, ecap, "Image base 0x%llx cannot be used here and the file has no relocations.", (unsigned long long)base); return -1; }
         base = WIN_LO;
@@ -537,6 +594,7 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     snprintf(p->cmdline, sizeof p->cmdline, "\"%s\"%s%s", p->path, args && *args ? " " : "", args ? args : "");
     path_dirname(p->path, p->cwd, sizeof p->cwd);
     p->gui = pi.subsystem == 2;
+    p->wow = wow;
     p->con = con; p->in = con;
     p->fmode = 0x4000; /* _O_TEXT */
     uint8_t *img;
@@ -586,7 +644,7 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     set_mod_dirs(me, &pi);
     p->mods[p->nmods++] = me;
 #ifdef __x86_64__
-    p->dll_next = DLL_BASE64;
+    p->dll_next = wow ? (base + size + 0xFFFF) & ~(uintptr_t)0xFFFF : DLL_BASE64;
 #else
     p->dll_next = (base + size + 0xFFFF) & ~(uintptr_t)0xFFFF;
 #endif
@@ -611,6 +669,9 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     ((uint32_t *)p->peb)[0x08 / 4] = (uint32_t)base;
     ((uint32_t *)p->peb)[0x18 / 4] = 0x00ABC000;
 #endif
+#ifdef __x86_64__
+    if (wow) wow_process_init(p);                      /* 32-bit PEB, argument arrays, TLS array */
+#endif
     /* task */
     char tname[48]; strlcpy(tname, path_basename(p->path), sizeof tname);
     uint32_t stack = (uint32_t)MAX(MIN(pi.stack_reserve, 2ull * 1024 * 1024), 256ull * 1024);
@@ -622,7 +683,7 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     t->teb = (uintptr_t)p->teb;
     p->task = t; p->threads = 1;
     procs[slot] = p;
-    klog("w32: loaded %s (%s) at 0x%llx (%u KB, %s, %d unresolved imports) as pid %d", p->path, ARCH_NAME, (unsigned long long)base, size / 1024, p->gui ? "GUI" : "console", unresolved, t->pid);
+    klog("w32: loaded %s (%s) at 0x%llx (%u KB, %s, %d unresolved imports) as pid %d", p->path, wow ? "x86, WoW64" : ARCH_NAME, (unsigned long long)base, size / 1024, p->gui ? "GUI" : "console", unresolved, t->pid);
     return t->pid;
 }
 int pe_proc_list(int *pids, int max) { int n = 0; for (int i = 0; i < 64 && n < max; i++) if (procs[i]) pids[n++] = procs[i]->pid; return n; }

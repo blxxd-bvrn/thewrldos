@@ -705,3 +705,8 @@ void *w32_compat_find(const char *dll, const char *name) {
     return NULL;
 }
 int w32_compat_count(void) { return ARRAY_LEN(compat); }
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("compat.sig.inc")
+#include "compat.sig.inc"
+#endif

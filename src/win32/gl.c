@@ -1113,3 +1113,8 @@ const w32_export_t opengl32_exports[] = {
 const int opengl32_count = ARRAY_LEN(opengl32_exports);
 const w32_export_t glu32_exports[] = { E(gluPerspective), E(gluOrtho2D), E(gluPickMatrix), E(gluLookAt), E(gluBuild2DMipmaps), E(gluErrorString) };
 const int glu32_count = ARRAY_LEN(glu32_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("gl.sig.inc")
+#include "gl.sig.inc"
+#endif

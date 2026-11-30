@@ -43,3 +43,8 @@ const w32_export_t vulkan_exports[] = {
     E(vkEnumerateInstanceLayerProperties), E(vkEnumerateInstanceVersion), E(vkGetInstanceProcAddr), E(vkGetDeviceProcAddr),
 };
 const int vulkan_count = ARRAY_LEN(vulkan_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("vulkan.sig.inc")
+#include "vulkan.sig.inc"
+#endif

@@ -14,3 +14,8 @@ static int CDECL wnsprintfA(char *b, int n, const char *fmt, ...) { w32_va_list 
 
 #define G(n) { "shlwapi", #n, (void *)n }
 const w32_api_t shellva_api[] = { G(wvnsprintfW), G(wnsprintfW), G(wvnsprintfA), G(wnsprintfA), { NULL, NULL, NULL } };
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("shell_va.sig.inc")
+#include "shell_va.sig.inc"
+#endif

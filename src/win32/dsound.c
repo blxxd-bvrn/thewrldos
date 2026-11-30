@@ -387,3 +387,8 @@ const w32_api_t dsound_api[] = {
     { "dsound", "Ordinal11", (void *)DirectSoundCreate8 },
     { NULL, NULL, NULL }
 };
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("dsound.sig.inc")
+#include "dsound.sig.inc"
+#endif

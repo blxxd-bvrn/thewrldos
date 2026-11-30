@@ -9,6 +9,7 @@ SECTIONS
         *(.multiboot2)
         *(.text*)
     }
+    kernel_text_end = .;        /* WoW64: callbacks below this are the kernel's own 64-bit code */
     .rodata BLOCK(4K) : ALIGN(4K)
     {
         *(.rodata*)

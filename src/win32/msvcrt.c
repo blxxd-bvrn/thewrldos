@@ -10,6 +10,7 @@ static FILE32 iob[20];
 #define F_STDOUT (&iob[1])
 #define F_STDERR (&iob[2])
 void w32_crt_init(void) { for (int i = 0; i < 3; i++) iob[i].file = i; }
+void *w32_crt_iob(int i) { return &iob[i]; }          /* WoW64 maps a 32-bit program's _iob onto these */
 
 static int *CDECL _errno(void) { return &P->errno_val; }
 static int *CDECL __p__fmode(void) { return (int *)&P->fmode; }
@@ -29,9 +30,16 @@ static char ***CDECL __p___argv(void) { argv_v = P->argv; return &argv_v; }
 static int CDECL __getmainargs(int *argc, char ***argv, char ***env, int wild, void *si) { w32_proc_t *p = P; *argc = p->argc; *argv = p->argv; *env = p->envp; initenv_dummy = p->envp; return 0; }
 static void CDECL __set_app_type(int t) {}
 static void CDECL __setusermatherr(void *f) {}
-static void CDECL _initterm(void (**a)(void), void (**b)(void)) { for (; a < b; a++) if (*a) (*a)(); }
-static int CDECL _initterm_e(int (**a)(void), int (**b)(void)) { for (; a < b; a++) if (*a) { int r = (*a)(); if (r) return r; } return 0; }
-static void CDECL _cexit(void) { w32_proc_t *p = P; if (!p->exiting) { p->exiting = true; for (int i = p->natexit - 1; i >= 0; i--) p->atexit_fns[i](); } }
+/* the tables of initialisers are pointer arrays: 4-byte entries in a 32-bit program (WoW64) */
+static void CDECL _initterm(void (**a)(void), void (**b)(void)) {
+    if (P && P->wow) { for (uint32_t *x = (uint32_t *)a; x < (uint32_t *)b; x++) if (*x) wow_call0((void *)(uintptr_t)*x); return; }
+    for (; a < b; a++) if (*a) (*a)();
+}
+static int CDECL _initterm_e(int (**a)(void), int (**b)(void)) {
+    if (P && P->wow) { for (uint32_t *x = (uint32_t *)a; x < (uint32_t *)b; x++) if (*x) { int r = (int)wow_call0((void *)(uintptr_t)*x); if (r) return r; } return 0; }
+    for (; a < b; a++) if (*a) { int r = (*a)(); if (r) return r; } return 0;
+}
+static void CDECL _cexit(void) { w32_proc_t *p = P; if (!p->exiting) { p->exiting = true; for (int i = p->natexit - 1; i >= 0; i--) { if (WOW_CB(p->atexit_fns[i])) wow_call0(p->atexit_fns[i]); else p->atexit_fns[i](); } } }
 static void CDECL _c_exit(void) {}
 static void CDECL exit_(int code) { w32_exit_process(code); }
 static void CDECL _exit_(int code) { w32_proc_t *p = P; p->exiting = true; task_exit(code); }
@@ -138,13 +146,18 @@ static wlong_t CDECL labs_(wlong_t x) { return x < 0 ? -x : x; }
 static uint32_t rnd_state = 1;
 static int CDECL rand_(void) { rnd_state = rnd_state * 214013 + 2531011; return (rnd_state >> 16) & 0x7FFF; }
 static void CDECL srand_(unsigned s) { rnd_state = s; }
+/* a comparison function of the program: 32-bit code under WoW64 */
+static int call_cmp(int (CDECL *cmp)(const void *, const void *), const void *a, const void *b) {
+    if (WOW_CB((void *)cmp)) return (int)(int32_t)wow_call2((void *)cmp, (uintptr_t)a, (uintptr_t)b);
+    return cmp(a, b);
+}
 static void CDECL qsort_(void *base, size_t n, size_t sz, int (CDECL *cmp)(const void *, const void *)) {
     uint8_t *b = base; uint8_t tmp[256]; if (sz > 256) return;
-    for (size_t i = 1; i < n; i++) for (size_t j = i; j > 0 && cmp(b + (j - 1) * sz, b + j * sz) > 0; j--) { memcpy(tmp, b + j * sz, sz); memcpy(b + j * sz, b + (j - 1) * sz, sz); memcpy(b + (j - 1) * sz, tmp, sz); }
+    for (size_t i = 1; i < n; i++) for (size_t j = i; j > 0 && call_cmp(cmp, b + (j - 1) * sz, b + j * sz) > 0; j--) { memcpy(tmp, b + j * sz, sz); memcpy(b + j * sz, b + (j - 1) * sz, sz); memcpy(b + (j - 1) * sz, tmp, sz); }
 }
 static void *CDECL bsearch_(const void *key, const void *base, size_t n, size_t sz, int (CDECL *cmp)(const void *, const void *)) {
     size_t lo = 0, hi = n;
-    while (lo < hi) { size_t m = (lo + hi) / 2; int c = cmp(key, (const uint8_t *)base + m * sz); if (!c) return (void *)((const uint8_t *)base + m * sz); if (c < 0) hi = m; else lo = m + 1; }
+    while (lo < hi) { size_t m = (lo + hi) / 2; int c = call_cmp(cmp, key, (const uint8_t *)base + m * sz); if (!c) return (void *)((const uint8_t *)base + m * sz); if (c < 0) hi = m; else lo = m + 1; }
     return NULL;
 }
 static char *CDECL getenv_(const char *n) {
@@ -557,3 +570,8 @@ const w32_export_t msvcrt_exports[] = {
     E(_assert), E(__dllonexit), E(_XcptFilter), E(_except_handler3), E(_except_handler4_common), E(_beginthreadex), E(_endthreadex),
 };
 const int msvcrt_count = ARRAY_LEN(msvcrt_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("msvcrt.sig.inc")
+#include "msvcrt.sig.inc"
+#endif

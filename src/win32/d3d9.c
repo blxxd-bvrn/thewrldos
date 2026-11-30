@@ -728,3 +728,8 @@ const w32_export_t d3dx9_exports[] = {
     E(D3DXMatrixRotationY), E(D3DXMatrixRotationZ), E(D3DXMatrixRotationYawPitchRoll), E(D3DXMatrixPerspectiveFovLH), E(D3DXMatrixLookAtLH),
 };
 const int d3dx9_count = ARRAY_LEN(d3dx9_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("d3d9.sig.inc")
+#include "d3d9.sig.inc"
+#endif

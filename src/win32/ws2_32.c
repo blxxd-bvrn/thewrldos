@@ -592,3 +592,8 @@ const w32_export_t ws2_exports[] = {
     WA("Ordinal112", WSASetLastError), WA("Ordinal115", WSAStartup), WA("Ordinal116", WSACleanup), WA("Ordinal151", WSAFDIsSet),
 };
 const int ws2_count = ARRAY_LEN(ws2_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("ws2_32.sig.inc")
+#include "ws2_32.sig.inc"
+#endif

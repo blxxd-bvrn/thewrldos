@@ -1225,3 +1225,8 @@ const w32_export_t dxgi_exports[] = { E(CreateDXGIFactory), { "CreateDXGIFactory
 const int dxgi_count = ARRAY_LEN(dxgi_exports);
 const w32_export_t d3dcompiler_exports[] = { E(D3DCompile) };
 const int d3dcompiler_count = ARRAY_LEN(d3dcompiler_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("d3d10.sig.inc")
+#include "d3d10.sig.inc"
+#endif

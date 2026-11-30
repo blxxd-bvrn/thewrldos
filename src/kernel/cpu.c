@@ -15,7 +15,14 @@ static inline void wrmsr(uint32_t msr, uint64_t v) { __asm__ volatile("wrmsr" ::
  * RSP0 is the kernel stack used when a Linux program in ring 3 is interrupted. */
 typedef struct PACKED { uint32_t r0; uint64_t rsp0, rsp1, rsp2; uint64_t r1; uint64_t ist[7]; uint64_t r2; uint16_t r3, iomap; } tss64_t;
 static tss64_t tss;
-static uint64_t gdt64[8] __attribute__((aligned(16)));
+/* 0x40: 32-bit ring-0 code for 32-bit Windows programs (WoW64, src/win32/wow64.c), 0x48: the
+ * data segment their FS points at, based at the running thread's 32-bit TEB. DPL 3, so that
+ * an iretq to a Linux program in ring 3 leaves FS (and the base its MSR holds) alone. */
+static uint64_t gdt64[10] __attribute__((aligned(16)));
+static uint64_t gdt_teb32(uint32_t base) {
+    return 0xFFFull | ((uint64_t)(base & 0xFFFFFF) << 16) | (0xF2ull << 40) | (0x4ull << 52) | ((uint64_t)(base >> 24) << 56);
+}
+void wow_set_teb32(uint32_t base) { gdt64[9] = gdt_teb32(base); }
 extern void gdt_load64(desc_ptr_t *p, uint16_t tss_sel);
 extern void syscall_entry(void);
 uint64_t lx_kstack_top, lx_user_rsp_tmp;
@@ -32,6 +39,8 @@ void gdt_init(void) {
     tss.iomap = sizeof tss;
     gdt64[6] = (lim & 0xFFFF) | ((b & 0xFFFFFF) << 16) | (0x89ull << 40) | (((lim >> 16) & 0xF) << 48) | (((b >> 24) & 0xFF) << 56);
     gdt64[7] = b >> 32;
+    gdt64[8] = 0x00CF9A000000FFFFull;      /* 0x40 32-bit code (WoW64) */
+    gdt64[9] = gdt_teb32((uint32_t)(uintptr_t)default_teb);   /* 0x48 TEB32 data */
     static desc_ptr_t gp;
     gp.limit = sizeof gdt64 - 1; gp.base = (uintptr_t)gdt64;
     gdt_load64(&gp, 0x30);

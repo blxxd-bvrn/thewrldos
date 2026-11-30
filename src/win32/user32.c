@@ -977,7 +977,7 @@ static BOOL WINAPI TranslateMessage(const MSG32 *m) {
     return 1;
 }
 static LRESULT WINAPI DispatchMessageA(const MSG32 *m) {
-    if (m->message == WM_TIMER && m->lParam) { void (WINAPI *cb)(HWND, UINT, uintptr_t, DWORD) = (void *)m->lParam; cb(m->hwnd, WM_TIMER, m->wParam, timer_ticks()); return 0; }
+    if (m->message == WM_TIMER && m->lParam) { call_wndproc((void *)m->lParam, m->hwnd, WM_TIMER, m->wParam, timer_ticks()); return 0; }   /* a TIMERPROC */
     w32win_t *w = W(m->hwnd); if (!w) return 0;
     return send(w, m->message, m->wParam, m->lParam);
 }
@@ -1324,3 +1324,8 @@ const w32_export_t gdi32_exports[] = {
     E(RealizePalette), E(SetPaletteEntries), E(UnrealizeObject), E(UpdateColors), E(GetNearestPaletteIndex),
 };
 const int gdi32_count = ARRAY_LEN(gdi32_exports);
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("user32.sig.inc")
+#include "user32.sig.inc"
+#endif

@@ -154,3 +154,8 @@ const w32_api_t msvcp60_api[] = {
 #endif
     { NULL, NULL, NULL }
 };
+
+/* WoW64: the signatures of this file's API functions (tools/gen_wow_sigs.py) */
+#if defined(__x86_64__) && !defined(WOW_SCAN) && __has_include("msvcp60.sig.inc")
+#include "msvcp60.sig.inc"
+#endif

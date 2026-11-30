@@ -1059,7 +1059,11 @@ typedef struct { UINT size; HWND owner; HINSTANCE inst; const char *text, *capti
 static int WINAPI MessageBoxIndirectA(const MSGBOXPARAMSA_ *mb) { return MessageBoxA(mb->owner, mb->text, mb->caption, mb->style); }
 static BOOL WINAPI EnumChildWindows(HWND h, BOOL (WINAPI *fn)(HWND, LPARAM), LPARAM lp) {
     w32win_t *w = W(h); if (!w) return 0;
-    for (w32win_t *c = w->child; c; c = c->next) if (!c->destroyed && !fn((HWND)c, lp)) break;
+    for (w32win_t *c = w->child; c; c = c->next) {
+        if (c->destroyed) continue;
+        BOOL go = WOW_CB((void *)fn) ? (BOOL)wow_call2((void *)fn, (HWND)c, (uintptr_t)lp) : fn((HWND)c, lp);   /* a 32-bit program's callback */
+        if (!go) break;
+    }
     return 1;
 }
 static HWND WINAPI ChildWindowFromPoint(HWND h, LONG x, LONG y) { w32win_t *w = W(h); if (!w) return 0; w32win_t *c = child_at(w, x, y); return (HWND)(c ? c : w); }

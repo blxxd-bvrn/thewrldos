@@ -70,9 +70,11 @@ extern void arch_set_kernel_stack(uintptr_t top);
 extern void arch_set_user_fs(uint64_t base);
 extern void lx_task_switched(task_t *t);
 extern void lx_task_reaped(task_t *t);
+extern void wow_task_switched(task_t *t);
 static void arch_switch_to(task_t *t) {
     if (t->stack) arch_set_kernel_stack(((uintptr_t)t->stack + t->stack_size) & ~(uintptr_t)15);
     if (t->lx) lx_task_switched(t);
+    if (t->kind == 2) wow_task_switched(t);            /* a 32-bit Windows program's thread: its TEB for FS */
 }
 #else
 static void arch_switch_to(task_t *t) { (void)t; }
