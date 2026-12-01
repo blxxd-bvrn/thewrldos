@@ -24,8 +24,24 @@ typedef struct {
     bool assumed;           /* the format was not readable: assumed 48 kHz stereo 16-bit */
 } uac_fmt_t;
 
+/* A Feature Unit control on the playback path. The device is often left muted
+ * or at minimum gain after enumeration, so the driver sets every one of these
+ * to unmuted and 0 dB (clamped to the range the unit reports). `channel` is the
+ * channel number in the request: 0 is the unit's master control, 1.. its
+ * individual channels. */
+typedef struct {
+    int unit;               /* feature unit ID */
+    int channel;            /* 0: master, 1..: one channel */
+    bool mute;              /* the host may write the mute control */
+    bool volume;            /* the host may write the volume control */
+} uac_fu_t;
+
 /* true when the configuration has an audio control interface and a streaming
  * alternate setting with an isochronous OUT endpoint and a known format */
 bool uac_parse(const uint8_t *cfg, int len, uac_fmt_t *o);
+
+/* the feature units on the playback path, at most max; returns how many */
+int uac_feature_units(const uint8_t *cfg, int len, int link, bool class2,
+                      uac_fu_t *out, int max);
 
 #endif

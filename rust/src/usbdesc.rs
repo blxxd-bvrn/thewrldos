@@ -343,6 +343,116 @@ fn clock_of(cfg: &[u8], link: c_int) -> c_int {
     }
     if term != 0 { term } else if first != 0 { first } else { clock }
 }
+
+/// uac_fu_t: a Feature Unit control the host may program on the playback path.
+/// `channel` is the control's channel number in the requests: 0 is the unit's
+/// master control, 1.. are the individual channels.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct UacFu {
+    pub unit: c_int, pub channel: c_int, pub mute: CBool, pub volume: CBool,
+}
+/// One entity of the audio control interface, for walking the playback topology.
+#[derive(Clone, Copy, Default)]
+struct UacEnt { id: u8, sub: u8, ttype: u16, nsrc: u8, src: [u8; 16], off: usize }
+/// Read one class-specific audio control descriptor as an entity. Terminals have no
+/// sources; a unit's inputs are the IDs it takes its signal from.
+fn uac_entity(i: usize, p: &[u8], class2: bool) -> Option<UacEnt> {
+    let sub = at(p, 2);
+    let mut e = UacEnt { id: at(p, 3), sub, off: i, ..Default::default() };
+    match sub {
+        2 => {}                                                        // input terminal (the stream)
+        3 => { e.ttype = le16(p, 4); e.src[0] = at(p, 7); e.nsrc = 1; } // output terminal -> its source
+        4 | 5 => {                                                     // mixer, selector
+            let n = at(p, 4) as usize;
+            if p.len() < 5 + n { return None; }
+            e.nsrc = n.min(16) as u8;
+            for k in 0..e.nsrc as usize { e.src[k] = at(p, 5 + k); }
+        }
+        6 => { e.src[0] = at(p, 4); e.nsrc = 1; }                      // feature unit
+        7 if class2 => { e.src[0] = at(p, 6); e.nsrc = 1; }            // effect unit
+        7 | 8 | 9 => {                                                 // processing, extension
+            let n = at(p, 6) as usize;
+            if p.len() < 7 + n { return None; }
+            e.nsrc = n.min(16) as u8;
+            for k in 0..e.nsrc as usize { e.src[k] = at(p, 7 + k); }
+        }
+        _ => return None,                                              // clocks, headers, formats
+    }
+    Some(e)
+}
+/// The mute and volume controls of one feature unit. Class 1 has a byte per control
+/// (bit 0 mute, bit 1 volume); class 2 has 4-byte bit pairs (bit 1 mute writable,
+/// bit 3 volume writable). Only controls the host may program are returned.
+fn uac_fu_controls(cfg: &[u8], e: &UacEnt, class2: bool, out: &mut alloc::vec::Vec<UacFu>) {
+    let p = &cfg[e.off..];
+    let blen = at(p, 0) as usize;
+    if blen < 7 || blen > p.len() { return; }
+    if class2 {
+        let entries = (blen - 6) / 4;
+        for c in 0..entries {
+            let o = 5 + c * 4;
+            if o + 4 > blen { break; }
+            let bits = at(p, o) as u32 | (at(p, o + 1) as u32) << 8 |
+                       (at(p, o + 2) as u32) << 16 | (at(p, o + 3) as u32) << 24;
+            let (mute, volume) = ((bits >> 1) & 1 != 0, (bits >> 3) & 1 != 0);
+            if mute || volume {
+                out.push(UacFu { unit: e.id as c_int, channel: c as c_int, mute: mute as CBool, volume: volume as CBool });
+            }
+        }
+    } else {
+        let csize = at(p, 5) as usize;
+        if csize == 0 { return; }
+        let entries = (blen - 7) / csize;
+        for c in 0..entries {
+            let o = 6 + c * csize;
+            if o + csize > blen { break; }
+            let bits = at(p, o);
+            let (mute, volume) = (bits & 1 != 0, bits & 2 != 0);
+            if mute || volume {
+                out.push(UacFu { unit: e.id as c_int, channel: c as c_int, mute: mute as CBool, volume: volume as CBool });
+            }
+        }
+    }
+}
+/// The feature units on the playback path (see uac.h): walk back from every output
+/// terminal that is not a USB streaming (capture) terminal, through mixers, selectors,
+/// processing and extension units, to the terminals. A feature unit controls that no
+/// host can write is skipped. If the walk finds none, every feature unit is returned.
+fn uac_feature_units_of(cfg: &[u8], link: c_int, class2: bool, max: usize) -> alloc::vec::Vec<UacFu> {
+    let mut ents: alloc::vec::Vec<UacEnt> = alloc::vec::Vec::new();
+    let mut ac = false;
+    for (i, p) in descriptors(cfg, 0) {
+        if at(p, 1) == 4 && at(p, 0) >= 9 { ac = at(p, 5) == 1 && at(p, 6) == 1; continue; }
+        if ac && at(p, 1) == 0x24 {
+            if let Some(e) = uac_entity(i, p, class2) { if ents.len() < 64 { ents.push(e); } }
+        }
+    }
+    let mut inc = [false; 64];
+    let mut any = false;
+    for e in ents.iter() {
+        if e.sub != 3 || e.nsrc == 0 { continue; }
+        if e.ttype == 0x0101 && link != 0 && e.id as c_int != link { continue; }   // capture sink
+        let mut seen = [false; 256];
+        let mut stack: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+        stack.push(e.src[0]);
+        while let Some(id) = stack.pop() {
+            if id == 0 || seen[id as usize] { continue; }
+            seen[id as usize] = true;
+            if let Some(ci) = ents.iter().position(|x| x.id == id) {
+                if ents[ci].sub == 6 && ci < 64 { inc[ci] = true; any = true; }
+                for k in 0..ents[ci].nsrc as usize { stack.push(ents[ci].src[k]); }
+            }
+        }
+    }
+    if !any { for (ei, e) in ents.iter().enumerate() { if e.sub == 6 { inc[ei] = true; } } }
+    let mut out = alloc::vec::Vec::new();
+    for (ei, e) in ents.iter().enumerate() {
+        if e.sub == 6 && inc[ei] { uac_fu_controls(cfg, e, class2, &mut out); if out.len() >= max { break; } }
+    }
+    out.truncate(max);
+    out
+}
 // ---------------------------------------------------------------- the interface a driver uses
 
 /// usb_cfg_t: the class, and the bulk and interrupt endpoints, of the interface a storage
@@ -398,6 +508,13 @@ pub unsafe extern "C" fn uac_parse(cfg: *const u8, len: c_int, o: *mut UacFmt) -
     let (ok, f) = uac_parse_any(sl(cfg, len));
     o.write(f);
     ok as CBool
+}
+#[no_mangle]
+pub unsafe extern "C" fn uac_feature_units(cfg: *const u8, len: c_int, link: c_int, class2: CBool,
+                                           out: *mut UacFu, max: c_int) -> c_int {
+    let v = uac_feature_units_of(sl(cfg, len), link, class2 != 0, max.max(0) as usize);
+    if !out.is_null() { for (i, x) in v.iter().enumerate() { out.add(i).write(*x); } }
+    v.len() as c_int
 }
 /// The playback stream of a configuration (see uac.h): whether one was found, and what
 /// uac_parse leaves in its result either way.
@@ -475,6 +592,24 @@ mod tests {
         0x95,0x01,0x75,0x08,0x81,0x01,0x95,0x06,0x75,0x08,0x15,0x00,0x25,0x65,0x05,0x07,0x19,0x00,0x29,0x65,0x81,0x00,0xC0];
     const MOUSE: &[u8] = &[0x05,0x01,0x09,0x02,0xA1,0x01,0x09,0x01,0xA1,0x00,0x05,0x09,0x19,0x01,0x29,0x03,0x15,0x00,0x25,0x01,0x95,0x03,0x75,0x01,
         0x81,0x02,0x95,0x01,0x75,0x05,0x81,0x01,0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,0x95,0x03,0x81,0x06,0xC0,0xC0];
+    const UAC1FU: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x01,0x22,0x00,1,1,
+        12,0x24,2,1,0x01,0x01,0,2,0x03,0x00,0,0,
+        13,0x24,6,2,1,2,0x03,0x00,0x00,0x00,0x00,0x00,0,
+        9,0x24,3,3,0x01,0x03,0,2,0 ];
+    const UAC2FU: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,1,0x22,0x00,0,
+        17,0x24,2,1,0x01,0x01,0,41,2,0x03,0x00,0x00,0x00,0,0x00,0x00,0,
+        18,0x24,6,2,1,0x0F,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0,
+        12,0x24,3,3,0x01,0x03,0,2,41,0x00,0x00,0 ];
+    #[test]
+    fn uac_fu() {
+        let f = uac_feature_units_of(UAC1FU, 1, false, 16);
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].unit, f[0].channel, f[0].mute, f[0].volume), (2, 0, 1, 1));
+        let g = uac_feature_units_of(UAC2FU, 1, true, 16);
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0].unit, g[0].channel, g[0].mute, g[0].volume), (2, 0, 1, 1));
+        assert!(uac_feature_units_of(UAC1FU, 1, false, 0).is_empty());
+    }
     #[test]
     fn hid() {
         let k = parse_format(KBD);

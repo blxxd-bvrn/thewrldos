@@ -119,6 +119,7 @@ static int wstart, wcount;
 static widget_t *W(int nid) { return nid >= wstart && nid < wstart + wcount ? &wg[nid - wstart] : NULL; }
 static int path[8], plen;
 static uint32_t afg_in_amp;                  /* the function group's default input amp caps */
+static uint32_t afg_out_amp;                 /* its default output amp caps (for a stream start) */
 /* `digital` picks a display-audio converter (HDMI/DP) instead of an analog one. */
 static bool find_dac_kind(int cad, int nid, int depth, bool digital) {
     widget_t *w = W(nid);
@@ -172,6 +173,7 @@ static int route_out(int cad, int afg, int *dacs, int *pins_out, bool *digital_o
     hda_cmd(cad, afg, VERB(0x705, 0));                      /* power D0 */
     for (int t = 0; t < 20 && ((hda_cmd(cad, afg, VERB(0xF05, 0)) >> 4) & 0xF) != 0; t++) sleep_ms(5);
     uint32_t afg_amp = param(cad, afg, 0x12);
+    afg_out_amp = afg_amp;
     afg_in_amp = param(cad, afg, 0x0D);
     uint32_t sub = param(cad, afg, 0x04);
     wstart = (sub >> 16) & 0xFF; wcount = MIN((int)(sub & 0xFF), 128);
@@ -266,25 +268,35 @@ static int route_out(int cad, int afg, int *dacs, int *pins_out, bool *digital_o
 static void hdmi_infoframe(int cad, int pin, int channels)
 {
     uint8_t ai[9];
+    if (channels < 1 || channels > 8) channels = 2;
     ai[0] = 0x84; ai[1] = 0x01; ai[2] = 0x0A; ai[3] = 0;   /* header */
-    ai[4] = (uint8_t)(channels - 1);                        /* CC, CT = 0 */
-    ai[5] = 0x00;                                           /* 48 kHz, 16-bit, LPCM */
+    ai[4] = (uint8_t)(channels - 1);                        /* CC in bits 0:2, CT = 0 */
+    ai[5] = 0x00;                                           /* LPCM (the rate and size are not repeated) */
     ai[6] = 0x00;
     ai[7] = 0x00;                                           /* CA: FL/FR */
     ai[8] = 0x00;
     int sum = 0;
     for (int i = 0; i < 9; i++) sum += ai[i];
     ai[3] = (uint8_t)(-sum);
+    /* As Linux does: stop the frame, write packet 0, then start it again. The
+     * data index auto-increments. */
     hda_cmd(cad, pin, VERB(0x730, 0x00));                  /* DIP packet 0, byte 0 */
+    hda_cmd(cad, pin, VERB(0x732, 0x00));                  /* stop transmitting */
+    hda_cmd(cad, pin, VERB(0x730, 0x00));                  /* back to byte 0 */
     for (int i = 0; i < 9; i++) hda_cmd(cad, pin, VERB(0x731, ai[i]));
+    hda_cmd(cad, pin, VERB(0x730, 0x00));                  /* byte 0 for the start */
     hda_cmd(cad, pin, VERB(0x732, 0xC0));                  /* transmit, best effort */
 }
-static void hdmi_converter(int cad, int cvt)
+/* The converter carries the channel count; the pin carries the CEA slot map
+ * (slot -> converter channel). Linux's stereo map is used for the slots the
+ * stream does not fill. */
+static void hdmi_converter(int cad, int cvt, int pin, int channels)
 {
+    static const uint8_t slots[8] = { 0x00, 0x11, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7 };
+    if (channels < 1 || channels > 8) channels = 2;
     hda_cmd(cad, cvt, VERB(0x70D, 0x01));                  /* DIG1: digital output enabled */
-    hda_cmd(cad, cvt, VERB(0x72D, 2));                     /* two channels */
-    hda_cmd(cad, cvt, VERB(0x734, 0x00));                  /* converter ch 0 -> slot 0 */
-    hda_cmd(cad, cvt, VERB(0x734, 0x10));                  /* converter ch 1 -> slot 1 */
+    hda_cmd(cad, cvt, VERB(0x72D, channels - 1));          /* converter channel count */
+    for (int i = 0; i < 8; i++) hda_cmd(cad, pin, VERB(0x734, slots[i]));
 }
 static const char *hda_vendor(uint32_t vid) {
     switch (vid >> 16) {
@@ -419,11 +431,17 @@ static bool hda_init(pci_dev_t *p) {
          * it in the HDMI/DP signal when its video path carries audio */
         for (int k = 0; k < hda_npins; k++) {
             if (!hda_pins[k].digital) continue;
-            hdmi_converter(cad, hda_pins[k].dac);
-            hdmi_infoframe(cad, hda_pins[k].nid, 2);
-            uint32_t sense = hda_cmd(cad, hda_pins[k].nid, VERB(0xF09, 0));
+            int pin = hda_pins[k].nid, cvt = hda_pins[k].dac;
+            /* Some codecs (Haswell and later, and many GPUs) mute the pin amp
+             * again on every stream start: set it back to 0 dB and unmuted. */
+            amp_unmute(cad, cvt, afg_out_amp);
+            amp_unmute(cad, pin, afg_out_amp);
+            hda_cmd(cad, pin, VERB(0x707, 0x40));          /* output enable (again) */
+            hdmi_converter(cad, cvt, pin, 2);
+            hdmi_infoframe(cad, pin, 2);
+            uint32_t sense = hda_cmd(cad, pin, VERB(0xF09, 0));
             diag("HDMI/DP pin %d: infoframe sent, presence %d, ELD %d\n",
-                 hda_pins[k].nid, !!(sense & (1u << 31)), !!(sense & (1u << 30)));
+                 pin, !!(sense & (1u << 31)), !!(sense & (1u << 30)));
         }
     }
     /* is the DMA engine moving? */

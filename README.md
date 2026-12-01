@@ -951,8 +951,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       than HDMI. The codec vendor is reported (Realtek, Conexant, SigmaTel/IDT, Analog Devices,
       NVIDIA, AMD, Intel), and amplifier paths, EAPD and headphone amps are set up for both laptop
       and desktop codecs.
-    - **Display audio (HDMI/DP):** the digital converter is enabled, its channel slots mapped, and
-      the codec's audio infoframe is written through the HDA DIP verbs, so the codec side is ready.
+    - **Display audio (HDMI/DP):** the digital converter is enabled, its channel count and the
+      pin's channel slots are programmed, the pin amplifier is unmuted again at stream start, and
+      the codec's audio infoframe is stopped, filled and started through the HDA DIP verbs, so the
+      codec side is ready.
       The GPU's display engine still has to embed the audio into the HDMI/DP signal and pass ELD
       information; that is part of a GPU display driver (the firmware framebuffer does not do it).
     - **AC'97:** bus-master DMA, for Intel ICH and the compatible nVidia nForce, AMD and SiS
@@ -974,8 +976,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       configuration, the streaming alternate setting is selected, the sample rate is set (from the
       format descriptor's list in class 1, on the clock source entity in class 2), and the
       isochronous OUT endpoint is kept fed with one packet per service interval (1 ms on a
-      full-speed bus, 125 us on a high-speed one). When a device offers both classes the class 2
-      stream is chosen, and the playback device is named `USB Audio 2.0` or `USB Audio 1.0`
+      full-speed bus, 125 us on a high-speed one). The playback path's feature units are unmuted
+      and set to 0 dB, clamped to the range each unit reports, and the packet's frame count keeps
+      a fractional remainder so 44.1 kHz does not drift. When a device offers both classes the
+      class 2 stream is chosen, and the playback device is named `USB Audio 2.0` or `USB Audio 1.0`
       accordingly. HD Audio is the default output; while it is present the USB device stays in the
       Sound playback list, and picking it switches the mixer over (HD Audio is kept for switching
       back). When no HD Audio controller is present, a USB audio device becomes the output when it

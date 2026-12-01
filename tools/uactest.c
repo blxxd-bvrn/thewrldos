@@ -4,9 +4,10 @@
 #include "uac.h"
 #include <stdio.h>
 
-static int fails;
+static int fails, checks;
 static void check(const char *what, long got, long want)
 {
+    checks++;
     if (got != want) { printf("FAIL %s: got %ld, wanted %ld\n", what, got, want); fails++; }
 }
 
@@ -44,6 +45,34 @@ static const unsigned char uac2[] = {
     16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0,
     7, 0x24, 2, 1, 2, 2, 16,                          /* format 1, no rates (class 2) */
     9, 5, 0x01, 1, 0x18, 0x00, 1, 0, 0               /* ISO OUT, 24 bytes per microframe */
+};
+
+/* Feature units: input terminal 1 -> feature unit 2 -> speaker 3. The class 1
+ * master control is mute+volume, so exactly one control is programmable. */
+static const unsigned char uac1fu[] = {
+    9, 4, 0, 0, 0, 1, 1, 0, 0,
+    9, 0x24, 1, 0x00, 0x01, 0x22, 0x00, 1, 1,
+    12, 0x24, 2, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0,
+    13, 0x24, 6, 2, 1, 2, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0,
+    9, 0x24, 3, 3, 0x01, 0x03, 0, 2, 0
+};
+/* The class 2 feature unit has 4-byte control bitmaps: mute bits 0-1 and
+ * volume bits 2-3, both host-programmable in the master control. */
+static const unsigned char uac2fu[] = {
+    9, 4, 0, 0, 0, 1, 1, 0, 0,
+    9, 0x24, 1, 0x00, 0x02, 1, 0x22, 0x00, 0,
+    17, 0x24, 2, 1, 0x01, 0x01, 0, 41, 2, 0x03, 0x00, 0x00, 0x00, 0, 0x00, 0x00, 0,
+    18, 0x24, 6, 2, 1, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0,
+    12, 0x24, 3, 3, 0x01, 0x03, 0, 2, 41, 0x00, 0x00, 0
+};
+/* The class 1 master control is absent; channels 1 and 2 each have mute+volume. */
+static const unsigned char uac1ch[] = {
+    9, 4, 0, 0, 0, 1, 1, 0, 0,
+    9, 0x24, 1, 0x00, 0x01, 0x22, 0x00, 1, 1,
+    12, 0x24, 2, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0,
+    13, 0x24, 6, 2, 1, 2, 0x00, 0x00, 0x03, 0x00, 0x03, 0x00, 0,
+    9, 0x24, 3, 3, 0x01, 0x03, 0, 2, 0
 };
 
 int main(void)
@@ -109,7 +138,32 @@ int main(void)
         check("no format is class 2", f.class2, 1);
     }
 
+    {   /* the feature units on the playback path, for both classes */
+        uac_fu_t fu[16];
+        int n = uac_feature_units(uac1fu, sizeof uac1fu, 1, false, fu, 16);
+        check("uac1 feature count", n, 1);
+        check("uac1 feature unit", fu[0].unit, 2);
+        check("uac1 feature channel", fu[0].channel, 0);
+        check("uac1 feature mute", fu[0].mute, 1);
+        check("uac1 feature volume", fu[0].volume, 1);
+
+        n = uac_feature_units(uac2fu, sizeof uac2fu, 1, true, fu, 16);
+        check("uac2 feature count", n, 1);
+        check("uac2 feature unit", fu[0].unit, 2);
+        check("uac2 feature channel", fu[0].channel, 0);
+        check("uac2 feature mute", fu[0].mute, 1);
+        check("uac2 feature volume", fu[0].volume, 1);
+
+        n = uac_feature_units(uac1ch, sizeof uac1ch, 1, false, fu, 16);
+        check("channel controls count", n, 2);
+        check("channel 1", fu[0].channel, 1);
+        check("channel 2", fu[1].channel, 2);
+
+        n = uac_feature_units(uac1fu, sizeof uac1fu, 1, false, fu, 1);
+        check("feature max is respected", n, 1);
+    }
+
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }
-    printf("all 30 checks passed\n");
+    printf("all %d checks passed\n", checks);
     return 0;
 }

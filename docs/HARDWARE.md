@@ -50,6 +50,8 @@ None of it has been verified on a physical machine by this project yet: a report
 - **Graphics:** the firmware framebuffer on any card (no resolution change after boot, except in VMs
   with a Bochs/VirtualBox/VMware adapter). No GPU acceleration on physical cards.
 - **Sound:** Intel HD Audio, AC'97, C-Media CMI8738, Ensoniq AudioPCI, Sound Blaster 16, USB audio.
+  USB playback feature units are unmuted and set to 0 dB. HDMI/DP audio is set up on the codec
+  side, but the GPU's display engine has to embed it in the signal, which needs a GPU driver.
 - **Network (wired only):** Intel PRO/1000, e1000e, I217-I219, I210/I211/I350; Realtek
   RTL8111/8168/8125 and RTL8139; AMD PCnet. No Wi-Fi.
 
