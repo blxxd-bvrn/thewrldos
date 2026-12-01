@@ -40,6 +40,9 @@ static int ua_cfg_len;
 /* the default format asked for, and a change waiting for the USB task */
 static int want_rate = 48000, want_bits = 16;
 static volatile bool want_new;
+/* why the last device was not taken (sndinfo and the Sound page show it) */
+static char ua_why[112];
+#define UA_FAIL(...) do { klog("usb-audio: " __VA_ARGS__); snprintf(ua_why, sizeof ua_why, __VA_ARGS__); } while (0)
 
 static int ua_uac2_rate(usb_dev_t *d, int ac, int clock, int wanted)
 {
@@ -123,6 +126,26 @@ static void ua_packet_size(void)
     ua.pkt_bytes = ua.pkt_frames * ua.frame_bytes;
 }
 
+/* A class 1 stream's rate: the sampling frequency control is addressed to the
+ * endpoint (Linux passes just the endpoint address); a device that does not
+ * take it there sometimes takes the interface number with it, or on the
+ * interface itself. */
+static void ua_ep_rate(usb_dev_t *d, int ep, int stream, int rate)
+{
+    uint8_t fr[3] = { (uint8_t)rate, (uint8_t)(rate >> 8), (uint8_t)(rate >> 16) };
+    int rr = usb_control(d, 0x22, 0x01, 0x0100, (uint16_t)ep, fr, 3);
+    if (rr < 0) rr = usb_control(d, 0x22, 0x01, 0x0100, (uint16_t)(ep | (stream << 8)), fr, 3);
+    if (rr < 0) rr = usb_control(d, 0x21, 0x01, 0x0100, (uint16_t)stream, fr, 3);
+    if (rr < 0) klog("usb-audio: the device refused %d Hz, using what it has", rate);
+}
+/* The mixer treats this as a normal output device; say which USB Audio class
+ * it negotiated, since class 2 is the high-speed path. */
+static void ua_name(char *name, int cap)
+{
+    snprintf(name, cap, "USB Audio %s (%s, %d Hz stereo)", ua.class2 ? "2.0" : "1.0",
+             ua.hi_speed ? "high speed" : "full speed", ua.rate);
+}
+
 /* Start the stream in the alternate setting nearest to rate/bits: select it,
  * set its rate, unmute the path and open the endpoint. */
 static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, int want_r, int want_b)
@@ -130,7 +153,8 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     int addr = tmpl->addr, speed = tmpl->speed;
     uac_fmt_t f;
     if (!uac_parse_format(cfg, len, want_r, want_b, &f)) {
-        klog("usb-audio: %04x:%04x: no playback stream in the configuration", tmpl->vendor, tmpl->product);
+        if (f.ac >= 0) UA_FAIL("%04x:%04x: no playback stream in the configuration", tmpl->vendor, tmpl->product);
+        else klog("usb-audio: %04x:%04x: no playback stream in the configuration", tmpl->vendor, tmpl->product);
         usb_diag("audio %04x:%04x: no playback stream", tmpl->vendor, tmpl->product);
         return false;
     }
@@ -140,22 +164,23 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
         klog("usb-audio: %04x:%04x: format not readable, assuming 48 kHz stereo 16-bit",
              tmpl->vendor, tmpl->product);
     if (ch != 2 || fb < 1 || fb > 4) {
-        klog("usb-audio: %d channels of %d bytes is not a format the mixer has", ch, fb);
+        UA_FAIL("%d channels of %d bytes is not a format the mixer has", ch, fb);
         usb_diag("audio %04x:%04x: %dch %dB", tmpl->vendor, tmpl->product, ch, fb);
         return false;
     }
     if (f.class2) {                                     /* class 2: set the clock source */
         int r2 = ua_uac2_rate(tmpl, ac, f.clock, want_r);
         if (r2) rate = r2;
-        else if (f.assumed) rate = 48000;               /* nothing to ask: use the mixer's rate */
         else {
-            klog("usb-audio: the device has no clock source that takes a sample rate");
-            usb_diag("audio %04x:%04x: no clock source", tmpl->vendor, tmpl->product);
-            return false;
+            /* the clock answered neither SET_CUR nor GET_CUR: most such devices run at
+             * 48 kHz anyway, so play that rather than leave the device unused */
+            klog("usb-audio: clock source %d did not answer; assuming 48000 Hz", f.clock);
+            usb_diag("audio %04x:%04x: clock %d silent", tmpl->vendor, tmpl->product, f.clock);
+            rate = 48000;
         }
     }
     if (rate < 8000 || rate > 96000) {
-        klog("usb-audio: %d Hz is not a rate the mixer has", rate);
+        UA_FAIL("%d Hz is not a rate the mixer has", rate);
         return false;
     }
     bool class2 = f.class2;
@@ -172,7 +197,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     ua_packet_size();
     int maxframes = (ua.rate * ua.si + 7999) / 8000;    /* the longest packet */
     if (maxframes * ua.frame_bytes > ua.maxpkt || maxframes > UA_MAXFRAMES) {
-        klog("usb-audio: %d-byte packets do not fit a %d-byte endpoint",
+        UA_FAIL("%d-byte packets do not fit a %d-byte endpoint",
              maxframes * ua.frame_bytes, ua.maxpkt);
         return false;
     }
@@ -186,21 +211,11 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     /* The streaming interface starts at alternate setting 0 (no bandwidth); the
      * one with the format has to be selected before the endpoint exists. */
     if (usb_control(d, 0x01, 11, (uint16_t)alt, (uint16_t)stream, NULL, 0) < 0) {
-        klog("usb-audio: the streaming interface would not start");
+        UA_FAIL("the streaming interface would not start");
         kfree(ua.slots); ua.slots = NULL;
         return false;
     }
-    if (!class2) {
-        uint8_t fr[3] = { (uint8_t)rate, (uint8_t)(rate >> 8), (uint8_t)(rate >> 16) };
-        /* The sampling frequency control is addressed to the endpoint (Linux
-         * passes just the endpoint address); a device that does not take it
-         * there sometimes takes the interface number with it, or on the
-         * interface itself. */
-        int rr = usb_control(d, 0x22, 0x01, 0x0100, (uint16_t)ep, fr, 3);
-        if (rr < 0) rr = usb_control(d, 0x22, 0x01, 0x0100, (uint16_t)(ep | (stream << 8)), fr, 3);
-        if (rr < 0) rr = usb_control(d, 0x21, 0x01, 0x0100, (uint16_t)stream, fr, 3);
-        if (rr < 0) klog("usb-audio: the device refused %d Hz, using what it has", rate);
-    }
+    if (!class2) ua_ep_rate(d, ep, stream, rate);
     /* A device can enumerate with its feature units muted or at their minimum
      * gain: unmute the playback path and set it to 0 dB before sending audio. */
     uac_fu_t fu[16];
@@ -208,20 +223,18 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     for (int i = 0; i < nfu; i++) ua_fu_program(d, ac, class2, &fu[i]);
     if (nfu) klog("usb-audio: set %d feature unit control(s) to 0 dB and unmuted", nfu);
     if (h->iso_open(h, addr, ep, ua.maxpkt, ua.interval_exp) < 0) {
-        klog("usb-audio: the isochronous endpoint would not open");
+        UA_FAIL("the isochronous endpoint would not open");
         kfree(ua.slots); ua.slots = NULL;
         return false;
     }
+    ua_why[0] = 0;
     ua.dev = d;
     ua.stream_if = stream;
     ua.alt = alt;
     ua.ep = ep;
     ua.started = true;
     char name[64];
-    /* The mixer treats this as a normal output device; say which USB Audio
-     * class it negotiated, since class 2 is the high-speed path. */
-    snprintf(name, sizeof name, "USB Audio %s (%s, %d Hz stereo)", class2 ? "2.0" : "1.0",
-             ua.hi_speed ? "high speed" : "full speed", rate);
+    ua_name(name, sizeof name);
     klog("usb-audio: %s, %d-bit, alternate setting %d at address %d, %d bytes every %s", name,
          ua.bits, alt, addr, ua.pkt_bytes, ua.hi_speed ? "125 us" : "ms");
     audio_usb_ready(rate, name);
@@ -232,7 +245,7 @@ bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len
 {
     if (ua.started) return false;                       /* one USB output */
     if (!h->iso_open || !h->iso_send || !h->iso_done) {
-        klog("usb-audio: this controller cannot play isochronous audio yet");
+        UA_FAIL("this controller cannot play isochronous audio yet (USB audio needs an xHCI port)");
         return false;
     }
     if (!ua_open(h, tmpl, cfg, len, want_rate, want_bits)) return false;
@@ -288,16 +301,38 @@ static void ua_reformat(void)
     usb_dev_t *d = ua.dev;
     if (!d || !ua_cfg) return;
     usb_hcd_t *h = d->hcd;
+    uac_fmt_t f;
+    if (!uac_parse_format(ua_cfg, ua_cfg_len, want_rate, want_bits, &f)) return;
+    if (f.alt == ua.alt && f.stream == ua.stream_if) {
+        /* The same alternate setting (the device has no other sample size): only
+         * the rate can change, and the endpoint stays as it is. */
+        int rate = f.class2 ? ua_uac2_rate(d, f.ac, f.clock, want_rate) : f.rate;
+        int maxframes = (rate * ua.si + 7999) / 8000;
+        if (rate < 8000 || rate > 96000 || rate == ua.rate ||
+            maxframes * ua.frame_bytes > ua.maxpkt || maxframes > UA_MAXFRAMES) {
+            klog("usb-audio: %d Hz %d-bit: the device keeps %d Hz %d-bit", want_rate, want_bits, ua.rate, ua.bits);
+            return;
+        }
+        if (!f.class2) ua_ep_rate(d, ua.ep, ua.stream_if, rate);
+        ua.rate = rate;
+        ua_packet_size();
+        char name[64];
+        ua_name(name, sizeof name);
+        klog("usb-audio: %s, %d-bit, alternate setting %d", name, ua.bits, ua.alt);
+        audio_usb_ready(rate, name);
+        return;
+    }
     for (int t = 0; t < 40 && ua.queued > 0; t++) { ua_reap(); task_sleep(1); }
-    int stream = ua.stream_if;
+    int stream = ua.stream_if, old_rate = ua.rate, old_bits = ua.bits;
     ua_stop();
     usb_control(d, 0x01, 11, 0, (uint16_t)stream, NULL, 0);    /* alternate setting 0: no bandwidth */
     if (ua_open(h, d, ua_cfg, ua_cfg_len, want_rate, want_bits)) return;
-    klog("usb-audio: %d Hz %d-bit did not start; back to 48000 Hz 16-bit", want_rate, want_bits);
+    klog("usb-audio: %d Hz %d-bit did not start; back to %d Hz %d-bit", want_rate, want_bits, old_rate, old_bits);
+    if (ua_open(h, d, ua_cfg, ua_cfg_len, old_rate, old_bits)) return;
     if (ua_open(h, d, ua_cfg, ua_cfg_len, 48000, 16)) return;
     ua.dev = NULL;
     audio_usb_gone();
-    klog("usb-audio: the stream would not start again");
+    UA_FAIL("the stream would not start again");
 }
 
 /* The mixer's 16-bit samples, written at the stream's sample size (little
@@ -378,10 +413,11 @@ bool usb_audio_format(int *rate, int *bits)
     return true;
 }
 bool usb_audio_format_pending(void) { return want_new; }
+const char *usb_audio_problem(void) { return ua.started ? "" : ua_why; }
 
 void usb_audio_diag(char *buf, int cap)
 {
-    if (!ua.started) { snprintf(buf, cap, "USB audio: no stream\n"); return; }
+    if (!ua.started) { snprintf(buf, cap, "USB audio: no stream%s%s\n", ua_why[0] ? ": " : "", ua_why); return; }
     snprintf(buf, cap, "USB audio: %d Hz %d-bit (alternate setting %d), %u packets/s expected, %u sent, %u errors, %d queued, %d bytes each\n",
              ua.rate, ua.bits, ua.alt, ua.si ? (unsigned)(ua.hi_speed ? 8000 / ua.si : 1000) : 0,
              ua.played, ua.errors, ua.queued, ua.pkt_bytes);
@@ -397,4 +433,5 @@ bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len
 void usb_audio_set_format(int rate, int bits) { (void)rate; (void)bits; }
 bool usb_audio_format(int *rate, int *bits) { (void)rate; (void)bits; return false; }
 bool usb_audio_format_pending(void) { return false; }
+const char *usb_audio_problem(void) { return ""; }
 #endif

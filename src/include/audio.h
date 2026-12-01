@@ -45,6 +45,7 @@ extern int audio_fmt_rate, audio_fmt_bits;
 void audio_format_apply(void);              /* reconfigure the output for audio_fmt_* */
 void audio_format_current(int *rate, int *bits);   /* what the output plays now */
 const char *audio_format_note(void);        /* "" or why the output plays another format */
+const char *audio_usb_problem(void);        /* "" or why a USB audio device is not in the list */
 const char *audio_device_key(void);         /* the selected endpoint, for wrld.ini */
 void audio_device_select_key(const char *key);
 

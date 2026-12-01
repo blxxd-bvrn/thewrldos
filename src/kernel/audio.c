@@ -49,7 +49,7 @@ bool audio_muted;
 
 /* Playback endpoints shown by the Sound page: the card's own output pins, the
  * USB device, and (on a soft HDA controller) the virtual jacks. */
-#define MAX_EP 10
+#define MAX_EP 12
 #define MAX_PINS 8
 static struct { int nid, devtype, dac; bool digital; } hda_pins[MAX_PINS];
 static int hda_npins, hda_cad;
@@ -1779,6 +1779,7 @@ void audio_format_apply(void)
     if (dev == DEV_HDA || (dev == DEV_USB && dev_other == DEV_HDA)) hda_set_format(rate, bits);
     usb_audio_set_format(rate, bits);
 }
+const char *audio_usb_problem(void) { return usb_card ? "" : usb_audio_problem(); }
 void audio_format_current(int *rate, int *bits)
 {
     int r = (int)out_rate, b = 16;

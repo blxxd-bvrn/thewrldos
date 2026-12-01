@@ -362,18 +362,41 @@ fn alt_loose(cfg: &[u8], start: usize, o: &mut UacFmt) -> bool {
     o.channels = 2; o.frame_bytes = 2; o.rate = 0; o.class2 = 1; o.assumed = 1;
     true
 }
-/// The clock a class 2 stream takes its rate from.
+/// The clock source a class 2 stream takes its rate from. A playback stream links to a
+/// USB streaming input terminal (bCSourceID at 7), a capture one to an output terminal
+/// (at 8); that clock can be a selector or a multiplier in front of the source, which is
+/// followed to the clock source whose sampling frequency control sets the rate. Only the
+/// audio control interface's descriptors are read: the streaming interfaces reuse the
+/// subtype numbers for their own descriptors.
 fn clock_of(cfg: &[u8], link: c_int) -> c_int {
     let (mut clock, mut term, mut first) = (0, 0, 0);
+    let mut ac = false;
+    let mut ents: alloc::vec::Vec<(u8, u8, u8)> = alloc::vec::Vec::new();   // (subtype, id, first input)
     for (_, p) in descriptors(cfg, 0) {
-        if at(p, 1) != 0x24 || at(p, 0) < 4 { continue; }
-        if at(p, 2) == 10 && clock == 0 { clock = at(p, 3) as c_int; }            // clock source
-        else if at(p, 2) == 3 && at(p, 0) >= 12 {                                // output terminal
-            if first == 0 { first = at(p, 8) as c_int; }
-            if link != 0 && at(p, 3) as c_int == link && term == 0 { term = at(p, 8) as c_int; }
+        if at(p, 1) == 4 && at(p, 0) >= 9 { ac = at(p, 5) == 1 && at(p, 6) == 1; continue; }
+        if !ac || at(p, 1) != 0x24 || at(p, 0) < 4 { continue; }
+        match at(p, 2) {
+            10 => { if clock == 0 { clock = at(p, 3) as c_int; } ents.push((10, at(p, 3), 0)); }   // clock source
+            11 if at(p, 0) >= 6 => ents.push((11, at(p, 3), at(p, 5))),        // clock selector: its first input
+            12 if at(p, 0) >= 5 => ents.push((12, at(p, 3), at(p, 4))),        // clock multiplier
+            2 if at(p, 0) >= 17 => {                                           // input terminal
+                if link != 0 && at(p, 3) as c_int == link && term == 0 { term = at(p, 7) as c_int; }
+            }
+            3 if at(p, 0) >= 12 => {                                           // output terminal
+                if first == 0 { first = at(p, 8) as c_int; }
+                if link != 0 && at(p, 3) as c_int == link && term == 0 { term = at(p, 8) as c_int; }
+            }
+            _ => {}
         }
     }
-    if term != 0 { term } else if first != 0 { first } else { clock }
+    let mut id = if term != 0 { term } else if first != 0 { first } else { clock };
+    for _ in 0..8 {                                                            // selector/multiplier -> source
+        match ents.iter().find(|e| e.1 as c_int == id) {
+            Some(&(10, _, _)) | None => break,
+            Some(&(_, _, next)) => { if next == 0 { break; } id = next as c_int; }
+        }
+    }
+    id
 }
 
 /// uac_fu_t: a Feature Unit control the host may program on the playback path.
@@ -668,6 +691,20 @@ mod tests {
         7,5,0x01,5,0x60,0x00,1,
         9,4,1,2,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,4,24,
         7,5,0x01,5,0xC0,0x00,1 ];
+    // class 2 playback: the stream links to input terminal 1, whose clock is selector 40
+    // in front of clock source 41
+    const UAC2SEL: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x30,0x00,0,
+        8,0x24,10,41,3,3,0,0,  8,0x24,11,40,1,41,3,0,
+        17,0x24,2,1,0x01,0x01,0,40,2,3,0,0,0,0,0,0,0,
+        12,0x24,3,3,0x01,0x03,0,1,40,0,0,0,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,2,16,
+        7,5,0x01,5,0x60,0x00,1 ];
+    #[test]
+    fn uac_clock() {
+        let (ok, f) = uac_parse_want(UAC2SEL, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.class2, f.link, f.clock, f.channels, f.frame_bytes), (1, 1, 41, 2, 2));
+    }
     #[test]
     fn uac_want() {
         let (ok, f) = uac_parse_want(UAC1MULTI, 48000, 16);

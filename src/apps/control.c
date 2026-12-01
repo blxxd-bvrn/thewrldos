@@ -1130,8 +1130,8 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
     draw_text(s, FONT_UI, ox + 96, y + 2, "Playback devices:", T.gray_text);
     if (ui_button(w, R(s->w - 118, y, 88, 24), "Scan again")) { audio_rescan(); devmgr_scan(); w->dirty = true; }
     int nd = audio_present() ? audio_device_count() : 0;
-    if (nd > 8) nd = 8;
-    const char *items[8];
+    if (nd > 12) nd = 12;
+    const char *items[12];
     for (int i = 0; i < nd; i++) items[i] = audio_device_entry(i);
     int ih = font_height(FONT_UI) + 4, scroll = 0, sel = audio_device_active();
     rect_t lr = R(ox + 96, y + 28, s->w - ox - 130, nd * ih + 4);
@@ -1148,11 +1148,21 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
         draw_icon(s, ICON_INFO, 16, ox + 96, cy);
         cy += draw_text_wrapped(s, FONT_UI, ox + 118, cy, s->w - ox - 150, audio_hint(), W7_TEXT, 2) + 8;
     }
+    if (audio_present() && audio_usb_problem()[0]) {   /* a USB audio device that is not in the list, and why */
+        snprintf(b, sizeof b, "USB audio device not used: %s", audio_usb_problem());
+        draw_icon(s, ICON_INFO, 16, ox + 96, cy);
+        cy += draw_text_wrapped(s, FONT_UI, ox + 118, cy, s->w - ox - 150, b, W7_TEXT, 2) + 8;
+    }
     if (!audio_present()) {
         draw_text_wrapped(s, FONT_UI, ox + 96, y + 30, s->w - ox - 120, audio_summary(), W7_TEXT, 2);
         draw_text_wrapped(s, FONT_SMALL, ox + 96, y + 60, s->w - ox - 120, "Supported: Intel High Definition Audio, AC'97, Ensoniq AudioPCI, Sound Blaster 16 and USB audio class 1/2. "
             "Use Scan again after connecting a device, or see Device Manager for the hardware IDs.", W7_TEXT, 2);
         y += 110;
+        if (audio_usb_problem()[0]) {
+            snprintf(b, sizeof b, "USB audio device not used: %s", audio_usb_problem());
+            draw_icon(s, ICON_INFO, 16, ox + 96, y);
+            y += draw_text_wrapped(s, FONT_UI, ox + 118, y, s->w - ox - 150, b, W7_TEXT, 2) + 8;
+        }
     } else {
         y = cy + 6;
         draw_text(s, FONT_UI, ox + 96, y + 4, "Volume:", T.gray_text);

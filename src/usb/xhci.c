@@ -424,6 +424,8 @@ static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interva
      * interface changes its alternate setting. */
     bool again = d->ep[ep].configured && d->ep[ep].dci == dci;
     if (again) {
+        /* stop it first, so the controller lets go of the old ring before the drop */
+        xhci_cmd(x, d->slot, 0, 0, TRB_STOP_EP, (uint32_t)dci << 16, NULL, NULL);
         pend_purge(x, d->slot, dci);
         if (d->ep[ep].ring.trb) kfree_aligned(d->ep[ep].ring.trb);
         d->ep[ep].ring.trb = NULL;
