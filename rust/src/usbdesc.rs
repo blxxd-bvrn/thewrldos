@@ -282,40 +282,72 @@ pub struct UacFmt {
     pub ac: c_int, pub stream: c_int, pub alt: c_int, pub ep: c_int, pub maxpkt: c_int, pub interval: c_int,
     pub rate: c_int, pub channels: c_int, pub frame_bytes: c_int, pub clock: c_int, pub link: c_int,
     pub class2: CBool, pub assumed: CBool,
+    pub bits: c_int, pub pcm8: CBool,
 }
-/// 48 kHz if listed, else 44.1 kHz, else the first rate.
-fn uac_rate(cfg: &[u8], freqs: usize, n: usize) -> i32 {
-    let mut want = 0;
+#[inline] fn le24(d: &[u8], i: usize) -> i32 { at(d, i) as i32 | (at(d, i + 1) as i32) << 8 | (at(d, i + 2) as i32) << 16 }
+/// The listed rate nearest to `want` (on a tie the higher one), so a device without the
+/// rate asked for plays the closest it has.
+fn uac_rate(cfg: &[u8], freqs: usize, n: usize, want: i32) -> i32 {
+    let mut best = 0;
     for k in 0..n {
-        let o = freqs + k * 3;
-        let r = at(cfg, o) as i32 | (at(cfg, o + 1) as i32) << 8 | (at(cfg, o + 2) as i32) << 16;
-        if r == 48000 { return r; }
-        if want == 0 || r == 44100 { want = r; }
+        let r = le24(cfg, freqs + k * 3);
+        if r <= 0 { continue; }
+        let (d, bd) = ((r - want).abs(), (best - want).abs());
+        if best == 0 || d < bd || (d == bd && r > best) { best = r; }
     }
-    want
+    best
 }
 fn iso_out_ep(p: &[u8], o: &mut UacFmt) {
     let a = at(p, 2);
     if at(p, 3) & 3 == 1 && a & 0x80 == 0 && o.ep == 0 { o.ep = (a & 0x0F) as c_int; o.maxpkt = le16(p, 4) as c_int; o.interval = at(p, 6) as c_int; }
 }
-/// One alternate setting: its endpoint and its format.
-fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt) -> bool {
+/// One alternate setting: its endpoint and its format. A class 1 format type I descriptor
+/// carries the channels, the subframe size, the resolution and the rates (a list, or a
+/// continuous range when the count is 0); the class 2 one is 6 bytes (subslot size and
+/// resolution) and the channels are in the 16-byte class 2 AS_GENERAL. `want` picks the
+/// rate of a class 1 stream.
+fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32) -> bool {
     let (mut freqs, mut nfreq, mut ft, mut ch, mut sub, mut bits, mut have) = (None, 0usize, 0, 0, 0, 0, false);
+    let (mut range, mut v2, mut ch2, mut pcm8) = (None, false, 0, false);
     o.ep = 0; o.link = 0;
     for (i, p) in descriptors(cfg, start) {
         if at(p, 1) == 4 && i != start { break; }            // the next interface
-        if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 { o.link = at(p, 3) as c_int; }
+        if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 {
+            o.link = at(p, 3) as c_int;
+            if at(p, 0) >= 16 { v2 = true; ch2 = at(p, 10) as i32; pcm8 = at(p, 6) & 3 == 2; }   // bmFormats: PCM8 only
+            else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // wFormatTag PCM8
+        }
+        else if at(p, 1) == 0x24 && at(p, 2) == 2 && at(p, 0) == 6 {      // class 2 format type I
+            ft = at(p, 3); sub = at(p, 4) as i32; bits = at(p, 5) as i32; v2 = true; have = true;
+        }
         else if at(p, 1) == 0x24 && at(p, 2) == 2 && at(p, 0) >= 7 {  // format type I
             ft = at(p, 3); ch = at(p, 4) as i32; sub = at(p, 5) as i32; bits = at(p, 6) as i32;
             if at(p, 0) >= 8 && at(p, 7) != 0 { nfreq = at(p, 7) as usize; if i + 8 + nfreq * 3 <= cfg.len() { freqs = Some(i + 8); } }
+            else if at(p, 0) >= 14 && at(p, 7) == 0 { range = Some((le24(p, 8), le24(p, 11))); }
             have = true;
         } else if at(p, 1) == 5 && at(p, 0) >= 7 { iso_out_ep(p, o); }
     }
+    if ch == 0 && v2 { ch = ch2; }
     if o.ep == 0 || !have || ft != 1 || ch < 1 || sub < 1 || bits < 1 || bits > sub * 8 { return false; }
-    o.channels = ch; o.frame_bytes = sub; o.rate = 0;
-    if let Some(fq) = freqs { o.rate = uac_rate(cfg, fq, nfreq); return o.rate != 0; }   // class 1 lists its rates
+    o.channels = ch; o.frame_bytes = sub; o.bits = bits; o.pcm8 = pcm8 as CBool; o.rate = 0;
+    if let Some(fq) = freqs { o.rate = uac_rate(cfg, fq, nfreq, want); return o.rate != 0; }   // class 1 lists its rates
+    if let Some((lo, hi)) = range {
+        if !v2 && lo > 0 && hi >= lo { o.rate = want.clamp(lo, hi); return true; }       // class 1 range
+    }
     o.class2 = 1;                                        // class 2: the clock sets it
     true
+}
+/// How well an alternate setting fits what the mixer can play and what was asked for:
+/// stereo first, then the sample size, then the rate; class 2 wins a tie.
+fn uac_score(f: &UacFmt, want_rate: i32, want_bits: i32) -> i32 {
+    let mut s = 0;
+    if f.channels == 2 { s += 10000; }
+    if (1..=4).contains(&f.frame_bytes) { s += 5000; }
+    let have_bits = if f.frame_bytes >= 3 { 24.min(f.bits.max(17)) } else { f.frame_bytes * 8 };
+    s -= (have_bits - want_bits).abs() * 20;
+    if f.class2 != 0 { s += 5; }
+    else { s -= ((f.rate - want_rate).abs() / 100).min(400); }
+    s
 }
 /// A streaming interface with an isochronous OUT endpoint but no readable format: assumed
 /// 48 kHz stereo 16-bit.
@@ -510,6 +542,12 @@ pub unsafe extern "C" fn uac_parse(cfg: *const u8, len: c_int, o: *mut UacFmt) -
     ok as CBool
 }
 #[no_mangle]
+pub unsafe extern "C" fn uac_parse_format(cfg: *const u8, len: c_int, rate: c_int, bits: c_int, o: *mut UacFmt) -> CBool {
+    let (ok, f) = uac_parse_want(sl(cfg, len), rate, bits);
+    o.write(f);
+    ok as CBool
+}
+#[no_mangle]
 pub unsafe extern "C" fn uac_feature_units(cfg: *const u8, len: c_int, link: c_int, class2: CBool,
                                            out: *mut UacFu, max: c_int) -> c_int {
     let v = uac_feature_units_of(sl(cfg, len), link, class2 != 0, max.max(0) as usize);
@@ -518,21 +556,25 @@ pub unsafe extern "C" fn uac_feature_units(cfg: *const u8, len: c_int, link: c_i
 }
 /// The playback stream of a configuration (see uac.h): whether one was found, and what
 /// uac_parse leaves in its result either way.
-pub fn uac_parse_any(cfg: &[u8]) -> (bool, UacFmt) {
+pub fn uac_parse_any(cfg: &[u8]) -> (bool, UacFmt) { uac_parse_want(cfg, 48000, 16) }
+/// The playback stream that best fits `rate` Hz and `bits`-bit samples (see uac.h).
+pub fn uac_parse_want(cfg: &[u8], rate: i32, bits: i32) -> (bool, UacFmt) {
     let mut o = UacFmt { ac: -1, stream: -1, ..Default::default() };
-    let r = uac_scan(cfg, &mut o);
+    let r = uac_scan(cfg, &mut o, rate, bits);
     (r, o)
 }
-fn uac_scan(cfg: &[u8], o: &mut UacFmt) -> bool {
+fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool {
     let audio = |p: &[u8]| p[1] == 4 && p[0] >= 9 && p[5] == 1;
+    let mut best = i32::MIN;
     for (i, p) in descriptors(cfg, 0) {
         if !audio(p) { continue; }
         if p[6] == 1 && o.ac < 0 { o.ac = p[2] as c_int; continue; }
         if p[6] != 2 || p[4] == 0 { continue; }
-        let mut one = *o;
-        if !alt_format(cfg, i, &mut one) { continue; }
+        let mut one = UacFmt { ac: o.ac, stream: -1, ..Default::default() };
+        if !alt_format(cfg, i, &mut one, want_rate) { continue; }
         one.stream = p[2] as c_int; one.alt = p[3] as c_int;
-        if o.stream < 0 || (one.class2 != 0 && o.class2 == 0) { *o = one; }
+        let s = uac_score(&one, want_rate, want_bits);
+        if o.stream < 0 || s > best { *o = one; best = s; }
     }
     if o.ac >= 0 && o.stream < 0 {
         for (i, p) in descriptors(cfg, 0) {
@@ -609,6 +651,38 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert_eq!((g[0].unit, g[0].channel, g[0].mute, g[0].volume), (2, 0, 1, 1));
         assert!(uac_feature_units_of(UAC1FU, 1, false, 0).is_empty());
+    }
+    // class 1: alt 1 is 16-bit at 44.1/48 kHz, alt 2 is 24-bit (3-byte) at 48/96 kHz
+    const UAC1MULTI: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x01,0x14,0x00,1,1,
+        9,4,1,0,0,1,2,0,0,
+        9,4,1,1,1,1,2,0,0,  7,0x24,1,1,0,0x01,0x00,
+        14,0x24,2,1,2,2,16,2, 0x44,0xAC,0x00, 0x80,0xBB,0x00,
+        9,5,0x01,1,0xC4,0x00,1,0,0,
+        9,4,1,2,1,1,2,0,0,  7,0x24,1,1,0,0x01,0x00,
+        14,0x24,2,1,2,3,24,2, 0x80,0xBB,0x00, 0x00,0x77,0x01,
+        9,5,0x01,1,0x40,0x02,1,0,0 ];
+    // class 2: 6-byte format descriptors; channels in the 16-byte AS_GENERAL
+    const UAC2MULTI: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,2,16,
+        7,5,0x01,5,0x60,0x00,1,
+        9,4,1,2,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,4,24,
+        7,5,0x01,5,0xC0,0x00,1 ];
+    #[test]
+    fn uac_want() {
+        let (ok, f) = uac_parse_want(UAC1MULTI, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.alt, f.frame_bytes, f.bits, f.rate, f.class2), (1, 2, 16, 48000, 0));
+        let (_, f) = uac_parse_want(UAC1MULTI, 96000, 24);
+        assert_eq!((f.alt, f.frame_bytes, f.bits, f.rate), (2, 3, 24, 96000));
+        let (_, f) = uac_parse_want(UAC1MULTI, 44100, 16);
+        assert_eq!((f.alt, f.rate), (1, 44100));
+        let (_, f) = uac_parse_want(UAC1MULTI, 8000, 8);       // nothing 8-bit: the nearest
+        assert_eq!((f.alt, f.frame_bytes, f.rate), (1, 2, 44100));
+        let (_, f) = uac_parse_want(UAC2MULTI, 48000, 24);
+        assert_eq!((f.alt, f.channels, f.frame_bytes, f.bits, f.class2, f.clock), (2, 2, 4, 24, 1, 41));
+        let (_, f) = uac_parse_want(UAC2MULTI, 48000, 16);
+        assert_eq!((f.alt, f.frame_bytes), (1, 2));
     }
     #[test]
     fn hid() {

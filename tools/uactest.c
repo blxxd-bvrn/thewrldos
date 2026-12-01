@@ -163,6 +163,39 @@ int main(void)
         check("feature max is respected", n, 1);
     }
 
+    {   /* the default format picks the alternate setting: 16-bit at 44.1/48 kHz,
+         * or 24-bit (3-byte subframes) at 48/96 kHz */
+        static const unsigned char multi[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x01, 0x14, 0x00, 1, 1,
+            9, 4, 1, 0, 0, 1, 2, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x01, 0x00,
+            14, 0x24, 2, 1, 2, 2, 16, 2, 0x44, 0xAC, 0x00, 0x80, 0xBB, 0x00,
+            9, 5, 0x01, 1, 0xC4, 0x00, 1, 0, 0,
+            9, 4, 1, 2, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x01, 0x00,
+            14, 0x24, 2, 1, 2, 3, 24, 2, 0x80, 0xBB, 0x00, 0x00, 0x77, 0x01,
+            9, 5, 0x01, 1, 0x40, 0x02, 1, 0, 0
+        };
+        check("48k 16-bit parses", uac_parse_format(multi, sizeof multi, 48000, 16, &f), 1);
+        check("48k 16-bit alternate setting", f.alt, 1);
+        check("48k 16-bit rate", f.rate, 48000);
+        check("48k 16-bit sample size", f.frame_bytes, 2);
+        uac_parse_format(multi, sizeof multi, 96000, 24, &f);
+        check("96k 24-bit alternate setting", f.alt, 2);
+        check("96k 24-bit rate", f.rate, 96000);
+        check("96k 24-bit sample size", f.frame_bytes, 3);
+        check("96k 24-bit resolution", f.bits, 24);
+        uac_parse_format(multi, sizeof multi, 44100, 16, &f);
+        check("44.1k rate", f.rate, 44100);
+        uac_parse_format(multi, sizeof multi, 8000, 8, &f);
+        check("8k 8-bit falls back to 16-bit", f.frame_bytes, 2);
+        check("8k 8-bit nearest rate", f.rate, 44100);
+        uac_parse(multi, sizeof multi, &f);
+        check("plain parse is 48k 16-bit", f.alt, 1);
+    }
+
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }
     printf("all %d checks passed\n", checks);
     return 0;

@@ -419,10 +419,21 @@ static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interva
     xdev_t *d = dev_by_addr(x, addr);
     if (!d || !ep || ep > 15) return -1;
     int dci = ep * 2;                                    /* OUT */
+    /* Opened again (a new alternate setting or format): drop the endpoint and
+     * add it back in the same command, with a fresh ring, as Linux does when an
+     * interface changes its alternate setting. */
+    bool again = d->ep[ep].configured && d->ep[ep].dci == dci;
+    if (again) {
+        pend_purge(x, d->slot, dci);
+        if (d->ep[ep].ring.trb) kfree_aligned(d->ep[ep].ring.trb);
+        d->ep[ep].ring.trb = NULL;
+        d->ep[ep].configured = false;
+    }
     ring_init(&d->ep[ep].ring, 128, true);
     if (!d->ep[ep].ring.n) return -1;
     uint32_t *inctx = ctx_alloc(x, dci + 2);
     if (!inctx) return -1;
+    if (again) inctx[0] = 1u << dci;                     /* drop flags */
     inctx[1] = 0x1 | (1u << dci);
     int entries = d->max_dci > dci ? d->max_dci : dci;
     fill_slot(x, ictx_slot(x, inctx), d, entries, d->hw_addr ? d->hw_addr : d->slot);

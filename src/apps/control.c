@@ -65,6 +65,7 @@ typedef struct {
     int wall_page;
     int adv_sel, adv_scroll, adv_last, adv_cursor, adv_cursor_scroll, adv_r, adv_g, adv_b;
     bool adv_init;
+    int snd_rate, snd_bits; bool snd_init, snd_saved;   /* Sound: the default format being chosen */
     window_t *win;
 } cp_t;
 
@@ -1075,9 +1076,55 @@ static void page_keyboard(window_t *w, cp_t *c, int ox, int oy) {
     const char *k[] = { "Win or Ctrl+Esc - open the Start menu", "Alt+Tab - switch windows", "Alt+F4 - close the active window", "Ctrl+Alt+Del / Ctrl+Shift+Esc - Task Manager", "F2 - rename, F5 - refresh, Delete - recycle", "Ctrl+C in Command Prompt - interrupt" };
     for (int i = 0; i < 6; i++) draw_text(s, FONT_UI, ox + 30, oy + 142 + i * 18, k[i], W7_TEXT);
 }
+/* Sound > Default format: the sample rate and bit depth dropdowns, and Apply,
+ * which plays them and saves them with the rest of the sound settings. */
+static int sound_format(window_t *w, cp_t *c, int ox, int y) {
+    canvas_t *s = w->surf;
+    static char rl[AUDIO_FMT_NRATES][16], bl[AUDIO_FMT_NBITS][12];
+    static const char *ri[AUDIO_FMT_NRATES], *bi[AUDIO_FMT_NBITS];
+    for (int i = 0; i < AUDIO_FMT_NRATES; i++) { snprintf(rl[i], sizeof rl[i], "%d Hz", audio_fmt_rates[i]); ri[i] = rl[i]; }
+    for (int i = 0; i < AUDIO_FMT_NBITS; i++) { snprintf(bl[i], sizeof bl[i], "%d-bit", audio_fmt_depths[i]); bi[i] = bl[i]; }
+    if (!c->snd_init) {
+        c->snd_init = true; c->snd_rate = 6; c->snd_bits = 1;             /* 48000 Hz, 16-bit */
+        for (int i = 0; i < AUDIO_FMT_NRATES; i++) if (audio_fmt_rates[i] == audio_fmt_rate) c->snd_rate = i;
+        for (int i = 0; i < AUDIO_FMT_NBITS; i++) if (audio_fmt_depths[i] == audio_fmt_bits) c->snd_bits = i;
+    }
+    draw_text(s, FONT_UI_BOLD, ox + 20, y, "Default format", T.link_head); hline(s, ox + 130, y + 8, s->w - ox - 160, T.face_dark); y += 26;
+    int r0 = c->snd_rate, b0 = c->snd_bits;
+    draw_text(s, FONT_UI, ox + 96, y + 4, "Sample rate:", T.gray_text);
+    ui_dropdown(w, R(ox + 210, y, 160, 24), ri, AUDIO_FMT_NRATES, &c->snd_rate);
+    y += 30;
+    draw_text(s, FONT_UI, ox + 96, y + 4, "Bit depth:", T.gray_text);
+    ui_dropdown(w, R(ox + 210, y, 160, 24), bi, AUDIO_FMT_NBITS, &c->snd_bits);
+    if (r0 != c->snd_rate || b0 != c->snd_bits) c->snd_saved = false;
+    y += 34;
+    char b[96]; int cr, cb;
+    audio_format_current(&cr, &cb);
+    snprintf(b, sizeof b, "Playing now: %d Hz, %d-bit stereo", cr, cb);
+    draw_text(s, FONT_UI, ox + 96, y, b, T.text);
+    y += 22;
+    const char *note = audio_format_note();
+    if (note[0]) {
+        draw_icon(s, ICON_INFO, 16, ox + 96, y);
+        y += draw_text_wrapped(s, FONT_UI, ox + 118, y, s->w - ox - 150, note, W7_TEXT, 2) + 6;
+    }
+    if (ui_button_ex(w, R(ox + 210, y, 88, 24), "Apply", true, true)) {
+        audio_fmt_rate = audio_fmt_rates[c->snd_rate];
+        audio_fmt_bits = audio_fmt_depths[c->snd_bits];
+        audio_format_apply();
+        settings_save();                       /* the format, device, volume and mute, for the next start */
+        c->snd_saved = true;
+        w->dirty = true;
+    }
+    if (c->snd_saved)
+        draw_text_wrapped(s, FONT_SMALL, ox + 310, y + 1, s->w - ox - 340,
+                          "Saved. These sound settings are used every time the computer starts.", W7_TEXT, 2);
+    return y + 40;
+}
 static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
-    heading(s, ox + 20, oy + 16, "Sound", "Change the volume, and choose the sounds " OS_NAME " plays when it starts and shuts down.");
+    oy -= c->scroll;                           /* the page scrolls with the mouse wheel */
+    heading(s, ox + 20, oy + 16, "Sound", "Change the volume, the playback device and its format, and the system sounds.");
     int y = oy + 64; char b[160];
     draw_icon(s, ICON_CP_SOUND, 48, ox + 30, y);
     draw_text(s, FONT_UI, ox + 96, y + 2, "Playback devices:", T.gray_text);
@@ -1115,6 +1162,7 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
         y += 30;
         ui_checkbox(w, ox + 210, y, "Mute", &audio_muted);
         y += 40;
+        y = sound_format(w, c, ox, y);
         draw_text(s, FONT_UI_BOLD, ox + 20, y, "System sounds", T.link_head); hline(s, ox + 125, y + 8, s->w - ox - 155, T.face_dark); y += 26;
         ui_checkbox(w, ox + 40, y, "Play the startup and shutdown sounds", &system_sounds); y += 30;
         static const struct { const char *label, *file; } snd[] = { { "Startup", SOUND_STARTUP }, { "Shutdown", SOUND_SHUTDOWN } };
@@ -1144,6 +1192,9 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
     draw_text(s, FONT_UI_BOLD, ox + 20, y, "PC speaker", T.link_head); hline(s, ox + 105, y + 8, s->w - ox - 135, T.face_dark); y += 26;
     static const struct { const char *n; int f; } tones[] = { { "Beep", 880 }, { "Asterisk", 1200 }, { "Critical Stop", 330 } };
     for (int i = 0; i < 3; i++) if (ui_button(w, R(ox + 40 + i * 110, y, 100, 24), tones[i].n)) speaker_beep(tones[i].f, 150);
+    y += 40;
+    c->scroll_max = MAX(0, y + c->scroll - s->h);
+    if (c->scroll > c->scroll_max) { c->scroll = c->scroll_max; w->dirty = true; }
 }
 static void page_programs(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
@@ -1338,13 +1389,14 @@ static void cp_paint(window_t *w) {
 static void cp_tick(window_t *w) {
     cp_t *c = w->data;
     if (!strcmp(c->page, "datetime") || !strcmp(c->page, "system") || !strcmp(c->page, "network")) w->dirty = true;
+    if (!strcmp(c->page, "sound") && audio_format_note()[0]) w->dirty = true;   /* a USB restart finishing */
     if (!strcmp(c->page, "devices") && ++c->dev_tick % 2 == 0) {     /* a device plugged in or removed shows up by itself */
         int before = devmgr_count(); char a[160], b[160]; devmgr_summary(a, sizeof a);
         devmgr_scan(); devmgr_summary(b, sizeof b);
         if (before != devmgr_count() || strcmp(a, b)) w->dirty = true;
     }
 }
-static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && !strcmp(c->page, "devices")) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
+static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
 static void cp_menu(window_t *w, int id) {
     cp_t *c = w->data;
     if (id <= -1000 && !strcmp(c->page, "effects")) { wm_effects_changed(); settings_save(); }

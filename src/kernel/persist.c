@@ -59,6 +59,11 @@ void settings_apply(void) {
     show_seconds = geti("seconds", show_seconds);
     audio_volume = CLAMP(geti("volume", audio_volume), 0, 100);
     system_sounds = geti("sounds", system_sounds);
+    audio_muted = geti("mute", audio_muted) != 0;
+    audio_device_select_key(settings_get("sound_device"));     /* Sound: the playback device */
+    audio_fmt_rate = geti("sound_rate", audio_fmt_rate);       /* and its default format */
+    audio_fmt_bits = geti("sound_bits", audio_fmt_bits);
+    audio_format_apply();
     const char *rs = settings_get("resolution");
     if (rs && video_can_set_mode()) { int rw = atoi(rs); const char *xx = strchr(rs, 'x'); int rh = xx ? atoi(xx + 1) : 0; if (rw && rh) gfx_set_resolution(rw, rh); }
     const char *th = settings_get("theme");
@@ -113,6 +118,10 @@ void settings_capture(void) {
     snprintf(b, sizeof b, "%d", show_seconds); settings_set("seconds", b);
     snprintf(b, sizeof b, "%d", audio_volume); settings_set("volume", b);
     snprintf(b, sizeof b, "%d", system_sounds); settings_set("sounds", b);
+    settings_set("mute", audio_muted ? "1" : "0");
+    if (audio_device_key()[0]) settings_set("sound_device", audio_device_key());
+    snprintf(b, sizeof b, "%d", audio_fmt_rate); settings_set("sound_rate", b);
+    snprintf(b, sizeof b, "%d", audio_fmt_bits); settings_set("sound_bits", b);
     snprintf(b, sizeof b, "%d", dark_mode ? 1 : 0); settings_set("dark", b);
     settings_set("cursor", cursor_set_active());
     settings_set("password", user_password);

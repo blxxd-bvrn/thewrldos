@@ -26,6 +26,15 @@ static uint32_t out_rate = 48000;            /* the mixer's (and the card's) sam
 #define NBUF 32
 #define BUFFRAMES 512                     /* 10.7 ms per buffer */
 #define BUFBYTES (BUFFRAMES * 4)
+/* HD Audio can play the ring at another sample size (the Sound page's default
+ * format): 1 byte (8-bit, unsigned), 2, or 4 (20/24-bit in a 32-bit container,
+ * the significant bits at the top). Every other card keeps 16-bit, so HBUF is
+ * BUFBYTES for them. */
+static int ring_bps = 2;
+#define HBUF (BUFFRAMES * 2 * ring_bps)
+#define RING_ALLOC (NBUF * BUFFRAMES * 8)  /* room for the widest ring */
+int audio_fmt_rate = 48000, audio_fmt_bits = 16;
+static char fmt_note[160];
 #define LEAD 16                           /* buffers kept ahead of the hardware */
 #define NVOICE 4
 
@@ -44,6 +53,9 @@ bool audio_muted;
 #define MAX_PINS 8
 static struct { int nid, devtype, dac; bool digital; } hda_pins[MAX_PINS];
 static int hda_npins, hda_cad;
+static int hda_dacs[8], hda_ndacs, hda_afg, hda_bits = 16;   /* for a change of format */
+static bool hda_digital;
+static uint32_t *hda_bdl;
 static struct { char name[56]; int kind, pin, devtype; } eps[MAX_EP];
 static int neps, ep_sel;
 enum { EP_CARD, EP_HDA, EP_USB, EP_VJACK };
@@ -298,6 +310,68 @@ static void hdmi_converter(int cad, int cvt, int pin, int channels)
     hda_cmd(cad, cvt, VERB(0x72D, channels - 1));          /* converter channel count */
     for (int i = 0; i < 8; i++) hda_cmd(cad, pin, VERB(0x734, slots[i]));
 }
+/* Reset the output stream and start it on the ring with stream format `fmt`
+ * (the ring's sample size is ring_bps): one BDL entry per ring buffer. */
+static void hda_stream_start(uint16_t fmt)
+{
+    R8(sd) &= ~2;                                            /* stop */
+    for (int i = 0; i < 1000 && (R8(sd) & 2); i++) spin(1);
+    R8(sd) |= 1; for (int i = 0; i < 1000 && !(R8(sd) & 1); i++) spin(1);
+    R8(sd) &= ~1; for (int i = 0; i < 1000 && (R8(sd) & 1); i++) spin(1);
+    R8(sd + 3) = 0x1C;                                       /* clear stream status */
+    uint8_t *base = (uint8_t *)ring;
+    for (int i = 0; i < NBUF; i++) {
+        hda_bdl[i * 4] = (uint32_t)(uintptr_t)(base + i * HBUF); hda_bdl[i * 4 + 1] = 0;
+        hda_bdl[i * 4 + 2] = HBUF; hda_bdl[i * 4 + 3] = 0;
+    }
+    R32(sd + 0x08) = NBUF * HBUF;
+    R16(sd + 0x0C) = NBUF - 1;
+    R16(sd + 0x12) = fmt;
+    R32(sd + 0x18) = (uint32_t)(uintptr_t)hda_bdl; R32(sd + 0x1C) = 0;
+    R8(sd + 2) = (R8(sd + 2) & 0x0F) | (1 << 4);             /* stream tag 1 */
+    R8(sd) |= 2;                                             /* run */
+}
+/* the codec owns the audio infoframe; the GPU display engine embeds it in the
+ * HDMI/DP signal when its video path carries audio */
+static void hda_digital_start(int cad, bool report)
+{
+    for (int k = 0; k < hda_npins; k++) {
+        if (!hda_pins[k].digital) continue;
+        int pin = hda_pins[k].nid, cvt = hda_pins[k].dac;
+        /* Some codecs (Haswell and later, and many GPUs) mute the pin amp
+         * again on every stream start: set it back to 0 dB and unmuted. */
+        amp_unmute(cad, cvt, afg_out_amp);
+        amp_unmute(cad, pin, afg_out_amp);
+        hda_cmd(cad, pin, VERB(0x707, 0x40));              /* output enable (again) */
+        hdmi_converter(cad, cvt, pin, 2);
+        hdmi_infoframe(cad, pin, 2);
+        if (!report) continue;
+        uint32_t sense = hda_cmd(cad, pin, VERB(0xF09, 0));
+        diag("HDMI/DP pin %d: infoframe sent, presence %d, ELD %d\n",
+             pin, !!(sense & (1u << 31)), !!(sense & (1u << 30)));
+    }
+}
+/* The HDA stream format word for a rate and sample size, 2 channels: a 48 or
+ * 44.1 kHz base (bit 14), a multiplier (bits 13:11, n-1) and a divisor (bits
+ * 10:8, n-1), then the size (bits 6:4: 8, 16, 20, 24, 32) and channels-1. */
+static const struct { int rate; uint16_t f; int cap; } hda_rates[] = {
+    {  8000, (0 << 14) | (0 << 11) | (5 << 8), 0 },         /* 48 / 6 */
+    { 11025, (1 << 14) | (0 << 11) | (3 << 8), 1 },         /* 44.1 / 4 */
+    { 16000, (0 << 14) | (0 << 11) | (2 << 8), 2 },         /* 48 / 3 */
+    { 22050, (1 << 14) | (0 << 11) | (1 << 8), 3 },         /* 44.1 / 2 */
+    { 32000, (0 << 14) | (1 << 11) | (2 << 8), 4 },         /* 48 * 2 / 3 */
+    { 44100, (1 << 14), 5 },
+    { 48000, 0, 6 },
+    { 88200, (1 << 14) | (1 << 11), 7 },                    /* 44.1 * 2 */
+    { 96000, (1 << 11), 8 },                                /* 48 * 2 */
+};
+static uint16_t hda_fmt_word(int rate, int bits)
+{
+    uint16_t f = 0;
+    for (unsigned i = 0; i < ARRAY_LEN(hda_rates); i++) if (hda_rates[i].rate == rate) f = hda_rates[i].f;
+    int b = bits == 8 ? 0 : bits == 16 ? 1 : bits == 20 ? 2 : bits == 24 ? 3 : 1;
+    return (uint16_t)(f | (b << 4) | 1);
+}
 static const char *hda_vendor(uint32_t vid) {
     switch (vid >> 16) {
     case 0x10ec: return "Realtek";
@@ -403,6 +477,8 @@ static bool hda_init(pci_dev_t *p) {
     if ((vid >> 16) == 0x10de) klog("hda: NVIDIA display audio codec %08x", vid);
 
     /* output stream 1 -> every DAC used */
+    hda_ndacs = MIN(ndacs, 8); hda_afg = afg; hda_digital = chosen_digital;
+    for (int k = 0; k < hda_ndacs; k++) hda_dacs[k] = dacs[k];
     for (int k = 0; k < ndacs; k++) {
         hda_cmd(cad, dacs[k], VERB(0x706, 1 << 4));         /* stream 1, channel 0 */
         hda_cmd(cad, dacs[k], VERB4(0x2, 0x0011));          /* 48 kHz, 16-bit, 2 channels */
@@ -411,39 +487,12 @@ static bool hda_init(pci_dev_t *p) {
     int iss = (gcap >> 8) & 0xF, oss = (gcap >> 12) & 0xF;
     if (!oss) { strlcpy(hda_why, "HDA controller has no output streams", sizeof hda_why); klog("hda: no output streams"); return false; }
     sd = 0x80 + iss * 0x20;
-    R8(sd) = 0;                                              /* stop */
-    R8(sd) |= 1; for (int i = 0; i < 1000 && !(R8(sd) & 1); i++) spin(1);
-    R8(sd) &= ~1; for (int i = 0; i < 1000 && (R8(sd) & 1); i++) spin(1);
-    R8(sd + 3) = 0x1C;                                       /* clear stream status */
-    uint32_t *bdl = kmalloc_aligned(NBUF * 16, 128);
-    for (int i = 0; i < NBUF; i++) { bdl[i * 4] = (uint32_t)(uintptr_t)(ring + i * BUFFRAMES * 2); bdl[i * 4 + 1] = 0; bdl[i * 4 + 2] = BUFBYTES; bdl[i * 4 + 3] = 0; }
-    R32(sd + 0x08) = NBUF * BUFBYTES;
-    R16(sd + 0x0C) = NBUF - 1;
-    R16(sd + 0x12) = 0x0011;
-    R32(sd + 0x18) = (uint32_t)(uintptr_t)bdl; R32(sd + 0x1C) = 0;
-    R8(sd + 2) = (R8(sd + 2) & 0x0F) | (1 << 4);             /* stream tag 1 */
     sd_index = iss;
+    hda_bdl = kmalloc_aligned(NBUF * 16, 128);
     posbuf = kmalloc_aligned(256, 128); memset((void *)posbuf, 0, 256);
     R32(0x74) = 0; R32(0x70) = (uint32_t)(uintptr_t)posbuf | 1;   /* DMA position buffer on */
-    R8(sd) |= 2;                                             /* run */
-    if (chosen_digital) {
-        /* the codec owns the audio infoframe; the GPU display engine embeds
-         * it in the HDMI/DP signal when its video path carries audio */
-        for (int k = 0; k < hda_npins; k++) {
-            if (!hda_pins[k].digital) continue;
-            int pin = hda_pins[k].nid, cvt = hda_pins[k].dac;
-            /* Some codecs (Haswell and later, and many GPUs) mute the pin amp
-             * again on every stream start: set it back to 0 dB and unmuted. */
-            amp_unmute(cad, cvt, afg_out_amp);
-            amp_unmute(cad, pin, afg_out_amp);
-            hda_cmd(cad, pin, VERB(0x707, 0x40));          /* output enable (again) */
-            hdmi_converter(cad, cvt, pin, 2);
-            hdmi_infoframe(cad, pin, 2);
-            uint32_t sense = hda_cmd(cad, pin, VERB(0xF09, 0));
-            diag("HDMI/DP pin %d: infoframe sent, presence %d, ELD %d\n",
-                 pin, !!(sense & (1u << 31)), !!(sense & (1u << 30)));
-        }
-    }
+    hda_stream_start(0x0011);
+    if (chosen_digital) hda_digital_start(cad, true);
     /* is the DMA engine moving? */
     uint32_t l0 = R32(sd + 0x04), p0 = posbuf[sd_index * 2];
     sleep_ms(40);
@@ -462,14 +511,14 @@ static bool hda_init(pci_dev_t *p) {
 static int pos_src = -1;                  /* 0 LPIB, 1 position buffer, -1 none (timer estimate) */
 static uint32_t last_lp = ~0u, last_pb = ~0u, lp_tick, pb_tick;
 static int hda_position(void) {
-    uint32_t cbl = NBUF * BUFBYTES, now = timer_ticks();
+    uint32_t cbl = NBUF * HBUF, now = timer_ticks();
     uint32_t lp = R32(sd + 0x04), pb = posbuf ? posbuf[sd_index * 2] : ~0u;
     if (lp != last_lp) { last_lp = lp; lp_tick = now; }
     if (pb != last_pb) { last_pb = pb; pb_tick = now; }
     bool lp_ok = lp < cbl, pb_ok = pb < cbl;
     bool lp_live = lp_ok && now - lp_tick < 100, pb_live = pb_ok && now - pb_tick < 100;
-    if (lp_ok && (lp_live || !pb_live)) { pos_src = 0; return lp / BUFBYTES; }
-    if (pb_ok) { pos_src = 1; return pb / BUFBYTES; }
+    if (lp_ok && (lp_live || !pb_live)) { pos_src = 0; return lp / HBUF; }
+    if (pb_ok) { pos_src = 1; return pb / HBUF; }
     pos_src = -1;
     return -1;
 }
@@ -1079,6 +1128,20 @@ static uint32_t underruns, bad_positions;
  * (some emulated cards play fine but report nonsense positions). */
 static uint32_t est_bytes, est_tick;
 static bool est_set;
+/* One ring buffer: silence, or the mixer's next frames at the ring's sample size. */
+static void clear_buf(int b) { memset((uint8_t *)ring + b * HBUF, ring_bps == 1 ? 0x80 : 0, HBUF); }
+static void fill_buf(int b) {
+    if (ring_bps == 2) { mix_into(ring + b * BUFFRAMES * 2, BUFFRAMES); return; }
+    static int16_t tmp[BUFFRAMES * 2];
+    mix_into(tmp, BUFFRAMES);
+    if (ring_bps == 1) {
+        uint8_t *o = (uint8_t *)ring + b * HBUF;
+        for (int i = 0; i < BUFFRAMES * 2; i++) o[i] = (uint8_t)((tmp[i] >> 8) + 128);
+    } else {
+        uint32_t *o = (uint32_t *)((uint8_t *)ring + b * HBUF);
+        for (int i = 0; i < BUFFRAMES * 2; i++) o[i] = (uint32_t)(uint16_t)tmp[i] << 16;
+    }
+}
 static void refill(void) {
     if (dev == DEV_VIRTIO) { vsnd_refill(); return; }        /* paced by the device handing periods back */
     int cur = cur_position();
@@ -1098,15 +1161,15 @@ static void refill(void) {
             es_last_tick = now;
         }
     }
-    if (cur >= 0) { est_bytes = cur * BUFBYTES; est_tick = now; est_set = true; }
+    if (cur >= 0) { est_bytes = cur * HBUF; est_tick = now; est_set = true; }
     else {
         bad_positions++;
         if (!est_set) { est_bytes = 0; est_tick = now; est_set = true; }
-        uint64_t b = est_bytes + (uint64_t)(now - est_tick) * out_rate * 4 / 1000;
-        cur = (int)((b / BUFBYTES) % NBUF);
+        uint64_t b = est_bytes + (uint64_t)(now - est_tick) * out_rate * 2 * ring_bps / 1000;
+        cur = (int)((b / HBUF) % NBUF);
     }
     if (last_cur >= 0)
-        for (int b = last_cur; b != cur; b = (b + 1) % NBUF) memset(ring + b * BUFFRAMES * 2, 0, BUFBYTES);
+        for (int b = last_cur; b != cur; b = (b + 1) % NBUF) clear_buf(b);
     last_cur = cur;
     int ahead = (next_fill - cur + NBUF) % NBUF;          /* 1 + buffers queued after the playing one */
     if (ahead == 0 || ahead > LEAD + 1) {                     /* hardware caught up with / passed us */
@@ -1115,7 +1178,7 @@ static void refill(void) {
         ahead = 1;
     }
     for (; ahead <= LEAD; ahead++) {
-        mix_into(ring + next_fill * BUFFRAMES * 2, BUFFRAMES);
+        fill_buf(next_fill);
         next_fill = (next_fill + 1) % NBUF;
     }
     if (dev == DEV_AC97) {
@@ -1268,7 +1331,13 @@ void audio_usb_ready(int rate, const char *name)
     usb_card_rate = rate;
     strlcpy(usb_card_name, name, sizeof usb_card_name);
     if (dev == DEV_HDA) { klog("audio: USB audio available; HD Audio stays the output"); eps_build(); return; }
-    if (dev == DEV_USB) { if (probed && !card_found) vhda_start(rate); eps_build(); return; }
+    if (dev == DEV_USB) {                     /* the stream started again in another format */
+        out_rate = rate;
+        strlcpy(devname, name, sizeof devname);
+        if (probed && !card_found) vhda_start(rate);
+        eps_build();
+        return;
+    }
     if (dev) {                                /* a card was playing: keep it for later */
         dev_other = dev;
         other_rate = out_rate;
@@ -1338,8 +1407,9 @@ DRIVER_PCI(drv_vsnd, "viosnd", "VirtIO sound device", DC_SOUND, vsnd_match);
 
 void audio_init(void) {
     pci_dev_t *devs; int n = pci_list(&devs);
-    ring = kmalloc_aligned(NBUF * BUFBYTES, 128);
-    memset(ring, 0, NBUF * BUFBYTES);
+    ring = kmalloc_aligned(RING_ALLOC, 128);
+    memset(ring, 0, RING_ALLOC);
+    ring_bps = 2;
     /* Probe the PCI cards even when a USB audio device is already playing, so
      * that the card is there to go back to when the USB one is unplugged. */
     bool usb_was = dev == DEV_USB;
@@ -1605,7 +1675,7 @@ sound_t *sound_load(const uint8_t *d, uint32_t n, const char *ext, char *err, in
 /* ======================= files ======================= */
 #include "fs.h"
 bool system_sounds = true;
-typedef struct { char path[160]; uint32_t size; sound_t *s; uint32_t used; } cache_t;
+typedef struct { char path[160]; uint32_t size; sound_t *s; uint32_t used, rate; } cache_t;
 static cache_t cache[4];
 bool audio_play_file(const char *path, char *err, int errcap) {
     if (!dev) { snprintf(err, errcap, "no sound device"); return false; }
@@ -1613,7 +1683,15 @@ bool audio_play_file(const char *path, char *err, int errcap) {
     if (!n || n->dir) { snprintf(err, errcap, "file not found"); return false; }
     char full[160]; vfs_path(n, full, sizeof full);
     cache_t *c = NULL;
+    /* a sound is resampled to the mixer's rate when it is loaded: one loaded at
+     * another rate (before the default format changed) is loaded again */
     for (int i = 0; i < 4; i++) if (cache[i].s && !strcasecmp(cache[i].path, full) && cache[i].size == n->size) c = &cache[i];
+    if (c && c->rate != RATE) {
+        uint32_t f = irq_save();
+        for (int v = 0; v < NVOICE; v++) if (voices[v].s == c->s) voices[v].active = false;
+        irq_restore(f);
+        sound_free(c->s); c->s = NULL; c = NULL;
+    }
     if (!c) {
         sound_t *s = sound_load(n->data, n->size, vfs_ext(n->name), err, errcap);
         if (!s) { klog("audio: %s: %s", full, err); return false; }
@@ -1625,7 +1703,7 @@ bool audio_play_file(const char *path, char *err, int errcap) {
             irq_restore(f);
             sound_free(c->s);
         }
-        strlcpy(c->path, full, sizeof c->path); c->size = n->size; c->s = s;
+        strlcpy(c->path, full, sizeof c->path); c->size = n->size; c->s = s; c->rate = RATE;
     }
     c->used = timer_ticks();
     return audio_play(c->s) >= 0;
@@ -1635,4 +1713,122 @@ void audio_wait(uint32_t max_ms) {
     bool any = audio_busy();
     while (audio_busy() && timer_ticks() - t0 < max_ms) task_sleep(20);
     if (any) task_sleep(LEAD * BUFFRAMES * 1000 / RATE + 40);    /* let the buffered tail play out */
+}
+
+/* ======================= default format ======================= */
+/* The Sound page's sample rate and bit depth. HD Audio and USB audio play them
+ * where the hardware can (the nearest it can otherwise); the other cards have
+ * one format, and keep it. The mixer runs at whatever rate the output plays. */
+const int audio_fmt_rates[AUDIO_FMT_NRATES] = { 8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000 };
+const int audio_fmt_depths[AUDIO_FMT_NBITS] = { 8, 16, 24 };
+
+/* the converters' supported rates (bits 0-11) and sizes (bits 16-20), from
+ * parameter 0x0A, or the function group's for a converter without its own */
+static uint32_t hda_pcm_caps(void)
+{
+    uint32_t caps = 0xFFFFFFFFu;
+    for (int k = 0; k < hda_ndacs; k++) {
+        uint32_t c = param(hda_cad, hda_dacs[k], 0x0A);
+        if (!c || c == 0xFFFFFFFFu) c = param(hda_cad, hda_afg, 0x0A);
+        if (c && c != 0xFFFFFFFFu) caps &= c;
+    }
+    if (caps == 0xFFFFFFFFu) caps = (1u << 6) | (1u << 17);   /* nothing readable: 48 kHz 16-bit */
+    caps |= (1u << 6) | (1u << 17);                            /* every codec plays 48 kHz 16-bit */
+    return caps;
+}
+static void hda_set_format(int rate, int bits)
+{
+    uint32_t caps = hda_pcm_caps();
+    int r = 48000, bestd = -1;
+    for (unsigned i = 0; i < ARRAY_LEN(hda_rates); i++) {
+        if (!(caps & (1u << hda_rates[i].cap))) continue;
+        int d = hda_rates[i].rate > rate ? hda_rates[i].rate - rate : rate - hda_rates[i].rate;
+        if (bestd < 0 || d < bestd) { bestd = d; r = hda_rates[i].rate; }
+    }
+    int b = 16;
+    if (bits == 24) b = (caps & (1u << 19)) ? 24 : (caps & (1u << 18)) ? 20 : 16;
+    else if (bits == 8 && (caps & (1u << 16))) b = 8;
+    bool active = dev == DEV_HDA;
+    if (r == (active ? (int)out_rate : other_rate) && b == hda_bits) return;
+    void (*hook)(uint32_t) = timer_tick_hook;
+    if (active) timer_tick_hook = NULL;                       /* no refill while the stream is rebuilt */
+    uint16_t fmt = hda_fmt_word(r, b);
+    R8(sd) &= ~2;
+    for (int i = 0; i < 1000 && (R8(sd) & 2); i++) spin(1);
+    for (int k = 0; k < hda_ndacs; k++) hda_cmd(hda_cad, hda_dacs[k], VERB4(0x2, fmt));
+    ring_bps = b == 8 ? 1 : b == 16 ? 2 : 4;
+    memset(ring, ring_bps == 1 ? 0x80 : 0, RING_ALLOC);
+    next_fill = 0; last_cur = -1; est_set = false; last_lp = last_pb = ~0u;
+    hda_stream_start(fmt);
+    if (hda_digital) hda_digital_start(hda_cad, false);
+    hda_bits = b;
+    if (active) {
+        out_rate = (uint32_t)r;
+        uint32_t f = irq_save(); refill(); irq_restore(f);
+        timer_tick_hook = hook;
+    } else other_rate = r;                                    /* the card USB audio goes back to */
+    klog("hda: stream format %04x: %d Hz, %d-bit", fmt, r, b);
+}
+
+void audio_format_apply(void)
+{
+    int rate = audio_fmt_rates[AUDIO_FMT_NRATES - 1], bits = 16;
+    for (int i = 0; i < AUDIO_FMT_NRATES; i++) if (audio_fmt_rates[i] >= audio_fmt_rate) { rate = audio_fmt_rates[i]; break; }
+    if (audio_fmt_bits == 8 || audio_fmt_bits == 24) bits = audio_fmt_bits;
+    audio_fmt_rate = rate; audio_fmt_bits = bits;
+    if (dev == DEV_HDA || (dev == DEV_USB && dev_other == DEV_HDA)) hda_set_format(rate, bits);
+    usb_audio_set_format(rate, bits);
+}
+void audio_format_current(int *rate, int *bits)
+{
+    int r = (int)out_rate, b = 16;
+    if (dev == DEV_USB) usb_audio_format(&r, &b);
+    else if (dev == DEV_HDA) b = hda_bits;
+    if (rate) *rate = r;
+    if (bits) *bits = b;
+}
+const char *audio_format_note(void)
+{
+    if (!dev) return "";
+    if (dev == DEV_USB && usb_audio_format_pending()) return "The USB audio device is starting again in the new format...";
+    int r, b;
+    audio_format_current(&r, &b);
+    if (r == audio_fmt_rate && b == audio_fmt_bits) return "";
+    if (dev != DEV_HDA && dev != DEV_USB)
+        snprintf(fmt_note, sizeof fmt_note, "This sound card plays only %d Hz, %d-bit.", r, b);
+    else
+        snprintf(fmt_note, sizeof fmt_note, "The device cannot play %d Hz, %d-bit: it plays the nearest format it has, %d Hz, %d-bit.",
+                 audio_fmt_rate, audio_fmt_bits, r, b);
+    return fmt_note;
+}
+
+/* The selected playback endpoint as a key that survives a restart (the names
+ * carry the rate, which the default format changes): "usb", "hda:<pin>",
+ * "jack:<pin>" or "card". */
+const char *audio_device_key(void)
+{
+    static char k[24];
+    if (!neps) return "";
+    int i = audio_device_active();
+    if (dev == DEV_USB && eps[i].kind != EP_VJACK) return "usb";
+    switch (eps[i].kind) {
+    case EP_USB: return "usb";
+    case EP_HDA: snprintf(k, sizeof k, "hda:%d", eps[i].pin); return k;
+    case EP_VJACK: snprintf(k, sizeof k, "jack:%d", eps[i].pin); return k;
+    default: return "card";
+    }
+}
+void audio_device_select_key(const char *key)
+{
+    if (!key || !key[0] || !neps) return;
+    for (int i = 0; i < neps; i++) {
+        bool m = false;
+        switch (eps[i].kind) {
+        case EP_USB: m = !strcmp(key, "usb"); break;
+        case EP_HDA: m = !strncmp(key, "hda:", 4) && atoi(key + 4) == eps[i].pin; break;
+        case EP_VJACK: m = !strncmp(key, "jack:", 5) && atoi(key + 5) == eps[i].pin; break;
+        default: m = !strcmp(key, "card"); break;
+        }
+        if (m) { if (i != audio_device_active() || (eps[i].kind == EP_USB) != (dev == DEV_USB)) audio_device_select(i); return; }
+    }
 }

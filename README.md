@@ -33,7 +33,8 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
   (Crystal CS4231A) and USB audio (class 1 and 2). A startup sound plays when
   you log on and a shutdown sound plays before the computer turns off. The Sound page lists the
   playback endpoints and every detected audio-class device with its driver state; **Scan again**
-  refreshes the list after plugging in a device.
+  refreshes the list after plugging in a device. Its **Default format** sets the sample rate
+  (8000-96000 Hz) and bit depth (8-24-bit), and **Apply** saves the sound settings for the next start.
 - **Graphics:** drivers for the Bochs/QEMU, VirtualBox and VMware display adapters, so the
   resolution can be changed at runtime (1024x768 up to 1920x1200 or more).
 - **Memory:** physical RAM is detected and reported up to 512 GB. The kernel heap stays in the
@@ -992,9 +993,17 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       card's output enable; the software controller's virtual jacks play through the USB device.
     - The log-on screen names the sound device it found, or the audio controllers it could not
       use and why (`check-audio` checks the descriptor parser on the build machine).
-    - Output is 48 kHz 16-bit stereo (44.1 kHz on the ES1370, Sound Blaster 16, and a USB device
-      that cannot do 48), fed by a ring of DMA buffers refilled from the timer interrupt. USB
-      audio is paced by its own packets instead of a card position.
+    - Output is 48 kHz 16-bit stereo by default (44.1 kHz on the ES1370, Sound Blaster 16, and a
+      USB device that cannot do 48), fed by a ring of DMA buffers refilled from the timer
+      interrupt. USB audio is paced by its own packets instead of a card position.
+    - **Default format:** the Sound page has a sample rate dropdown (8000 to 96000 Hz) and a bit
+      depth dropdown (8, 16 or 24-bit). **Apply** plays them and saves them in `wrld.ini` with the
+      volume, mute and playback device, so they are back after a restart. HD Audio reprograms its
+      stream and converters (only rates and sizes the codec reports; the nearest otherwise, with
+      a note saying so); a USB device is restarted in the alternate setting nearest to the format
+      (class 1 rate lists and ranges, class 2 clock sources), and the mixer's samples are written
+      at 8, 16, 24 or 32-bit. The other cards keep their one format. The mixer follows the rate the
+      output plays, and sounds are resampled to it when loaded.
     - A 4-voice mixer with volume and mute, and a WAV loader for 8/16/24-bit PCM at any sample
       rate and channel count.
   - PCI enumeration, CPUID, PC speaker.

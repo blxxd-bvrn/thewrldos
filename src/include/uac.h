@@ -22,6 +22,8 @@ typedef struct {
     int clock, link;        /* class 2: clock source to set, terminal it feeds */
     bool class2;            /* the rate is set on the clock source, not the format */
     bool assumed;           /* the format was not readable: assumed 48 kHz stereo 16-bit */
+    int bits;               /* bBitResolution: bits used of each sample */
+    bool pcm8;              /* 8-bit samples are unsigned (PCM8), not signed PCM */
 } uac_fmt_t;
 
 /* A Feature Unit control on the playback path. The device is often left muted
@@ -39,6 +41,12 @@ typedef struct {
 /* true when the configuration has an audio control interface and a streaming
  * alternate setting with an isochronous OUT endpoint and a known format */
 bool uac_parse(const uint8_t *cfg, int len, uac_fmt_t *o);
+
+/* the same, choosing among the alternate settings the one nearest to `rate` Hz
+ * and `bits`-bit samples (stereo first, then the sample size, then the rate);
+ * a class 1 stream's rate is the listed one nearest to `rate`. uac_parse is
+ * this with 48000 and 16. */
+bool uac_parse_format(const uint8_t *cfg, int len, int rate, int bits, uac_fmt_t *o);
 
 /* the feature units on the playback path, at most max; returns how many */
 int uac_feature_units(const uint8_t *cfg, int len, int link, bool class2,

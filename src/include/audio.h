@@ -2,7 +2,7 @@
 #define AUDIO_H
 #include "kernel.h"
 
-/* decoded sound: 48 kHz, 16-bit, stereo interleaved */
+/* decoded sound: the mixer's rate (audio_rate()), 16-bit, stereo interleaved */
 typedef struct { int16_t *pcm; uint32_t frames; } sound_t;
 
 void audio_init(void);
@@ -32,6 +32,21 @@ void audio_voice_stop(int v, const sound_t *s);
 bool audio_busy(void);
 extern int audio_volume;                    /* 0..100 */
 extern bool audio_muted;
+
+/* The default format (Sound page, saved in wrld.ini): the sample rate and bit
+ * depth the output plays. HD Audio and USB audio take it where the hardware
+ * can, and the nearest format they have otherwise; the other cards keep their
+ * one format. The mixer follows the rate the output ends up with. */
+#define AUDIO_FMT_NRATES 9
+#define AUDIO_FMT_NBITS 3
+extern const int audio_fmt_rates[AUDIO_FMT_NRATES];   /* 8000 .. 96000 Hz */
+extern const int audio_fmt_depths[AUDIO_FMT_NBITS];   /* 8, 16, 24 */
+extern int audio_fmt_rate, audio_fmt_bits;
+void audio_format_apply(void);              /* reconfigure the output for audio_fmt_* */
+void audio_format_current(int *rate, int *bits);   /* what the output plays now */
+const char *audio_format_note(void);        /* "" or why the output plays another format */
+const char *audio_device_key(void);         /* the selected endpoint, for wrld.ini */
+void audio_device_select_key(const char *key);
 
 /* a sound file in memory (WAV, AIFF, .au, FLAC, MP3, Ogg Vorbis), resampled for audio_play;
  * ext is a hint for formats without a signature and may be NULL */

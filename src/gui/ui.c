@@ -51,7 +51,9 @@ bool ui_hover(window_t *w, rect_t r) { return w->ui.in_window && pt_in(r, w->ui.
 /* generic press/release logic; returns true on click */
 static bool behave(window_t *w, int id, rect_t r, bool *hot_out, bool *held_out) {
     ui_t *u = &w->ui;
-    bool hot = u->in_window && pt_in(r, u->mx, u->my) && (!u->active || u->active == id);
+    /* a control scrolled out of the clip (a scrolled page) is not under the mouse */
+    bool inside = pt_in(r, u->mx, u->my) && (!w->surf || pt_in(w->surf->clip, u->mx, u->my));
+    bool hot = u->in_window && inside && (!u->active || u->active == id);
     if (hot) u->hot = id;
     if (hot && u->pressed) { u->active = id; }
     bool clicked = false;

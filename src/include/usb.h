@@ -148,6 +148,11 @@ void usb_audio_detach(usb_dev_t *d);
 void usb_audio_poll(void);                       /* send and reap isochronous packets */
 bool usb_audio_present(void);
 void usb_audio_diag(char *buf, int cap);        /* packets sent, errors, queue depth */
+/* The default format (Sound page): the stream is restarted by the USB task in
+ * the alternate setting nearest to it. usb_audio_format says what plays now. */
+void usb_audio_set_format(int rate, int bits);
+bool usb_audio_format(int *rate, int *bits);
+bool usb_audio_format_pending(void);            /* a restart is waiting for the USB task */
 
 /* host controllers */
 void uhci_probe(void);
