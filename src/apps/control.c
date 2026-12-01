@@ -1129,7 +1129,7 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
     draw_icon(s, ICON_CP_SOUND, 48, ox + 30, y);
     draw_text(s, FONT_UI, ox + 96, y + 2, "Playback devices:", T.gray_text);
     if (ui_button(w, R(s->w - 118, y, 88, 24), "Scan again")) { audio_rescan(); devmgr_scan(); w->dirty = true; }
-    int nd = audio_present() ? audio_device_count() : 0;
+    int nd = (audio_present() || audio_usb_problem()[0]) ? audio_device_count() : 0;
     if (nd > 12) nd = 12;
     const char *items[12];
     for (int i = 0; i < nd; i++) items[i] = audio_device_entry(i);
@@ -1148,18 +1148,19 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
         draw_icon(s, ICON_INFO, 16, ox + 96, cy);
         cy += draw_text_wrapped(s, FONT_UI, ox + 118, cy, s->w - ox - 150, audio_hint(), W7_TEXT, 2) + 8;
     }
-    if (audio_present() && audio_usb_problem()[0]) {   /* a USB audio device that is not in the list, and why */
-        snprintf(b, sizeof b, "USB audio device not used: %s", audio_usb_problem());
+    if (audio_present() && audio_usb_problem()[0]) {   /* a USB audio device that is not playing, and why */
+        snprintf(b, sizeof b, "USB audio device not playing: %s", audio_usb_problem());
         draw_icon(s, ICON_INFO, 16, ox + 96, cy);
         cy += draw_text_wrapped(s, FONT_UI, ox + 118, cy, s->w - ox - 150, b, W7_TEXT, 2) + 8;
     }
     if (!audio_present()) {
-        draw_text_wrapped(s, FONT_UI, ox + 96, y + 30, s->w - ox - 120, audio_summary(), W7_TEXT, 2);
-        draw_text_wrapped(s, FONT_SMALL, ox + 96, y + 60, s->w - ox - 120, "Supported: Intel High Definition Audio, AC'97, Ensoniq AudioPCI, Sound Blaster 16 and USB audio class 1/2. "
+        int sy = nd ? cy + 6 : y + 30;      /* below a listed device that cannot play */
+        draw_text_wrapped(s, FONT_UI, ox + 96, sy, s->w - ox - 120, audio_summary(), W7_TEXT, 2);
+        draw_text_wrapped(s, FONT_SMALL, ox + 96, sy + 30, s->w - ox - 120, "Supported: Intel High Definition Audio, AC'97, Ensoniq AudioPCI, Sound Blaster 16 and USB audio class 1/2. "
             "Use Scan again after connecting a device, or see Device Manager for the hardware IDs.", W7_TEXT, 2);
-        y += 110;
+        y = sy + 110;
         if (audio_usb_problem()[0]) {
-            snprintf(b, sizeof b, "USB audio device not used: %s", audio_usb_problem());
+            snprintf(b, sizeof b, "USB audio device not playing: %s", audio_usb_problem());
             draw_icon(s, ICON_INFO, 16, ox + 96, y);
             y += draw_text_wrapped(s, FONT_UI, ox + 118, y, s->w - ox - 150, b, W7_TEXT, 2) + 8;
         }

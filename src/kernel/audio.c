@@ -58,7 +58,7 @@ static bool hda_digital;
 static uint32_t *hda_bdl;
 static struct { char name[56]; int kind, pin, devtype; } eps[MAX_EP];
 static int neps, ep_sel;
-enum { EP_CARD, EP_HDA, EP_USB, EP_VJACK };
+enum { EP_CARD, EP_HDA, EP_USB, EP_USB_IDLE, EP_VJACK };
 
 typedef struct { const sound_t *s; uint32_t pos; bool active, paused; } voice_t;
 static voice_t voices[NVOICE];
@@ -1264,6 +1264,8 @@ static void ep_add(const char *name, int kind, int pin, int devtype)
 static bool usb_card;
 static int usb_card_rate;
 static char usb_card_name[64];
+static bool usb_seen;                         /* a USB audio device was found but cannot play yet */
+static char usb_seen_name[64];
 static int dev_other;                         /* the card USB audio took over from */
 static int other_rate;
 static char other_name[64];
@@ -1285,6 +1287,7 @@ static void eps_build(void)
         ep_add(devname, EP_CARD, 0, 0);
     }
     if (usb_card && dev != DEV_USB && usb_card_name[0]) ep_add(usb_card_name, EP_USB, 0, 0);
+    else if (usb_seen && dev != DEV_USB && usb_seen_name[0]) ep_add(usb_seen_name, EP_USB_IDLE, 0, 0);
     if (!neps) ep_add(devname, EP_CARD, 0, 0);
     if (ep_sel < 0 || ep_sel >= neps) ep_sel = 0;
 }
@@ -1295,6 +1298,11 @@ void audio_device_select(int i)
 {
     if (i < 0 || i >= neps) return;
     int kind = eps[i].kind;
+    if (kind == EP_USB_IDLE) {                 /* found but not playing: ask the USB task to try */
+        usb_audio_retry();
+        klog("audio: trying the USB audio device again");
+        return;
+    }
     if (kind == EP_USB && dev != DEV_USB && usb_card) {
         if (dev) { dev_other = dev; other_rate = out_rate; strlcpy(other_name, devname, sizeof other_name); }
         dev = DEV_USB;
@@ -1325,9 +1333,16 @@ void audio_device_select(int i)
     klog("audio: playback device is %s", eps[i].name);
 }
 
+void audio_usb_seen(const char *name)
+{
+    usb_seen = true;
+    strlcpy(usb_seen_name, name && name[0] ? name : "USB Audio (not playing)", sizeof usb_seen_name);
+    if (dev != DEV_USB) eps_build();
+}
 void audio_usb_ready(int rate, const char *name)
 {
     usb_card = true;
+    usb_seen = false;
     usb_card_rate = rate;
     strlcpy(usb_card_name, name, sizeof usb_card_name);
     if (dev == DEV_HDA) { klog("audio: USB audio available; HD Audio stays the output"); eps_build(); return; }
@@ -1354,6 +1369,7 @@ void audio_usb_ready(int rate, const char *name)
 void audio_usb_gone(void)
 {
     usb_card = false;
+    usb_seen = false;
     if (dev == DEV_USB) {
         if (dev_other) {
             dev = dev_other;
@@ -1561,6 +1577,7 @@ bool audio_present(void) { return dev != DEV_NONE; }
  * the bus scan found now. */
 void audio_rescan(void) {
     pci_rescan();
+    usb_audio_retry();                          /* a USB device found but not started gets another try */
     if (dev) { eps_build(); return; }
     /* Nothing was found at boot: free the mixer ring and probe again, so a
      * card that was disabled or not ready then can still be picked up. */
@@ -1814,6 +1831,7 @@ const char *audio_device_key(void)
     if (dev == DEV_USB && eps[i].kind != EP_VJACK) return "usb";
     switch (eps[i].kind) {
     case EP_USB: return "usb";
+    case EP_USB_IDLE: return "";               /* not a working output: never saved */
     case EP_HDA: snprintf(k, sizeof k, "hda:%d", eps[i].pin); return k;
     case EP_VJACK: snprintf(k, sizeof k, "jack:%d", eps[i].pin); return k;
     default: return "card";
@@ -1826,6 +1844,7 @@ void audio_device_select_key(const char *key)
         bool m = false;
         switch (eps[i].kind) {
         case EP_USB: m = !strcmp(key, "usb"); break;
+        case EP_USB_IDLE: break;               /* not a working output: skip */
         case EP_HDA: m = !strncmp(key, "hda:", 4) && atoi(key + 4) == eps[i].pin; break;
         case EP_VJACK: m = !strncmp(key, "jack:", 5) && atoi(key + 5) == eps[i].pin; break;
         default: m = !strcmp(key, "card"); break;

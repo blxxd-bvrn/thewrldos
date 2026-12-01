@@ -40,6 +40,8 @@ static int ua_cfg_len;
 /* the default format asked for, and a change waiting for the USB task */
 static int want_rate = 48000, want_bits = 16;
 static volatile bool want_new;
+/* the name a device that is detected but not playing is listed under */
+static char ua_idle_name[56];
 /* why the last device was not taken (sndinfo and the Sound page show it) */
 static char ua_why[112];
 #define UA_FAIL(...) do { klog("usb-audio: " __VA_ARGS__); snprintf(ua_why, sizeof ua_why, __VA_ARGS__); } while (0)
@@ -163,7 +165,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     if (f.assumed)
         klog("usb-audio: %04x:%04x: format not readable, assuming 48 kHz stereo 16-bit",
              tmpl->vendor, tmpl->product);
-    if (ch != 2 || fb < 1 || fb > 4) {
+    if (ch < 1 || ch > 8 || fb < 1 || fb > 4) {
         UA_FAIL("%d channels of %d bytes is not a format the mixer has", ch, fb);
         usb_diag("audio %04x:%04x: %dch %dB", tmpl->vendor, tmpl->product, ch, fb);
         return false;
@@ -185,6 +187,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     }
     bool class2 = f.class2;
     memset(&ua, 0, sizeof ua);
+    ua.dev = tmpl;                                      /* kept even if this attempt fails, to retry */
     ua.hi_speed = speed >= 3;
     /* The controller schedules periodic transfers in microframes: a full-speed
      * packet is one per millisecond, which is 8 of them. */
@@ -205,7 +208,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     usb_dev_t *d = tmpl;
     ua.slot_size = (ua.maxpkt + 7) & ~7;
     ua.slots = kmalloc((size_t)UA_PKTS * ua.slot_size);
-    if (!ua.slots) return false;
+    if (!ua.slots) { UA_FAIL("no memory for the stream buffers"); return false; }
     d->cls = 1; d->subcls = 1; d->iface = ac; d->kind = USB_KIND_AUDIO;
 
     /* The streaming interface starts at alternate setting 0 (no bandwidth); the
@@ -244,16 +247,24 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len)
 {
     if (ua.started) return false;                       /* one USB output */
-    if (!h->iso_open || !h->iso_send || !h->iso_done) {
-        UA_FAIL("this controller cannot play isochronous audio yet (USB audio needs an xHCI port)");
-        return false;
-    }
-    if (!ua_open(h, tmpl, cfg, len, want_rate, want_bits)) return false;
+    uac_fmt_t f;
+    if (!uac_parse_format(cfg, len, want_rate, want_bits, &f)) return false;   /* no playback stream */
+    tmpl->kind = USB_KIND_AUDIO;
+    /* Keep the configuration: a device that cannot start now is listed, and is
+     * started again when the Sound page asks for it or on Scan again. */
     kfree(ua_cfg);
     ua_cfg = kmalloc((size_t)len);
     ua_cfg_len = ua_cfg ? len : 0;
     if (ua_cfg) memcpy(ua_cfg, cfg, (size_t)len);
-    return true;
+    snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio %s (not playing)", f.class2 ? "2.0" : "1.0");
+    if (!h->iso_open || !h->iso_send || !h->iso_done)
+        UA_FAIL("this controller cannot play isochronous audio yet (USB audio needs an xHCI port)");
+    else if (ua_open(h, tmpl, cfg, len, want_rate, want_bits))
+        return true;
+    ua.dev = tmpl; ua.started = false;
+    audio_usb_seen(ua_idle_name);
+    klog("usb-audio: %04x:%04x is in the list but not playing: %s", tmpl->vendor, tmpl->product, ua_why);
+    return true;                                        /* still an audio device: keep it */
 }
 
 static void ua_stop(void)
@@ -268,13 +279,14 @@ static void ua_stop(void)
 
 void usb_audio_detach(usb_dev_t *d)
 {
-    if (!ua.started || ua.dev != d) return;
+    if (ua.dev != d) return;
+    bool was = ua.started;
     ua_stop();
     ua.dev = NULL;
     ua.said = false;
     kfree(ua_cfg); ua_cfg = NULL; ua_cfg_len = 0;
     audio_usb_gone();
-    klog("usb-audio: the device is gone");
+    if (was) klog("usb-audio: the device is gone");
 }
 
 /* Reap the packets the controller has finished with. */
@@ -301,6 +313,14 @@ static void ua_reformat(void)
     usb_dev_t *d = ua.dev;
     if (!d || !ua_cfg) return;
     usb_hcd_t *h = d->hcd;
+    if (!ua.started) {                                  /* a device that could not start: try again */
+        if (!ua_open(h, d, ua_cfg, ua_cfg_len, want_rate, want_bits)) {
+            ua.dev = d; ua.started = false;
+            audio_usb_seen(ua_idle_name);
+            klog("usb-audio: %04x:%04x still cannot start: %s", d->vendor, d->product, ua_why);
+        }
+        return;
+    }
     uac_fmt_t f;
     if (!uac_parse_format(ua_cfg, ua_cfg_len, want_rate, want_bits, &f)) return;
     if (f.alt == ua.alt && f.stream == ua.stream_if) {
@@ -330,37 +350,48 @@ static void ua_reformat(void)
     klog("usb-audio: %d Hz %d-bit did not start; back to %d Hz %d-bit", want_rate, want_bits, old_rate, old_bits);
     if (ua_open(h, d, ua_cfg, ua_cfg_len, old_rate, old_bits)) return;
     if (ua_open(h, d, ua_cfg, ua_cfg_len, 48000, 16)) return;
-    ua.dev = NULL;
-    audio_usb_gone();
+    ua.dev = d;                                   /* keep it listed, and retryable */
+    audio_usb_gone();                             /* back to the card that was playing */
+    audio_usb_seen(ua_idle_name);
     UA_FAIL("the stream would not start again");
 }
 
-/* The mixer's 16-bit samples, written at the stream's sample size (little
- * endian, the significant bits at the top; 8-bit is signed PCM or unsigned
- * PCM8). */
-static void ua_pack(uint8_t *dst, const int16_t *src, int n)
+/* One sample, written at the stream's sample size (little endian, the
+ * significant bits at the top; 8-bit is signed PCM or unsigned PCM8). */
+static void ua_put(uint8_t *d, int16_t s)
 {
     switch (ua.sample_bytes) {
-    case 1:
-        for (int i = 0; i < n; i++) dst[i] = (uint8_t)((src[i] >> 8) + (ua.pcm8 ? 128 : 0));
-        break;
-    case 3:
-        for (int i = 0; i < n; i++) { dst[i * 3] = 0; dst[i * 3 + 1] = (uint8_t)src[i]; dst[i * 3 + 2] = (uint8_t)(src[i] >> 8); }
-        break;
-    case 4:
-        for (int i = 0; i < n; i++) { dst[i * 4] = dst[i * 4 + 1] = 0; dst[i * 4 + 2] = (uint8_t)src[i]; dst[i * 4 + 3] = (uint8_t)(src[i] >> 8); }
-        break;
-    default:
-        memcpy(dst, src, (size_t)n * 2);
-        break;
+    case 1: d[0] = (uint8_t)((s >> 8) + (ua.pcm8 ? 128 : 0)); break;
+    case 3: d[0] = 0; d[1] = (uint8_t)s; d[2] = (uint8_t)(s >> 8); break;
+    case 4: d[0] = d[1] = 0; d[2] = (uint8_t)s; d[3] = (uint8_t)(s >> 8); break;
+    default: d[0] = (uint8_t)s; d[1] = (uint8_t)(s >> 8); break;
     }
+}
+/* The mixer's 16-bit stereo samples, laid out as the stream wants: a stereo
+ * stream is copied, a mono one gets the two channels mixed, and a wider one (a
+ * soundbar, a 5.1 output) puts left and right in the first two channels and
+ * silence in the rest. */
+static void ua_pack(uint8_t *dst, const int16_t *src, int frames)
+{
+    if (ua.channels == 2 && ua.sample_bytes == 2) {
+        memcpy(dst, src, (size_t)frames * 4);
+        return;
+    }
+    if (ua.channels == 1) {
+        for (int f = 0; f < frames; f++)
+            ua_put(dst + (size_t)f * ua.sample_bytes, (int16_t)(((int)src[f * 2] + src[f * 2 + 1]) / 2));
+        return;
+    }
+    for (int f = 0; f < frames; f++)
+        for (int c = 0; c < ua.channels; c++)
+            ua_put(dst + ((size_t)f * ua.channels + c) * ua.sample_bytes, c < 2 ? src[f * 2 + c] : 0);
 }
 
 /* Keep the stream fed: reap what the controller has sent, then fill the queue
  * with the next packets from the mixer. */
 void usb_audio_poll(void)
 {
-    if (want_new) { want_new = false; if (ua.started && ua.dev) ua_reformat(); }
+    if (want_new) { want_new = false; if (ua.dev) ua_reformat(); }
     if (!ua.started || !ua.dev) return;
     ua_reap();
     int want = ua.hi_speed ? 60 : 20;                   /* 7.5 ms (HS) or 20 ms (FS) queued */
@@ -380,7 +411,7 @@ void usb_audio_poll(void)
             for (int k = 0; k < frames * 2; k++)
                 if (pcm[k]) { ua.heard = true; klog("usb-audio: sound is flowing"); break; }
         }
-        ua_pack(pkt, pcm, frames * 2);
+        ua_pack(pkt, pcm, frames);
         uint64_t trb = ua.dev->hcd->iso_send(ua.dev->hcd, ua.dev->addr, ua.ep, pkt, bytes);
         if (!trb) { ua.errors++; break; }
         ua.trb[slot] = trb;
@@ -414,6 +445,7 @@ bool usb_audio_format(int *rate, int *bits)
 }
 bool usb_audio_format_pending(void) { return want_new; }
 const char *usb_audio_problem(void) { return ua.started ? "" : ua_why; }
+void usb_audio_retry(void) { if (ua.dev && ua_cfg) want_new = true; }
 
 void usb_audio_diag(char *buf, int cap)
 {
@@ -434,4 +466,5 @@ void usb_audio_set_format(int rate, int bits) { (void)rate; (void)bits; }
 bool usb_audio_format(int *rate, int *bits) { (void)rate; (void)bits; return false; }
 bool usb_audio_format_pending(void) { return false; }
 const char *usb_audio_problem(void) { return ""; }
+void usb_audio_retry(void) {}
 #endif

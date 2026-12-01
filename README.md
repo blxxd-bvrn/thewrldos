@@ -1002,7 +1002,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       stream and converters (only rates and sizes the codec reports; the nearest otherwise, with
       a note saying so); a USB device is restarted in the alternate setting nearest to the format
       (class 1 rate lists and ranges, class 2 clock sources), and the mixer's samples are written
-      at 8, 16, 24 or 32-bit. The other cards keep their one format. The mixer follows the rate the
+      at 8, 16, 24 or 32-bit. A USB device that exposes HID controls as well is still used for
+      audio, a 5.1 or 7.1 stream gets the stereo mix in its first two channels and silence in the
+      rest, and a device that cannot start is still listed with the reason, so it can be retried
+      with **Scan again**. The other cards keep their one format. The mixer follows the rate the
       output plays, and sounds are resampled to it when loaded.
     - A 4-voice mixer with volume and mute, and a WAV loader for 8/16/24-bit PCM at any sample
       rate and channel count.

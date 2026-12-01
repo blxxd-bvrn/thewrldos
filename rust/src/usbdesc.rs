@@ -314,7 +314,9 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32) -> bool {
         if at(p, 1) == 4 && i != start { break; }            // the next interface
         if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 {
             o.link = at(p, 3) as c_int;
-            if at(p, 0) >= 16 { v2 = true; ch2 = at(p, 10) as i32; pcm8 = at(p, 6) & 3 == 2; }   // bmFormats: PCM8 only
+            /* class 2's AS_GENERAL is 16 bytes: bTerminalLink 3, bDelay 4, wFormatTag
+             * 5, bNrChannels 7, bmChannelConfig 8, iChannelNames 12, bmFormats 13 */
+            if at(p, 0) >= 16 { v2 = true; ch2 = at(p, 7) as i32; pcm8 = le16(p, 5) == 2; }
             else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // wFormatTag PCM8
         }
         else if at(p, 1) == 0x24 && at(p, 2) == 2 && at(p, 0) == 6 {      // class 2 format type I
@@ -342,11 +344,15 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32) -> bool {
 fn uac_score(f: &UacFmt, want_rate: i32, want_bits: i32) -> i32 {
     let mut s = 0;
     if f.channels == 2 { s += 10000; }
+    else if f.channels > 2 && f.channels <= 8 { s += 2000; }   /* stereo goes in the first two channels */
     if (1..=4).contains(&f.frame_bytes) { s += 5000; }
     let have_bits = if f.frame_bytes >= 3 { 24.min(f.bits.max(17)) } else { f.frame_bytes * 8 };
     s -= (have_bits - want_bits).abs() * 20;
     if f.class2 != 0 { s += 5; }
-    else { s -= ((f.rate - want_rate).abs() / 100).min(400); }
+    else {
+        s -= ((f.rate - want_rate).abs() / 100).min(400);
+        if f.rate < 8000 || f.rate > 96000 { s -= 20000; }   /* outside what the mixer plays */
+    }
     s
 }
 /// A streaming interface with an isochronous OUT endpoint but no readable format: assumed
@@ -685,11 +691,12 @@ mod tests {
         14,0x24,2,1,2,3,24,2, 0x80,0xBB,0x00, 0x00,0x77,0x01,
         9,5,0x01,1,0x40,0x02,1,0,0 ];
     // class 2: 6-byte format descriptors; channels in the 16-byte AS_GENERAL
+    // (bNrChannels 7, bmChannelConfig 8, iChannelNames 12, bmFormats 13)
     const UAC2MULTI: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
         8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
-        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,2,16,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,0,2,3,0,0,0,0,1,0,0,  6,0x24,2,1,2,16,
         7,5,0x01,5,0x60,0x00,1,
-        9,4,1,2,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,4,24,
+        9,4,1,2,1,1,2,0x20,0,  16,0x24,1,4,0,1,0,2,3,0,0,0,0,1,0,0,  6,0x24,2,1,4,24,
         7,5,0x01,5,0xC0,0x00,1 ];
     // class 2 playback: the stream links to input terminal 1, whose clock is selector 40
     // in front of clock source 41
@@ -697,13 +704,24 @@ mod tests {
         8,0x24,10,41,3,3,0,0,  8,0x24,11,40,1,41,3,0,
         17,0x24,2,1,0x01,0x01,0,40,2,3,0,0,0,0,0,0,0,
         12,0x24,3,3,0x01,0x03,0,1,40,0,0,0,
-        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,0,0,0,0,0,  6,0x24,2,1,2,16,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,0,2,3,0,0,0,0,1,0,0,  6,0x24,2,1,2,16,
+        7,5,0x01,5,0x60,0x00,1 ];
+    // a soundbar/AVR: its only playback stream is 6 channels of 16-bit at 48 kHz
+    const UAC2SIX: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x10,0x00,0,
+        8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,0,6,0x3F,0,0,0,0,1,0,0,  6,0x24,2,1,2,16,
         7,5,0x01,5,0x60,0x00,1 ];
     #[test]
     fn uac_clock() {
         let (ok, f) = uac_parse_want(UAC2SEL, 48000, 16);
         assert!(ok);
         assert_eq!((f.class2, f.link, f.clock, f.channels, f.frame_bytes), (1, 1, 41, 2, 2));
+    }
+    #[test]
+    fn uac_channels() {
+        let (ok, f) = uac_parse_want(UAC2SIX, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.channels, f.frame_bytes, f.bits, f.class2), (6, 2, 16, 1));
     }
     #[test]
     fn uac_want() {

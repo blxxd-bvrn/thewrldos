@@ -45,7 +45,7 @@ extern int audio_fmt_rate, audio_fmt_bits;
 void audio_format_apply(void);              /* reconfigure the output for audio_fmt_* */
 void audio_format_current(int *rate, int *bits);   /* what the output plays now */
 const char *audio_format_note(void);        /* "" or why the output plays another format */
-const char *audio_usb_problem(void);        /* "" or why a USB audio device is not in the list */
+const char *audio_usb_problem(void);        /* "" or why a USB audio device is not playing */
 const char *audio_device_key(void);         /* the selected endpoint, for wrld.ini */
 void audio_device_select_key(const char *key);
 
@@ -63,6 +63,7 @@ void audio_wait(uint32_t max_ms);           /* until everything has finished pla
 
 /* a USB audio device became the output (called by the USB audio driver) */
 void audio_usb_ready(int rate, const char *name);
+void audio_usb_seen(const char *name);      /* an audio device found but not playing, for the list */
 void audio_usb_gone(void);                  /* the USB device was unplugged */
 const char *audio_hint(void);               /* "" or advice about the sound card (not HD Audio, not playing) */
 const char *audio_summary(void);            /* one line for the log-on screen */

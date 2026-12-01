@@ -782,19 +782,23 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
         return false;
     }
     /* An audio device needs its configuration descriptor after the set, to find
-     * the streaming alternate setting it must select. */
-    bool audio = !nhid && d->cls != 8 && d->cls != 9 && usb_audio_attach(h, d, cfg, total);
+     * the streaming alternate setting it must select. A headset can carry an
+     * audio output and HID controls on one device, so both are tried: the HID
+     * interfaces must not hide the audio one. */
+    bool audio = d->cls != 8 && d->cls != 9 && usb_audio_attach(h, d, cfg, total);
     kfree(cfg);
 
-    if (audio) {
-        d->next = devices; devices = d;                              /* visible in the device list */
-    } else if (nhid) {                                               /* HID: one device per interface */
+    if (nhid) {                                                      /* HID: one device per interface */
         int made = 0;
         for (int k = 0; k < nhid; k++) made += hid_attach(d, &hi[k], where);
+        if (audio) { d->next = devices; devices = d; return true; }
         if (!made)
             klog("usb: %04x:%04x at address %d (%s): HID, but not a keyboard or mouse", d->vendor, d->product, addr, where);
         kfree(d);
         return made > 0;
+    }
+    if (audio) {
+        d->next = devices; devices = d;                              /* visible in the device list */
     } else if (d->cls == 8) {                                        /* mass storage */
         snprintf(d->name, sizeof d->name, "usb-storage");
         d->next = devices; devices = d;                              /* visible to the storage driver */

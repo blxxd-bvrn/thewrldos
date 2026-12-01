@@ -39,11 +39,11 @@ static const unsigned char uac2[] = {
     12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,   /* output terminal 4, clock 41 */
 
     9, 4, 1, 0, 0, 1, 2, 0, 0,
-    16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0,   /* AS header, terminal 4 */
+    16, 0x24, 1, 4, 0, 1, 0, 2, 0x03, 0, 0, 0, 0, 1, 0, 0,   /* AS header, terminal 4 */
 
     9, 4, 1, 1, 1, 1, 2, 0, 0,
-    16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0,
-    7, 0x24, 2, 1, 2, 2, 16,                          /* format 1, no rates (class 2) */
+    16, 0x24, 1, 4, 0, 1, 0, 2, 0x03, 0, 0, 0, 0, 1, 0, 0,
+    6, 0x24, 2, 1, 2, 16,                            /* format 1: 2 ch, 2 B, 16 bit (class 2) */
     9, 5, 0x01, 1, 0x18, 0x00, 1, 0, 0               /* ISO OUT, 24 bytes per microframe */
 };
 
@@ -104,6 +104,8 @@ int main(void)
     check("uac2 terminal link", f.link, 4);
     check("uac2 channels", f.channels, 2);
     check("uac2 frame bytes", f.frame_bytes, 2);
+    check("uac2 bits", f.bits, 16);
+    check("uac2 format was read", f.assumed, 0);
 
     {   /* a configuration with no audio interface at all */
         static const unsigned char none[] = { 9, 2, 9, 0, 1, 1, 0, 0x80, 50,
