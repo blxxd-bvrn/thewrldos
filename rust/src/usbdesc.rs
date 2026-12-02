@@ -337,14 +337,15 @@ pub fn uac_version_of(cfg: &[u8]) -> (i32, i32) {
             if at(p, 0) >= 16 { asg2 = true; }                      // class 2/3 layout
             else if at(p, 0) >= 7 { asg1 = true; }                  // class 1 layout
         } else if as_iface && at(p, 2) == 2 {                       // format type I
-            if (6..=7).contains(&at(p, 0)) { fmt2 = true; }         // class 2 (Linux accepts >= 6)
-            else if at(p, 0) >= 8 { fmt1 = true; }                  // class 1
+            if at(p, 0) == 6 { fmt2 = true; }                       // class 2 (a longer one is padded)
+            else if at(p, 0) >= 8 { fmt1 = true; }                  // class 1, never shorter
         }
     }
     if !have_audio { return (0, 0); }
-    // A 16-byte AS_GENERAL is structural proof of class 2/3; only when it is
-    // absent does a padded class 2 format descriptor look like a class 1 one.
-    let shape2 = asg2 || (fmt2 && !fmt1 && !asg1);
+    // A 16-byte AS_GENERAL is structural proof of class 2/3; so is a format type I
+    // descriptor of exactly six bytes, which class 1 never is (its shortest is
+    // eight, plus a rate). A class 2 one padded past that can only look like class 1.
+    let shape2 = asg2 || (fmt2 && !fmt1);
     let shape1 = asg1 || (fmt1 && !asg2 && !fmt2);
     let ver = |q: u8| match q { 0x00 => 1, 0x20 => 2, 0x30 => 3, _ => 0 };
     let pv = proto.map(ver).unwrap_or(0);
@@ -383,10 +384,10 @@ fn stream_version(cfg: &[u8], start: usize, cfg_ver: i32, cfg_vfrom: i32) -> (i3
         if at(p, 2) == 1 {
             if at(p, 0) >= 16 { asg2 = true; } else if at(p, 0) >= 7 { asg1 = true; }
         } else if at(p, 2) == 2 {
-            if (6..=7).contains(&at(p, 0)) { fmt2 = true; } else if at(p, 0) >= 8 { fmt1 = true; }
+            if at(p, 0) == 6 { fmt2 = true; } else if at(p, 0) >= 8 { fmt1 = true; }
         }
     }
-    let shape2 = asg2 || (fmt2 && !fmt1 && !asg1);
+    let shape2 = asg2 || (fmt2 && !fmt1);
     let shape1 = asg1 || (fmt1 && !asg2 && !fmt2);
     // Prefer the configuration-level evidence when it agrees with the interface
     // and did not come from another interface's protocol; otherwise the
@@ -486,7 +487,9 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
         ch = ch2;
         if ch == 0 { ch = uac_terminal_channels(cfg, o.link, ver); }
     }
-    if o.ep == 0 || !have || ft != 1 || ch < 1 || sub < 1 || bits < 1 || bits > sub * 8 { return false; }
+    /* Both classes transport a subslot in one to four bytes, so a wider one means
+     * the descriptor was read as the wrong class. */
+    if o.ep == 0 || !have || ft != 1 || ch < 1 || sub < 1 || sub > 4 || bits < 1 || bits > sub * 8 { return false; }
     if is2 && !pcm { return false; }                     // only float/ALAW/MULAW: not playable as PCM
     o.channels = ch; o.frame_bytes = sub; o.bits = bits; o.pcm8 = pcm8 as CBool; o.rate = 0;
     if !is2 {
@@ -498,6 +501,15 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
     }
     o.class2 = 1;                                        // class 2: the clock sets it
     true
+}
+/// A stream that did not parse as the class its interface advertises is tried as
+/// the other one; that reading is kept only when it looks like something the mixer
+/// can play, so a wrong interpretation of padded descriptors is not taken for a
+/// working stream.
+fn playable(f: &UacFmt) -> bool {
+    (1..=8).contains(&f.channels) && (1..=4).contains(&f.frame_bytes)
+        && f.bits >= 8 && f.bits <= 32
+        && (f.class2 != 0 || (f.rate >= 8000 && f.rate <= 192000))
 }
 /// How well an alternate setting fits what the mixer can play and what was asked for:
 /// the modern class 2 protocol first, then stereo, the sample size and the rate.
@@ -773,7 +785,18 @@ fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool 
         if p[6] != 2 || p[4] == 0 { continue; }
         let (iver, ifrom) = stream_version(cfg, i, ver, vfrom);
         let mut one = UacFmt { ac: o.ac, stream: -1, version: iver, vfrom: ifrom, ..Default::default() };
-        if !alt_format(cfg, i, &mut one, want_rate, iver, ifrom) { continue; }
+        if !alt_format(cfg, i, &mut one, want_rate, iver, ifrom) {
+            /* Firmware pads a class 2 format descriptor until it looks like class 1,
+             * or gives a class 2 stream protocol 0x00: read the interface as the
+             * other class before the stream is given up on. A device the detector
+             * read as class 1 is never turned into a class 2 one this way. */
+            let (tver, tfrom) = if iver >= 2 { (1, UAC_FROM_SHAPE) }
+                                else if ver >= 2 { (2, UAC_FROM_SHAPE) }
+                                else { continue };
+            let mut alt = UacFmt { ac: o.ac, stream: -1, version: tver, vfrom: tfrom, ..Default::default() };
+            if !alt_format(cfg, i, &mut alt, want_rate, tver, tfrom) || !playable(&alt) { continue; }
+            one = alt;
+        }
         one.stream = p[2] as c_int; one.alt = p[3] as c_int;
         let s = uac_score(&one, want_rate, want_bits);
         if o.stream < 0 || s > best { *o = one; best = s; }
@@ -1019,6 +1042,20 @@ mod tests {
         11,0x24,2,1,2,2,16,1,0x80,0xBB,0x00,  9,5,0x01,1,0xC0,0x00,1,0,0,
         9,4,2,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,4,0,0,0,2,3,0,0,0,0,
         6,0x24,2,1,3,24,  7,5,0x01,5,0x60,0x00,1 ];
+    // Protocol 0x00 and a class 1-sized AS_GENERAL, but the format type I is six
+    // bytes, which class 1 never is: the stream is read as class 2 and takes its
+    // channels from the terminal it links to.
+    const UAC2RESCUE: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,  17,0x24,2,1,0x01,0x01,0,41,2,3,0,0,0,0,0,0,0,
+        9,4,1,1,1,1,2,0,0,  7,0x24,1,1,0,1,1,  6,0x24,2,1,2,16,
+        7,5,0x01,5,0x60,0x00,1 ];
+    // Protocol 0x20 with a class 1 format descriptor that lists its rates: read as
+    // class 2 the channel count would be the subslot size, so the stream falls back
+    // to being read as class 1 and keeps the rate it advertises.
+    const UAC2BADFMT: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,6,0x3F,0,0,0,0,
+        11,0x24,2,1,6,2,16,1,0x80,0xBB,0x00,  9,5,0x01,5,0xC0,0x00,1,0,0 ];
     #[test]
     fn uac_padded_and_missing() {
         let (ok, f) = uac_parse_want(UAC2PADDED, 48000, 16);
@@ -1045,6 +1082,20 @@ mod tests {
         let (ok, f) = uac_parse_want(UAC2NONPCM, 48000, 16);
         assert!(ok);
         assert_eq!((f.stream, f.version, f.class2, f.bits), (1, 1, 0, 16));
+    }
+    #[test]
+    fn uac_confused_shapes() {
+        // a six-byte format type I cannot be class 1, however the rest is labelled
+        let (ok, f) = uac_parse_want(UAC2RESCUE, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.version, f.vfrom, f.class2, f.channels, f.frame_bytes, f.clock),
+                   (2, UAC_FROM_SHAPE, 1, 2, 2, 41));
+        // and a class 1 format descriptor is not read as class 2 just because the
+        // interface says protocol 0x20
+        let (ok, f) = uac_parse_want(UAC2BADFMT, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.version, f.class2, f.channels, f.frame_bytes, f.bits, f.rate),
+                   (1, 0, 6, 2, 16, 48000));
     }
     #[test]
     fn hid() {

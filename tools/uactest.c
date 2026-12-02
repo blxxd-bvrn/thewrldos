@@ -251,6 +251,39 @@ int main(void)
         check("non-PCM class 2 stream", f.stream, 1);
         check("non-PCM class 2 bits", f.bits, 16);
     }
+    {   /* protocol 0x00 and a class 1-sized AS_GENERAL, but a six-byte format
+         * type I, which class 1 never is: the stream is read as class 2 */
+        static const unsigned char rescue[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            17, 0x24, 2, 1, 0x01, 0x01, 0, 41, 2, 3, 0, 0, 0, 0, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 1, 1,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("six-byte format is class 2", uac_parse(rescue, sizeof rescue, &f), 1);
+        check("six-byte format version", f.version, UAC_VER_2);
+        check("six-byte format channels", f.channels, 2);
+        check("six-byte format clock", f.clock, 41);
+    }
+    {   /* protocol 0x20 but a class 1 format descriptor with a rate list: the
+         * class 2 reading would take the channel count for a subslot size */
+        static const unsigned char badfmt[] = {
+            9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 6, 0x3F, 0, 0, 0, 0,
+            11, 0x24, 2, 1, 6, 2, 16, 1, 0x80, 0xBB, 0x00,
+            9, 5, 0x01, 5, 0xC0, 0x00, 1, 0, 0
+        };
+        check("class 1 format on class 2 protocol parses", uac_parse(badfmt, sizeof badfmt, &f), 1);
+        check("class 1 format on class 2 protocol version", f.version, UAC_VER_1);
+        check("class 1 format on class 2 protocol channels", f.channels, 6);
+        check("class 1 format on class 2 protocol rate", f.rate, 48000);
+    }
     {   /* class 3 is detected and parsed, so the caller can report it */
         static const unsigned char uac3[] = {
             9, 4, 0, 0, 0, 1, 1, 0, 0,

@@ -764,12 +764,16 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
     if (get_descriptor(h, addr, low, 2, 0, cfg9, 9) < 9) { klog("usb: address %d: no configuration", addr); kfree(d); return false; }
     int total = cfg9[2] | (cfg9[3] << 8);
     if (total < 9) total = 9;
+    int declared = total;
     if (total > 4032) total = 4032;         /* xHCI's control buffer is one page; the others cap lower */
     uint8_t *cfg = kzalloc((size_t)total);
     if (!cfg) { kfree(d); return false; }
     int got = get_descriptor(h, addr, low, 2, 0, cfg, total);
     if (got < 9) { klog("usb: address %d: configuration read failed", addr); kfree(cfg); kfree(d); return false; }
     if (got < total) total = got;           /* a short read: do not walk the zero-filled tail */
+    if (total < declared)                   /* an interface past the cut is never seen */
+        klog("usb: %04x:%04x at address %d: configuration is %d bytes, only %d read",
+             d->vendor, d->product, addr, declared, total);
     int iface = 0;
     parse_config(d, cfg, total, &iface);
     d->iface = iface;

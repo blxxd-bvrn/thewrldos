@@ -293,16 +293,34 @@ static bool ua_audio_class(const uint8_t *cfg, int len)
     return false;
 }
 
-/* One line per audio interface, so a device that exposes both classes shows
- * which streams exist and which one the parser chose. */
+/* The audio interfaces of a configuration with their class-specific descriptors
+ * and endpoints in hex, so a device that ends up on its compatibility stream can
+ * be read off the log: which streaming interfaces exist, what format each one
+ * advertises and which endpoint carries the data. */
 static void ua_ifaces(const uint8_t *cfg, int len)
 {
-    int i = 0;
+    static const char digits[] = "0123456789abcdef";
+    int i = 0, audio = 0;
     while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
         const uint8_t *p = cfg + i;
-        if (p[1] == 4 && p[0] >= 9 && p[5] == 1)
+        if (p[1] == 4 && p[0] >= 9) audio = p[5] == 1;
+        if (!audio) { i += p[0]; continue; }
+        if (p[1] == 4) {
             klog("usb-audio: interface %d alt %d: class %d/%d/%d, %d endpoint(s)",
                  p[2], p[3], p[5], p[6], p[7], p[4]);
+        } else if (p[1] == 0x24 || p[1] == 0x25 || p[1] == 5) {
+            char hex[3 * 16 + 1];
+            int n = p[0] > 16 ? 16 : p[0], k;
+            for (k = 0; k < n; k++) {
+                hex[3 * k] = digits[p[k] >> 4];
+                hex[3 * k + 1] = digits[p[k] & 15];
+                hex[3 * k + 2] = ' ';
+            }
+            hex[3 * n] = 0;
+            if (p[1] == 5) klog("usb-audio:   endpoint: %s", hex);
+            else if (p[1] == 0x25) klog("usb-audio:   endpoint subtype %d: %s", p[2], hex);
+            else klog("usb-audio:   subtype %d: %s", p[2], hex);
+        }
         i += p[0];
     }
 }

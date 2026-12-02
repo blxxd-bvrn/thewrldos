@@ -982,8 +982,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       a fractional remainder so 44.1 kHz does not drift. The class is detected from the streaming
       interface's `bInterfaceProtocol` (0x00 class 1, 0x20 class 2, 0x30 class 3), cross-checked
       against the control header's `bcdADC` and the class-specific descriptor lengths, so firmware
-      that reports the wrong protocol is still read correctly; class 3 is detected and listed but
-      not played. When a device offers both classes the class 2 stream is chosen, and the playback
+      that reports the wrong protocol is still read correctly; a stream that does not parse as the
+      class its interface shows is tried as the other class before it is given up on, and a class 2
+      stream that advertises only float or mu-law data is left to a PCM one. Class 3 is detected and
+      listed but not played. When a device offers both classes the class 2 stream is chosen, and the
       device is named `USB Audio 2.0 via protocol` (or `via header`/`via descriptor`) or
       `USB Audio 1.0` accordingly. HD Audio is the default output; while it is present the USB device stays in the
       Sound playback list, and picking it switches the mixer over (HD Audio is kept for switching
