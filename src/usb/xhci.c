@@ -80,7 +80,6 @@
 #define TRB_DIR    (1u << 16)
 #define TRB_BSR    (1u << 9)
 #define TRB_SIA    (1u << 31)            /* isochronous: schedule as soon as possible */
-#define TRB_FRAME_ID(p) (((uint32_t)(p) & 0x7FF) << 20)   /* isochronous: target frame */
 #define T(t)       ((uint32_t)(t) << 10)
 
 #define TRB_LEN     0x00FFFFFFu
@@ -124,8 +123,6 @@ typedef struct xdev {
         bool ever_done;        /* the endpoint has completed a transfer */
         int idle;              /* polls since it was armed, while it never has */
         uint8_t *ibuf;         /* this endpoint's own report buffer, one packet long */
-        uint32_t iso_next;     /* isochronous OUT: next target microframe (frame-ID schedule) */
-        int iso_interval;      /* microframes between isochronous packets */
     } ep[16];
     int max_dci;
     struct xdev *next;
@@ -410,9 +407,6 @@ static int xhci_configure(xhci_t *x, xdev_t *d, int epnum, bool in, int maxpkt, 
 
 /* ---------------- isochronous playback ---------------- */
 static xdev_t *dev_by_addr(xhci_t *x, int addr);
-/* The controller's microframe index (0..16383), for scheduling isochronous TRBs. */
-static uint32_t mfindex(xhci_t *x) { return r32(x, x->rtsoff) & 0x3FFF; }
-
 /* An isochronous OUT endpoint is opened once, and then a stream of packets is
  * kept queued: one packet is one service interval of audio (1 ms on a
  * full-speed bus, 125 us on a high-speed one), and the controller plays them
@@ -461,10 +455,6 @@ static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interva
     d->ep[ep].maxpkt = maxpkt;
     d->ep[ep].dci = dci;
     d->ep[ep].armed = 0;
-    /* Frame-ID schedule: one packet every 2^interval_exp microframes, starting a
-     * couple of milliseconds ahead so the controller has time to pick it up. */
-    d->ep[ep].iso_interval = 1 << (interval_exp < 0 ? 0 : interval_exp > 4 ? 4 : interval_exp);
-    d->ep[ep].iso_next = (mfindex(x) + 16) & 0x3FFF;
     return 0;
 }
 
@@ -473,18 +463,9 @@ static uint64_t xhci_iso_send(usb_hcd_t *h, int addr, int ep, const void *buf, i
     xhci_t *x = h->priv;
     xdev_t *d = dev_by_addr(x, addr);
     if (!d || !ep || ep > 15 || !d->ep[ep].configured) return 0;
-    /* Schedule each packet at its own microframe (frame ID), not "as soon as
-     * possible": SIA on every TRB re-aligns each one and skips or doubles
-     * intervals, which an adaptive device hears as clicks. */
-    uint32_t now = mfindex(x);
-    uint32_t next = d->ep[ep].iso_next;
-    if ((int32_t)(next - now) < 4)                 /* fell behind: re-align ahead */
-        next = (now + 8) & 0x3FFF;
-    uint32_t frame = (next >> 3) & 0x7FF;
     uint64_t trb = ring_push(&d->ep[ep].ring, (uint64_t)(uintptr_t)buf, (uint32_t)len,
-                             TRB_ISOCH, TRB_IOC | TRB_FRAME_ID(frame));
+                             TRB_ISOCH, TRB_IOC | TRB_SIA);
     if (!trb) return 0;
-    d->ep[ep].iso_next = (next + d->ep[ep].iso_interval) & 0x3FFF;
     ring_doorbell(x, d->slot, ep * 2);
     return trb;
 }
@@ -497,7 +478,7 @@ static int xhci_iso_done(usb_hcd_t *h, int addr, int ep, uint64_t trb)
     uint32_t status, control;
     if (!take_event(x, TRB_TRANSFER, trb, &status, &control)) return 0;
     uint32_t code = TRB_CODE(status);
-    if (code != CC_SUCCESS && code != CC_SHORT) return -1;
+    if (code != CC_SUCCESS && code != CC_SHORT) return -(int)(code ? code : 1);
     return 1;
 }
 

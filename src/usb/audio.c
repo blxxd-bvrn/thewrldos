@@ -33,6 +33,7 @@ typedef struct {
     uint64_t trb[UA_PKTS];
     int queued;
     uint32_t played, errors, starved;
+    uint32_t errcode[64];                 /* isochronous completion codes, to diagnose clicks */
     bool said, heard;
 } ua_t;
 static ua_t ua;
@@ -437,7 +438,7 @@ static void ua_reap(void)
         ua.trb[i] = 0;
         ua.used[i] = false;
         if (ua.queued > 0) ua.queued--;
-        if (r < 0) ua.errors++;
+        if (r < 0) { ua.errors++; if (-r < 64) ua.errcode[-r]++; }
         else ua.played++;
     }
 }
@@ -654,6 +655,15 @@ void usb_audio_diag(char *buf, int cap)
             off += ua_play_ep_text(ua_cfg, ua_cfg_len, buf + off, cap - off);
             if (off >= cap) off = cap - 1;
         }
+    }
+    /* Which completion codes the failed packets returned: missed service, ring
+     * underrun, short packet, ... each points at a different cause of clicks. */
+    if (ua.errors && off + 1 < cap) {
+        off += snprintf(buf + off, cap - off, "USB audio: completion codes:");
+        for (int c = 0; c < 64 && off + 24 < cap; c++)
+            if (ua.errcode[c]) off += snprintf(buf + off, cap - off, " %d x%u", c, (unsigned)ua.errcode[c]);
+        off += snprintf(buf + off, cap - off, "\n");
+        if (off >= cap) off = cap - 1;
     }
     /* The configuration the parser actually read, with every audio interface and
      * its descriptors, so a device that stays on class 1 can be diagnosed from

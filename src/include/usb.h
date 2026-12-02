@@ -104,7 +104,7 @@ struct usb_hcd {
      * May be NULL (only xHCI implements them so far). */
     int (*iso_open)(usb_hcd_t *h, int addr, int ep, int maxpkt, int interval_exp, int esit);
     uint64_t (*iso_send)(usb_hcd_t *h, int addr, int ep, const void *buf, int len);
-    int (*iso_done)(usb_hcd_t *h, int addr, int ep, uint64_t trb);   /* 1 done, 0 pending */
+    int (*iso_done)(usb_hcd_t *h, int addr, int ep, uint64_t trb);   /* 1 done, 0 pending, <0 error (the negated completion code) */
     int ports;
     int ctl_timeout;                           /* ms for a control transfer; 0 = the default */
     uint32_t port_retry[32];                   /* when each root port is tried next */
