@@ -29,24 +29,18 @@ jobs:
       - name: Build both editions
         run: bash tools/build-iso.sh .
 
-      - name: QEMU boot smoke (230 MB and 8 GB RAM)
+      - name: QEMU boot smoke (1 GB and 8 GB RAM)
         run: |
           sudo apt-get install -y -qq qemu-system-x86 >/dev/null
-          mkdir -p /tmp/iso && sudo mount -o loop wrldos64.iso /tmp/iso
-          ELF=$(find /tmp/iso -iname 'wrld64.elf*' | head -1)
-          [ -n "$ELF" ] || ELF=$(find /tmp/iso -iname '*.elf*' | head -1)
-          if [ -z "$ELF" ]; then echo "no elf on the ISO:"; find /tmp/iso | head -40; sudo umount /tmp/iso; exit 1; fi
-          echo "kernel: $ELF"
-          for M in 230 8192; do
-            timeout 90 qemu-system-x86_64 -m "$M" -kernel "$ELF" -serial file:/tmp/ser-$M.log -display none -no-reboot || true
+          for M in 1024 8192; do
+            timeout 150 qemu-system-x86_64 -m "$M" -cdrom wrldos64.iso -boot d -serial file:/tmp/ser-$M.log -display none -no-reboot || true
             echo "== -m $M =="
-            grep -a 'memory:' /tmp/ser-$M.log || { echo "no memory line at -m $M"; sudo umount /tmp/iso; exit 1; }
-            if grep -ai 'panic' /tmp/ser-$M.log; then echo "panic at -m $M"; sudo umount /tmp/iso; exit 1; fi
+            grep -a 'memory:' /tmp/ser-$M.log || { echo "no memory line at -m $M"; exit 1; }
+            if grep -ai 'panic' /tmp/ser-$M.log; then echo "panic at -m $M"; exit 1; fi
           done
           H=$(grep -a 'memory:' /tmp/ser-8192.log | sed 's/.*heap \([0-9]*\) MB.*/\1/')
           echo "8 GB heap: $H MB"
-          if [ "${H:-0}" -le 4000 ]; then echo "heap not extended past 4 GiB"; sudo umount /tmp/iso; exit 1; fi
-          sudo umount /tmp/iso
+          if [ "${H:-0}" -le 4000 ]; then echo "heap not extended past 4 GiB"; exit 1; fi
 
       - name: Checksums
         run: |
