@@ -594,6 +594,33 @@ bool usb_audio_format_pending(void) { return want_new; }
 const char *usb_audio_problem(void) { return ua.started ? "" : ua_why; }
 void usb_audio_retry(void) { if (ua.dev && ua_cfg) want_new = true; }
 
+/* The playing alternate setting's data endpoint: its synchronization type and
+ * whether a feedback endpoint accompanies it. An asynchronous endpoint tells the
+ * host how many samples to send next; ignoring that makes the pitch wander. */
+static int ua_play_ep_text(const uint8_t *cfg, int len, char *buf, int cap)
+{
+    int i = 0, in_play = 0, data = 0, attr = 0, fb = 0;
+    while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+        const uint8_t *p = cfg + i;
+        if (p[1] == 4 && p[0] >= 9)
+            in_play = p[5] == 1 && p[6] == 2 && p[2] == ua.stream_if && p[3] == ua.alt;
+        else if (in_play && p[1] == 5 && p[0] >= 7) {
+            if ((p[3] & 0x30) == 0x10) fb = p[2];              /* usage type: feedback */
+            else if ((p[2] & 0x80) == 0) { data = p[2]; attr = p[3]; }
+        }
+        i += p[0];
+    }
+    if (!data || cap <= 0) return 0;
+    const char *sync = (attr & 0x0C) == 0x04 ? "asynchronous"
+                     : (attr & 0x0C) == 0x08 ? "adaptive"
+                     : (attr & 0x0C) == 0x0C ? "synchronous" : "unsynced";
+    if (fb)
+        return snprintf(buf, cap, "USB audio: data ep 0x%02x attr 0x%02x (%s), feedback ep 0x%02x\n",
+                        data, attr, sync, fb);
+    return snprintf(buf, cap, "USB audio: data ep 0x%02x attr 0x%02x (%s), no feedback endpoint\n",
+                    data, attr, sync);
+}
+
 void usb_audio_diag(char *buf, int cap)
 {
     if (cap <= 0) return;
@@ -623,6 +650,10 @@ void usb_audio_diag(char *buf, int cap)
                         "USB audio: endpoint 0x%02x, maxpkt %d, bInterval %d -> %d us, %d frames/packet (%d bytes); clock %d, rate %d Hz\n",
                         ua.ep, ua.maxpkt, ua.binterval, ua.si * 125, ua.pkt_frames, ua.pkt_bytes, ua.clock, ua.rate);
         if (off >= cap) off = cap - 1;
+        if (ua_cfg && ua_cfg_len > 0) {
+            off += ua_play_ep_text(ua_cfg, ua_cfg_len, buf + off, cap - off);
+            if (off >= cap) off = cap - 1;
+        }
     }
     /* The configuration the parser actually read, with every audio interface and
      * its descriptors, so a device that stays on class 1 can be diagnosed from
