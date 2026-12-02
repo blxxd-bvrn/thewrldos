@@ -162,6 +162,7 @@ static void ua_name(char *name, int cap)
 
 /* Start the stream in the alternate setting nearest to rate/bits: select it,
  * set its rate, unmute the path and open the endpoint. */
+static void ua_feed(void);
 static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, int want_r, int want_b)
 {
     int addr = tmpl->addr, speed = tmpl->speed;
@@ -260,6 +261,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     klog("usb-audio: %s, %d-bit, alternate setting %d at address %d, %d bytes every %s", name,
          ua.bits, alt, addr, ua.pkt_bytes, ua.hi_speed ? "125 us" : "ms");
     audio_usb_ready(rate, name);
+    ua_feed();                                       /* packets queued before the first interval */
     return true;
 }
 
@@ -526,17 +528,13 @@ static void ua_pack(uint8_t *dst, const int16_t *src, int frames)
             ua_put(dst + ((size_t)f * ua.channels + c) * ua.sample_bytes, c < 2 ? src[f * 2 + c] : 0);
 }
 
-/* Keep the stream fed: reap what the controller has sent, then fill the queue
- * with the next packets from the mixer. */
-void usb_audio_poll(void)
+/* Top the queue up to `want` packets, pulling each packet's frames from the
+ * mixer. Called every couple of milliseconds so the mixer is drawn from in
+ * small regular amounts rather than one big lump per USB task tick. */
+static void ua_feed(void)
 {
-    if (want_new) { want_new = false; if (ua.dev) ua_reformat(); }
-    if (!ua.started || !ua.dev) return;
-    ua_reap();
-    /* The USB task runs every 8 ms, so keep more than 8 ms of audio queued: a
-     * high-speed stream at bInterval 1 sends a packet every 125 us, and the old
-     * 60-packet queue (7.5 ms) ran dry before each poll and made the device repeat
-     * or drop samples. Aim for 12 ms, and 20 ms on a full-speed bus. */
+    /* Keep more audio queued than one poll interval: a high-speed stream at
+     * bInterval 1 sends a packet every 125 us. Aim for ~12 ms, 20 ms full speed. */
     int want = ua.hi_speed ? 96 / ua.si : 20;
     if (want < 8) want = 8;
     if (want > UA_PKTS - 8) want = UA_PKTS - 8;
@@ -563,6 +561,16 @@ void usb_audio_poll(void)
         ua.used[slot] = true;
         ua.queued++;
     }
+}
+
+/* Keep the stream fed: reap what the controller has sent, then fill the queue
+ * with the next packets from the mixer. */
+void usb_audio_poll(void)
+{
+    if (want_new) { want_new = false; if (ua.dev) ua_reformat(); }
+    if (!ua.started || !ua.dev) return;
+    ua_reap();
+    ua_feed();
     if (!ua.said && ua.played >= 100) {
         ua.said = true;
         klog("usb-audio: streaming (%u packets sent, %u errors)", ua.played, ua.errors);

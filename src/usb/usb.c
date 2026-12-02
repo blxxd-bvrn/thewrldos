@@ -1301,7 +1301,9 @@ static void usb_task(void *arg)
             usb_rescan();
             if ((int32_t)(timer_ticks() - t0) >= 150) usb_diag("usb: %u ms rescanning", timer_ticks() - t0);
         }
-        task_sleep(8);
+        /* 2 ms: the isochronous audio queue is topped up in small regular
+         * amounts here, so the mixer is not drawn from in one lump per tick. */
+        task_sleep(2);
     }
 }
 
