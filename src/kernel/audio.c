@@ -1569,8 +1569,16 @@ void audio_diag(char *buf, int cap) {
     const char *st = a < 0 || b < 0 ? "UNREADABLE (using the timer estimate)" : a != b ? "advancing" : "NOT advancing (the card is not playing)";
     int len = snprintf(buf, cap, "%s, %d Hz\n", devname, out_rate);
     len = put_devices(buf, cap, len);
-    snprintf(buf + len, cap - len, "%s%s%sPlayback position: %s (buffer %d -> %d)\n%u underruns, %u unusable position readings\nVolume %d%s\n",
+    len += snprintf(buf + len, cap - len, "%s%s%sPlayback position: %s (buffer %d -> %d)\n%u underruns, %u unusable position readings\nVolume %d%s\n",
              dev == DEV_HDA ? hda_diag : "", r0, r1, st, a, b, underruns, bad_positions, audio_volume, audio_muted ? " (muted)" : "");
+    if (len < 0) len = 0;
+    if (len >= cap) len = cap - 1;
+    /* Another card is the output, but a USB audio device was seen: dump its
+     * configuration too, so a device stuck on class 1 can be read from sndinfo. */
+    if (usb_audio_any() && len + 1 < cap) {
+        char *u = kmalloc(4096);
+        if (u) { usb_audio_diag(u, 4096); snprintf(buf + len, cap - len, "%s", u); kfree(u); }
+    }
 }
 bool audio_present(void) { return dev != DEV_NONE; }
 /* Refresh detection after a hot-plug or a user request.  A controller that

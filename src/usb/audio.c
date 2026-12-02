@@ -571,6 +571,9 @@ void usb_audio_poll(void)
 }
 
 bool usb_audio_present(void) { return ua.started && ua.dev; }
+/* A USB audio device was seen at all (playing or just listed), so sndinfo can
+ * dump its configuration even when another card is the selected output. */
+bool usb_audio_any(void) { return ua.dev != NULL || ua_cfg != NULL; }
 
 void usb_audio_set_format(int rate, int bits)
 {
@@ -620,6 +623,7 @@ void usb_audio_diag(char *buf, int cap)
 #include "usb.h"
 void usb_audio_poll(void) {}
 bool usb_audio_present(void) { return false; }
+bool usb_audio_any(void) { return false; }
 void usb_audio_detach(usb_dev_t *d) { (void)d; }
 void usb_audio_diag(char *buf, int cap) { if (cap > 0) buf[0] = 0; }
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len)
