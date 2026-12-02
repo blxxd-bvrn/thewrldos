@@ -413,6 +413,16 @@ static bool ehci_port_up(usb_hcd_t *h, int port)
     return (v & PORT_CONNECT) && !(v & PORT_OWNER);
 }
 
+/* A port EHCI keeps enabled after reset is high speed; one it released to the
+ * companion is not ours to speed-check. */
+static int ehci_port_speed(usb_hcd_t *h, int port)
+{
+    ehci_t *e = h->priv;
+    if (port < 0 || port >= e->ports) return 0;
+    uint32_t v = eop(e, PORTSC(port));
+    return (v & PORT_CONNECT) && (v & PORT_PE) && !(v & PORT_OWNER) ? 3 : 0;
+}
+
 static int ehci_init(ehci_t *e, const pci_dev_t *pd)
 {
     bool is_io = false;
@@ -501,6 +511,7 @@ static int ehci_init(ehci_t *e, const pci_dev_t *pd)
     e->hcd.transfer = ehci_transfer;
     e->hcd.port_reset = ehci_port_reset;
     e->hcd.port_up = ehci_port_up;
+    e->hcd.port_speed = ehci_port_speed;
     e->hcd.new_device = ehci_new_device;
     e->hcd.del_device = ehci_del_device;
     for (int a = 0; a < 128; a++) route_set(e, a, QH_HS, 0, 0);

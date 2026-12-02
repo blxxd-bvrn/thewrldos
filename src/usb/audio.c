@@ -605,6 +605,15 @@ void usb_audio_diag(char *buf, int cap)
                  ua.played, ua.errors, ua.queued, ua.pkt_bytes);
     if (off < 0) off = 0;
     if (off >= cap) off = cap - 1;
+    /* Which controller and what link speed: a dual-speed device offers class 1
+     * at full speed and class 2 at high speed, so this says which it negotiated. */
+    if (ua.dev && ua.dev->hcd && off + 1 < cap) {
+        int sp = ua.dev->speed;
+        off += snprintf(buf + off, cap - off, "USB audio: on %s, link speed %s (code %d)\n",
+                        ua.dev->hcd->name,
+                        sp >= 4 ? "SuperSpeed" : sp == 3 ? "high" : sp == 2 ? "low" : "full", sp);
+        if (off >= cap) off = cap - 1;
+    }
     /* The configuration the parser actually read, with every audio interface and
      * its descriptors, so a device that stays on class 1 can be diagnosed from
      * sndinfo alone. */

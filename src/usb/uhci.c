@@ -262,6 +262,16 @@ static bool uhci_port_up(usb_hcd_t *h, int port)
     return (ureg16(u, UHCI_PORT + port * 2) & PORT_CCS) != 0;
 }
 
+/* UHCI is a full-speed controller: a port is low speed or full speed. */
+static int uhci_port_speed(usb_hcd_t *h, int port)
+{
+    uhci_t *u = h->priv;
+    if (port < 0 || port >= 2) return 0;
+    uint16_t v = ureg16(u, UHCI_PORT + port * 2);
+    if (!(v & PORT_CCS)) return 0;
+    return (v & PORT_LSDA) ? 2 : 1;
+}
+
 static int uhci_init(uhci_t *u, const pci_dev_t *pd)
 {
     bool is_io = false;
@@ -304,6 +314,7 @@ static int uhci_init(uhci_t *u, const pci_dev_t *pd)
     u->hcd.transfer = uhci_transfer;
     u->hcd.port_reset = uhci_port_reset;
     u->hcd.port_up = uhci_port_up;
+    u->hcd.port_speed = uhci_port_speed;
     u->hcd.ports = 2;
     u->hcd.priv = u;
     return 0;

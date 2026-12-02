@@ -78,6 +78,9 @@ struct usb_hcd {
     bool (*port_reset)(usb_hcd_t *h, int port, bool *low_speed);
     /* is something still connected to this root port? read only, no reset */
     bool (*port_up)(usb_hcd_t *h, int port);
+    /* the speed code of a reset root port: 1 full, 2 low, 3 high, 4 SuperSpeed.
+     * 0 when unknown. May be NULL (the core then assumes full speed). */
+    int (*port_speed)(usb_hcd_t *h, int port);
     /* a device appeared (root_port is 1-based, route is the hub path): xHCI has
      * to allocate a slot before endpoint 0 can be used. `hub_addr`/`hub_port`
      * are zero for a root device; `speed` is an xHCI speed code or 0 to derive

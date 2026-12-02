@@ -330,6 +330,16 @@ static bool ohci_port_up(usb_hcd_t *h, int port)
     return (or32(o, HC_RH_PORT(port)) & RH_PS_CCS) != 0;
 }
 
+/* OHCI is a full-speed controller: a port is low speed or full speed. */
+static int ohci_port_speed(usb_hcd_t *h, int port)
+{
+    ohci_t *o = h->priv;
+    if (port < 0 || port >= o->ports) return 0;
+    uint32_t v = or32(o, HC_RH_PORT(port));
+    if (!(v & RH_PS_CCS)) return 0;
+    return (v & RH_PS_LSDA) ? 2 : 1;
+}
+
 static int ohci_init(ohci_t *o, const pci_dev_t *pd)
 {
     bool is_io = false;
@@ -405,6 +415,7 @@ static int ohci_init(ohci_t *o, const pci_dev_t *pd)
     o->hcd.transfer = ohci_transfer;
     o->hcd.port_reset = ohci_port_reset;
     o->hcd.port_up = ohci_port_up;
+    o->hcd.port_speed = ohci_port_speed;
     o->hcd.ports = o->ports;
     o->hcd.priv = o;
     return 0;

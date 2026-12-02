@@ -738,6 +738,15 @@ static bool xhci_port_up(usb_hcd_t *h, int port)
     return (r32(x, x->op + PORTSC(port)) & PORT_CCS) != 0;
 }
 
+/* The speed the port negotiated at reset (xHCI speed code: 1 full, 2 low, 3 high,
+ * 4 SuperSpeed). The core needs it to time an isochronous stream correctly. */
+static int xhci_port_speed(usb_hcd_t *h, int port)
+{
+    xhci_t *x = h->priv;
+    if (port < 0 || port >= x->max_ports) return 0;
+    return x->port_speed[port];
+}
+
 /* Give a slot back: stop it, forget its events, and free its device context. */
 static void xhci_slot_free(xhci_t *x, int slot)
 {
@@ -925,6 +934,7 @@ static int xhci_init(xhci_t *x, const pci_dev_t *pd)
     x->hcd.transfer = xhci_transfer;
     x->hcd.port_reset = xhci_port_reset;
     x->hcd.port_up = xhci_port_up;
+    x->hcd.port_speed = xhci_port_speed;
     x->hcd.new_device = xhci_new_device;
     x->hcd.hub_info = xhci_hub_info;
     x->hcd.del_device = xhci_del_device;

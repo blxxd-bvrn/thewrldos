@@ -997,9 +997,13 @@ void usb_attach(usb_hcd_t *h)
     for (int port = 0; port < h->ports && port < 32; port++) {
         bool low = false;
         if (!h->port_reset || !h->port_reset(h, port, &low)) continue;
+        /* The port's negotiated speed, so a high-speed device is timed and named
+         * as one (an isochronous stream sends every 125 us, not every 1 ms). */
+        int speed = h->port_speed ? h->port_speed(h, port) : 0;
+        if (!speed) speed = low ? 2 : 1;
         char where[24];
         snprintf(where, sizeof where, "%s port %d", h->name, port + 1);
-        enumerate_one(h, low, where, port + 1, 0, 0, 0, 0);
+        enumerate_one(h, low, where, port + 1, 0, 0, 0, speed);
         /* A device with no driver, or one that did not answer, is not tried
          * again for ever: the rescan gives it two more chances. */
         if (!root_in_use(h, port + 1)) h->port_fail[port] = 1;
@@ -1115,10 +1119,12 @@ static void usb_rescan(void)
                 h->port_retry[p] = now + 1000;
                 bool low = false;
                 if (!h->port_reset || !h->port_reset(h, p, &low)) continue;
+                int speed = h->port_speed ? h->port_speed(h, p) : 0;
+                if (!speed) speed = low ? 2 : 1;
                 char where[24];
                 snprintf(where, sizeof where, "%s port %d", h->name, p + 1);
                 klog("usb: %s: device connected", where);
-                enumerate_one(h, low, where, p + 1, 0, 0, 0, 0);
+                enumerate_one(h, low, where, p + 1, 0, 0, 0, speed);
                 if (root_in_use(h, p + 1)) h->port_fail[p] = 0;
                 else {
                     /* Something is plugged in but did not answer, or has no
