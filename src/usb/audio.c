@@ -260,11 +260,67 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     return true;
 }
 
+/* Log the audio interfaces of a configuration that has an audio class but no
+ * playback stream this driver can read, so a device it cannot use leaves enough
+ * in the log to see why. */
+static void ua_dump(const uint8_t *cfg, int len)
+{
+    int i = 0;
+    while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+        const uint8_t *p = cfg + i;
+        if (p[1] == 4 && p[0] >= 9)
+            klog("usb-audio: interface %d alt %d: class %d/%d/%d, %d endpoint(s)",
+                 p[2], p[3], p[5], p[6], p[7], p[4]);
+        else if (p[1] == 5 && p[0] >= 7)
+            klog("usb-audio:   endpoint 0x%02x, attributes 0x%02x, %d bytes every %d",
+                 p[2], p[3], p[4] | (p[5] << 8), p[6]);
+        else if (p[1] == 0x24 && p[0] >= 3)
+            klog("usb-audio:   class-specific subtype %d, %d bytes", p[2], p[0]);
+        i += p[0];
+    }
+}
+
+/* Does the configuration have any interface of the audio class, even one whose
+ * subclass or descriptors this driver cannot use? */
+static bool ua_audio_class(const uint8_t *cfg, int len)
+{
+    int i = 0;
+    while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+        const uint8_t *p = cfg + i;
+        if (p[1] == 4 && p[0] >= 9 && p[5] == 1) return true;
+        i += p[0];
+    }
+    return false;
+}
+
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len)
 {
     if (ua.started) return false;                       /* one USB output */
     uac_fmt_t f;
-    if (!uac_parse_format(cfg, len, want_rate, want_bits, &f)) return false;   /* no playback stream */
+    if (!uac_parse_format(cfg, len, want_rate, want_bits, &f)) {   /* no playback stream */
+        int ver = uac_version(cfg, len);
+        bool audio = ver != UAC_VER_NONE || ua_audio_class(cfg, len);
+        if (!audio) return false;
+        if (ver != UAC_VER_NONE)
+            klog("usb-audio: %04x:%04x: USB Audio class %d with no readable playback stream",
+                 tmpl->vendor, tmpl->product, ver);
+        else
+            klog("usb-audio: %04x:%04x: audio-class interface with no readable playback stream",
+                 tmpl->vendor, tmpl->product);
+        ua_dump(cfg, len);
+        /* List it anyway: the Sound page shows the device and the reason, and a
+         * rescan or a retry gives it another chance if the parser learns more. */
+        tmpl->kind = USB_KIND_AUDIO;
+        kfree(ua_cfg);
+        ua_cfg = kmalloc((size_t)len);
+        ua_cfg_len = ua_cfg ? len : 0;
+        if (ua_cfg) memcpy(ua_cfg, cfg, (size_t)len);
+        snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio (not playing)");
+        UA_FAIL("no playback stream this driver can read");
+        ua.dev = tmpl; ua.started = false;
+        audio_usb_seen(ua_idle_name);
+        return true;
+    }
     tmpl->kind = USB_KIND_AUDIO;
     /* Keep the configuration: a device that cannot start now is listed, and is
      * started again when the Sound page asks for it or on Scan again. */

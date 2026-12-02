@@ -180,6 +180,36 @@ int main(void)
         check("shape parses", uac_parse(shape, sizeof shape, &f), 1);
         check("shape version from descriptors", f.vfrom, UAC_FROM_SHAPE);
     }
+    {   /* class 2 with an eight-byte (padded) format descriptor and protocol 0x00:
+         * the 16-byte AS_GENERAL still proves the class, and Linux accepts a
+         * class 2 format descriptor of six bytes or more */
+        static const unsigned char padded[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            8, 0x24, 2, 1, 2, 16, 0, 0,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("padded class 2 parses", uac_parse(padded, sizeof padded, &f), 1);
+        check("padded class 2 version", f.version, UAC_VER_2);
+        check("padded class 2 channels", f.channels, 2);
+        check("padded class 2 bits", f.bits, 16);
+        check("padded class 2 clock", f.clock, 41);
+    }
+    {   /* a streaming interface with no AudioControl interface is still listed */
+        static const unsigned char noac[] = {
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("stream without control interface parses", uac_parse(noac, sizeof noac, &f), 1);
+        check("stream without control interface number", f.ac, f.stream);
+        check("stream without control interface class", f.version, UAC_VER_2);
+    }
     {   /* class 3 is detected and parsed, so the caller can report it */
         static const unsigned char uac3[] = {
             9, 4, 0, 0, 0, 1, 1, 0, 0,

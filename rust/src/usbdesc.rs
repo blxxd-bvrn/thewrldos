@@ -304,7 +304,11 @@ pub const UAC_FROM_SHAPE: i32 = 3;
 pub fn uac_version_of(cfg: &[u8]) -> (i32, i32) {
     let (mut proto, mut ac_proto) = (None, None);
     let (mut hdr, mut have_audio) = (0i32, false);
-    let (mut shape1, mut shape2) = (false, false);
+    // Track the AS_GENERAL and format lengths apart, so a class 2 format
+    // descriptor that a device padded past six bytes cannot be mistaken for a
+    // class 1 one when the 16-byte AS_GENERAL already proved the class.
+    let (mut asg1, mut asg2) = (false, false);
+    let (mut fmt1, mut fmt2) = (false, false);
     let (mut ac, mut as_iface) = (false, false);
     for (_, p) in descriptors(cfg, 0) {
         if at(p, 1) == 4 && at(p, 0) >= 9 {
@@ -330,14 +334,18 @@ pub fn uac_version_of(cfg: &[u8]) -> (i32, i32) {
         if ac && at(p, 2) == 1 && at(p, 0) >= 5 && hdr == 0 {
             hdr = match le16(p, 3) { 0x0100 => 1, 0x0200 => 2, 0x0300 => 3, _ => 0 };
         } else if as_iface && at(p, 2) == 1 {                      // AS_GENERAL
-            if at(p, 0) >= 16 { shape2 = true; }                    // class 2/3 layout
-            else if at(p, 0) >= 7 { shape1 = true; }                // class 1 layout
+            if at(p, 0) >= 16 { asg2 = true; }                      // class 2/3 layout
+            else if at(p, 0) >= 7 { asg1 = true; }                  // class 1 layout
         } else if as_iface && at(p, 2) == 2 {                       // format type I
-            if at(p, 0) == 6 { shape2 = true; }                     // class 2
-            else if at(p, 0) >= 8 { shape1 = true; }                // class 1
+            if (6..=7).contains(&at(p, 0)) { fmt2 = true; }         // class 2 (Linux accepts >= 6)
+            else if at(p, 0) >= 8 { fmt1 = true; }                  // class 1
         }
     }
     if !have_audio { return (0, 0); }
+    // A 16-byte AS_GENERAL is structural proof of class 2/3; only when it is
+    // absent does a padded class 2 format descriptor look like a class 1 one.
+    let shape2 = asg2 || (fmt2 && !fmt1 && !asg1);
+    let shape1 = asg1 || (fmt1 && !asg2 && !fmt2);
     let ver = |q: u8| match q { 0x00 => 1, 0x20 => 2, 0x30 => 3, _ => 0 };
     let pv = proto.map(ver).unwrap_or(0);
     if pv == 2 || pv == 3 { return (pv, UAC_FROM_PROTOCOL); }
@@ -357,17 +365,47 @@ pub fn uac_version_of(cfg: &[u8]) -> (i32, i32) {
     (1, UAC_FROM_SHAPE)                    // Linux assumes class 1 for an unknown protocol
 }
 /// The class of one streaming interface. Its own `bInterfaceProtocol` decides; a
-/// class 1 protocol is corrected by the configuration-level detector only when
-/// that detector did not get its answer from another interface's protocol, so a
-/// device that exposes both classes keeps each interface's own class.
-fn stream_version(p: &[u8], cfg_ver: i32, cfg_vfrom: i32) -> (i32, i32) {
-    match at(p, 7) {
-        0x20 => (2, UAC_FROM_PROTOCOL),
-        0x30 => (3, UAC_FROM_PROTOCOL),
-        0x00 => if cfg_vfrom != UAC_FROM_PROTOCOL && cfg_ver == 2 { (cfg_ver, cfg_vfrom) }
-                else { (1, UAC_FROM_PROTOCOL) },
-        _ => (cfg_ver, cfg_vfrom),
+/// class 1 protocol is corrected by the interface's own class-specific descriptors
+/// and the configuration-level detector, so a device that exposes both classes
+/// keeps each interface's own class and a class 2 stream whose protocol byte is
+/// wrong is still read as class 2.
+fn stream_version(cfg: &[u8], start: usize, cfg_ver: i32, cfg_vfrom: i32) -> (i32, i32) {
+    let q = at(&cfg[start..], 7);
+    if q == 0x20 { return (2, UAC_FROM_PROTOCOL); }
+    if q == 0x30 { return (3, UAC_FROM_PROTOCOL); }
+    // The interface's own descriptors are the strongest evidence when its
+    // protocol is missing or wrong: a class 2 AS_GENERAL is 16 bytes (class 1 is
+    // 7), and a class 2 format type I is 6 (class 1 is 8 or more).
+    let (mut asg1, mut asg2, mut fmt1, mut fmt2) = (false, false, false, false);
+    for (i, p) in descriptors(cfg, start) {
+        if at(p, 1) == 4 && i != start { break; }
+        if at(p, 1) != 0x24 { continue; }
+        if at(p, 2) == 1 {
+            if at(p, 0) >= 16 { asg2 = true; } else if at(p, 0) >= 7 { asg1 = true; }
+        } else if at(p, 2) == 2 {
+            if (6..=7).contains(&at(p, 0)) { fmt2 = true; } else if at(p, 0) >= 8 { fmt1 = true; }
+        }
     }
+    let shape2 = asg2 || (fmt2 && !fmt1 && !asg1);
+    let shape1 = asg1 || (fmt1 && !asg2 && !fmt2);
+    // Prefer the configuration-level evidence when it agrees with the interface
+    // and did not come from another interface's protocol; otherwise the
+    // interface's own shape is the correction.
+    if shape2 {
+        if cfg_ver >= 2 && cfg_vfrom != UAC_FROM_PROTOCOL { return (cfg_ver, cfg_vfrom); }
+        if cfg_ver == 3 { return (3, UAC_FROM_PROTOCOL); }
+        return (2, UAC_FROM_SHAPE);
+    }
+    if shape1 {
+        if cfg_ver == 1 && cfg_vfrom != 0 { return (1, cfg_vfrom); }
+        return (1, if q == 0x00 { UAC_FROM_PROTOCOL } else { UAC_FROM_SHAPE });
+    }
+    if q == 0x00 {
+        if cfg_ver == 2 && cfg_vfrom != UAC_FROM_PROTOCOL { return (cfg_ver, cfg_vfrom); }
+        return (1, UAC_FROM_PROTOCOL);
+    }
+    if cfg_ver != 0 { return (cfg_ver, cfg_vfrom); }
+    (1, UAC_FROM_PROTOCOL)
 }
 /// The listed rate nearest to `want` (on a tie the higher one), so a device without the
 /// rate asked for plays the closest it has.
@@ -422,14 +460,15 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
             if at(p, 0) >= 16 { ch2 = at(p, 10) as i32; pcm8 = (le32(p, 6) & 0x3) == 2; }
             else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // class 1 wFormatTag: PCM8
         }
-        else if at(p, 1) == 0x24 && at(p, 2) == 2 && at(p, 0) == 6 {      // class 2 format type I
-            ft = at(p, 3); sub = at(p, 4) as i32; bits = at(p, 5) as i32; have = true;
-        }
-        else if at(p, 1) == 0x24 && at(p, 2) == 2 && at(p, 0) >= 8 {  // class 1 format type I
-            ft = at(p, 3); ch = at(p, 4) as i32; sub = at(p, 5) as i32; bits = at(p, 6) as i32;
-            if at(p, 7) != 0 { nfreq = at(p, 7) as usize; if i + 8 + nfreq * 3 <= cfg.len() { freqs = Some(i + 8); } }
-            else if at(p, 0) >= 14 { range = Some((le24(p, 8), le24(p, 11))); }
-            have = true;
+        else if at(p, 1) == 0x24 && at(p, 2) == 2 {
+            if is2 {                                     // class 2/3 format type I (Linux accepts >= 6)
+                if at(p, 0) >= 6 { ft = at(p, 3); sub = at(p, 4) as i32; bits = at(p, 5) as i32; have = true; }
+            } else if at(p, 0) >= 8 {                    // class 1 format type I
+                ft = at(p, 3); ch = at(p, 4) as i32; sub = at(p, 5) as i32; bits = at(p, 6) as i32;
+                if at(p, 7) != 0 { nfreq = at(p, 7) as usize; if i + 8 + nfreq * 3 <= cfg.len() { freqs = Some(i + 8); } }
+                else if at(p, 0) >= 14 { range = Some((le24(p, 8), le24(p, 11))); }
+                have = true;
+            }
         } else if at(p, 1) == 5 && at(p, 0) >= 7 { iso_out_ep(p, o); }
     }
     if !is2 {
@@ -717,24 +756,28 @@ fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool 
         if !audio(p) { continue; }
         if p[6] == 1 && o.ac < 0 { o.ac = p[2] as c_int; continue; }
         if p[6] != 2 || p[4] == 0 { continue; }
-        let (iver, ifrom) = stream_version(p, ver, vfrom);
+        let (iver, ifrom) = stream_version(cfg, i, ver, vfrom);
         let mut one = UacFmt { ac: o.ac, stream: -1, version: iver, vfrom: ifrom, ..Default::default() };
         if !alt_format(cfg, i, &mut one, want_rate, iver, ifrom) { continue; }
         one.stream = p[2] as c_int; one.alt = p[3] as c_int;
         let s = uac_score(&one, want_rate, want_bits);
         if o.stream < 0 || s > best { *o = one; best = s; }
     }
-    if o.ac >= 0 && o.stream < 0 {
+    if o.stream < 0 {
         for (i, p) in descriptors(cfg, 0) {
             if !audio(p) || p[6] != 2 || p[4] == 0 { continue; }
-            let (iver, ifrom) = stream_version(p, ver, vfrom);
+            let (iver, ifrom) = stream_version(cfg, i, ver, vfrom);
             let mut one = *o;
             if !alt_loose(cfg, i, &mut one, want_rate, iver, ifrom) { continue; }
             one.stream = p[2] as c_int; one.alt = p[3] as c_int;
             *o = one;
         }
     }
-    if o.ac < 0 || o.stream < 0 || o.ep == 0 { return false; }
+    if o.stream < 0 || o.ep == 0 { return false; }
+    /* A stream whose control interface is missing or mislabelled can still be
+     * played; it just has no feature units or clock entity to program. Name it
+     * after its streaming interface so the caller can still list it. */
+    if o.ac < 0 { o.ac = o.stream; }
     if o.class2 != 0 { o.clock = clock_of(cfg, o.link); }
     true
 }
@@ -890,7 +933,7 @@ mod tests {
     const UACMIXED: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,0x14,0x00,1,1,
         9,4,1,1,1,1,2,0,0,  7,0x24,1,1,0,0x01,0x00,
         11,0x24,2,1,2,2,16,1,0x80,0xBB,0x00,  9,5,0x01,1,0xC0,0x00,1,0,0,
-        9,4,2,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,  7,0x24,2,1,2,16,0,
+        9,4,2,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,  5,0x24,2,1,2,
         7,5,0x01,3,0x60,0x00,1 ];
     #[test]
     fn uac_version() {
@@ -923,10 +966,42 @@ mod tests {
                    (1, 1, UAC_FROM_PROTOCOL, 0, 48000, 2));
         // each interface keeps its own protocol, even when the configuration-level
         // detector found class 2 on the other one
-        let p1 = &[9,4,1,1,1,1,2,0x00,0];
-        let p2 = &[9,4,2,1,1,1,2,0x20,0];
-        assert_eq!(stream_version(p1, 2, UAC_FROM_PROTOCOL), (1, UAC_FROM_PROTOCOL));
-        assert_eq!(stream_version(p2, 2, UAC_FROM_PROTOCOL), (2, UAC_FROM_PROTOCOL));
+        let c = &[9,4,1,1,1,1,2,0x00,0, 9,4,2,1,1,1,2,0x20,0];
+        assert_eq!(stream_version(c, 0, 2, UAC_FROM_PROTOCOL), (1, UAC_FROM_PROTOCOL));
+        assert_eq!(stream_version(c, 9, 2, UAC_FROM_PROTOCOL), (2, UAC_FROM_PROTOCOL));
+    }
+    // A class 2 device whose format descriptor is padded to eight bytes and whose
+    // streaming protocol is 0x00: the 16-byte AS_GENERAL still proves the class.
+    const UAC2PADDED: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
+        9,4,1,1,1,1,2,0,0,  16,0x24,1,4,0,1,1,0,0,0,2,3,0,0,0,0,
+        8,0x24,2,1,2,16,0,0,  7,5,0x01,5,0x60,0x00,1 ];
+    // Playback says protocol 0x00 while capture says 0x20: the playback stream
+    // must still be read as class 2 from its own descriptors, not as class 1.
+    const UAC2MIXEDPROTO: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,  6,0x24,2,1,2,16,
+        7,5,0x81,5,0x60,0x00,1,
+        9,4,2,1,1,1,2,0,0,  16,0x24,1,4,0,1,1,0,0,0,2,3,0,0,0,0,  6,0x24,2,1,2,16,
+        7,5,0x02,5,0x60,0x00,1 ];
+    // A streaming interface with no AudioControl interface at all: still list it
+    // (the clock and feature units simply cannot be programmed).
+    const UAC2NOAC: &[u8] = &[ 9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,
+        6,0x24,2,1,2,16,  7,5,0x01,5,0x60,0x00,1 ];
+    #[test]
+    fn uac_padded_and_missing() {
+        let (ok, f) = uac_parse_want(UAC2PADDED, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.version, f.class2, f.channels, f.frame_bytes, f.bits, f.clock),
+                   (2, 1, 2, 2, 16, 41));
+        let (ok, f) = uac_parse_want(UAC2MIXEDPROTO, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.stream, f.version, f.vfrom, f.class2, f.channels, f.ep),
+                   (2, 2, UAC_FROM_SHAPE, 1, 2, 2));
+        let (ok, f) = uac_parse_want(UAC2NOAC, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.ac, f.stream, f.version, f.class2, f.channels, f.ep),
+                   (1, 1, 2, 1, 2, 1));
     }
     #[test]
     fn hid() {

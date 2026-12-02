@@ -260,7 +260,8 @@ static int ehci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     ehci_t *e = h->priv;
     (void)low;
     if (addr < 0 || addr > 127) return -1;
-    if (len > 2048) len = 2048;
+    /* setup + 62 data qTDs + status fit the 64 qTDs; the bounce buffer is 4 KB */
+    if (len > 3968) len = 3968;
     uint32_t sp = e->rt[addr].speed;
     int mp = e->rt[addr].mp0 ? e->rt[addr].mp0 : 64;
     uint8_t *data = e->bounce;

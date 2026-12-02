@@ -761,22 +761,28 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
     if (get_descriptor(h, addr, low, 2, 0, cfg9, 9) < 9) { klog("usb: address %d: no configuration", addr); kfree(d); return false; }
     int total = cfg9[2] | (cfg9[3] << 8);
     if (total < 9) total = 9;
-    if (total > 2048) total = 2048;
+    if (total > 4032) total = 4032;         /* xHCI's control buffer is one page; the others cap lower */
     uint8_t *cfg = kzalloc((size_t)total);
     if (!cfg) { kfree(d); return false; }
-    if (get_descriptor(h, addr, low, 2, 0, cfg, total) < 9) { klog("usb: address %d: configuration read failed", addr); kfree(cfg); kfree(d); return false; }
+    int got = get_descriptor(h, addr, low, 2, 0, cfg, total);
+    if (got < 9) { klog("usb: address %d: configuration read failed", addr); kfree(cfg); kfree(d); return false; }
+    if (got < total) total = got;           /* a short read: do not walk the zero-filled tail */
     int iface = 0;
     parse_config(d, cfg, total, &iface);
     d->iface = iface;
     hid_iface_t hi[4];
-    int nhid = (d->cls == 8 || d->cls == 9) ? 0 : hid_find_interfaces(cfg, total, hi, (int)ARRAY_LEN(hi));
+    /* A composite device can put storage or a hub interface before its audio or
+     * HID ones, so scan the configuration instead of trusting the first class. */
+    int nhid = hid_find_interfaces(cfg, total, hi, (int)ARRAY_LEN(hi));
     d->nhid = (uint8_t)nhid;
     if (nhid > 1)
         klog("usb: %04x:%04x at address %d: %d HID interfaces, so their reports come from their endpoints",
              d->vendor, d->product, addr, nhid);
 
-    if (h->control(h, addr, low, 0x00, 9, 1, 0, NULL, 0) < 0) {      /* SET_CONFIGURATION(1) */
-        klog("usb: address %d: SET_CONFIGURATION failed", addr);
+    uint8_t cfgval = cfg9[5];               /* the configuration's own value, not an assumed 1 */
+    if (!cfgval) cfgval = 1;
+    if (h->control(h, addr, low, 0x00, 9, cfgval, 0, NULL, 0) < 0) {      /* SET_CONFIGURATION */
+        klog("usb: address %d: SET_CONFIGURATION(%d) failed", addr, cfgval);
         kfree(cfg);
         kfree(d);
         return false;
@@ -785,7 +791,7 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
      * the streaming alternate setting it must select. A headset can carry an
      * audio output and HID controls on one device, so both are tried: the HID
      * interfaces must not hide the audio one. */
-    bool audio = d->cls != 8 && d->cls != 9 && usb_audio_attach(h, d, cfg, total);
+    bool audio = usb_audio_attach(h, d, cfg, total);
     kfree(cfg);
 
     if (nhid) {                                                      /* HID: one device per interface */
