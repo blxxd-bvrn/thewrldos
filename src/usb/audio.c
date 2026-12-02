@@ -23,6 +23,7 @@ typedef struct {
     int rate, channels, frame_bytes;
     int sample_bytes, bits;               /* each sample in the packet: 1 to 4 bytes */
     bool pcm8, class2;                    /* 8-bit samples unsigned; the class negotiated */
+    int version, vfrom;                   /* detected USB Audio class and how */
     int pkt_bytes, pkt_frames;            /* one service interval, nominal (for the log) */
     int si, acc;                          /* microframes per interval; fractional frame count */
     int hi_speed;
@@ -141,11 +142,20 @@ static void ua_ep_rate(usb_dev_t *d, int ep, int stream, int rate)
     if (rr < 0) klog("usb-audio: the device refused %d Hz, using what it has", rate);
 }
 /* The mixer treats this as a normal output device; say which USB Audio class
- * it negotiated, since class 2 is the high-speed path. */
+ * it negotiated and how the detector knows, since class 2 is the high-speed
+ * path and a wrong protocol is the usual reason a device sounds wrong. */
+static const char *ua_ver_name(int v)
+{
+    return v == UAC_VER_3 ? "3.0" : v == UAC_VER_2 ? "2.0" : "1.0";
+}
+static const char *ua_ver_from(int f)
+{
+    return f == UAC_FROM_PROTOCOL ? "protocol" : f == UAC_FROM_HEADER ? "header" : "descriptor";
+}
 static void ua_name(char *name, int cap)
 {
-    snprintf(name, cap, "USB Audio %s (%s, %d Hz stereo)", ua.class2 ? "2.0" : "1.0",
-             ua.hi_speed ? "high speed" : "full speed", ua.rate);
+    snprintf(name, cap, "USB Audio %s via %s (%s, %d Hz stereo)", ua_ver_name(ua.version),
+             ua_ver_from(ua.vfrom), ua.hi_speed ? "high speed" : "full speed", ua.rate);
 }
 
 /* Start the stream in the alternate setting nearest to rate/bits: select it,
@@ -160,10 +170,15 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
         usb_diag("audio %04x:%04x: no playback stream", tmpl->vendor, tmpl->product);
         return false;
     }
+    if (f.version == UAC_VER_3) {
+        UA_FAIL("%04x:%04x: USB Audio class 3.0 is not supported", tmpl->vendor, tmpl->product);
+        usb_diag("audio %04x:%04x: USB Audio class 3.0 is not supported", tmpl->vendor, tmpl->product);
+        return false;
+    }
     int ac = f.ac, stream = f.stream, alt = f.alt, ep = f.ep, maxpkt = f.maxpkt;
     int interval = f.interval, rate = f.rate, ch = f.channels, fb = f.frame_bytes;
     if (f.assumed)
-        klog("usb-audio: %04x:%04x: format not readable, assuming 48 kHz stereo 16-bit",
+        klog("usb-audio: %04x:%04x: format not readable, assuming stereo 16-bit",
              tmpl->vendor, tmpl->product);
     if (ch < 1 || ch > 8 || fb < 1 || fb > 4) {
         UA_FAIL("%d channels of %d bytes is not a format the mixer has", ch, fb);
@@ -187,6 +202,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     }
     bool class2 = f.class2;
     memset(&ua, 0, sizeof ua);
+    ua.version = f.version; ua.vfrom = f.vfrom;
     ua.dev = tmpl;                                      /* kept even if this attempt fails, to retry */
     ua.hi_speed = speed >= 3;
     /* The controller schedules periodic transfers in microframes: a full-speed
@@ -256,7 +272,8 @@ bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len
     ua_cfg = kmalloc((size_t)len);
     ua_cfg_len = ua_cfg ? len : 0;
     if (ua_cfg) memcpy(ua_cfg, cfg, (size_t)len);
-    snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio %s (not playing)", f.class2 ? "2.0" : "1.0");
+    snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio %s via %s (not playing)",
+             ua_ver_name(f.version), ua_ver_from(f.vfrom));
     if (!h->iso_open || !h->iso_send || !h->iso_done)
         UA_FAIL("this controller cannot play isochronous audio yet (USB audio needs an xHCI port)");
     else if (ua_open(h, tmpl, cfg, len, want_rate, want_bits))
@@ -456,8 +473,9 @@ void usb_audio_retry(void) { if (ua.dev && ua_cfg) want_new = true; }
 void usb_audio_diag(char *buf, int cap)
 {
     if (!ua.started) { snprintf(buf, cap, "USB audio: no stream%s%s\n", ua_why[0] ? ": " : "", ua_why); return; }
-    snprintf(buf, cap, "USB audio: %d Hz %d-bit (alternate setting %d), %u packets/s expected, %u sent, %u errors, %d queued, %d bytes each\n",
-             ua.rate, ua.bits, ua.alt, ua.si ? (unsigned)(ua.hi_speed ? 8000 / ua.si : 1000) : 0,
+    snprintf(buf, cap, "USB audio: class %s via %s, %d Hz %d-bit (alternate setting %d), %u packets/s expected, %u sent, %u errors, %d queued, %d bytes each\n",
+             ua_ver_name(ua.version), ua_ver_from(ua.vfrom), ua.rate, ua.bits, ua.alt,
+             ua.si ? (unsigned)(ua.hi_speed ? 8000 / ua.si : 1000) : 0,
              ua.played, ua.errors, ua.queued, ua.pkt_bytes);
 }
 #else

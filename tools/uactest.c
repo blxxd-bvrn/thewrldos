@@ -38,10 +38,10 @@ static const unsigned char uac2[] = {
     8, 0x24, 10, 41, 3, 3, 0, 0,                     /* clock source 41, programmable */
     12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,   /* output terminal 4, clock 41 */
 
-    9, 4, 1, 0, 0, 1, 2, 0, 0,
+    9, 4, 1, 0, 0, 1, 2, 0x20, 0,
     16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,   /* AS header, terminal 4 */
 
-    9, 4, 1, 1, 1, 1, 2, 0, 0,
+    9, 4, 1, 1, 1, 1, 2, 0x20, 0,
     16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
     6, 0x24, 2, 1, 2, 16,                            /* format 1: 2 ch, 2 B, 16 bit (class 2) */
     9, 5, 0x01, 1, 0x18, 0x00, 1, 0, 0               /* ISO OUT, 24 bytes per microframe */
@@ -90,6 +90,9 @@ int main(void)
     check("uac1 channels", f.channels, 2);
     check("uac1 frame bytes", f.frame_bytes, 2);
     check("uac1 is class 1", f.class2, 0);
+    check("uac1 version", f.version, UAC_VER_1);
+    check("uac1 version from protocol", f.vfrom, UAC_FROM_PROTOCOL);
+    check("uac1 detector", uac_version(uac1, sizeof uac1), UAC_VER_1);
 
     check("uac2 parse", uac_parse(uac2, sizeof uac2, &f), 1);
     check("uac2 control interface", f.ac, 0);
@@ -107,6 +110,9 @@ int main(void)
     check("uac2 bits", f.bits, 16);
     check("uac2 format was read", f.assumed, 0);
     check("uac2 is signed PCM", f.pcm8, 0);
+    check("uac2 version", f.version, UAC_VER_2);
+    check("uac2 version from protocol", f.vfrom, UAC_FROM_PROTOCOL);
+    check("uac2 detector", uac_version(uac2, sizeof uac2), UAC_VER_2);
 
     {   /* class 2, 24-bit samples in 4-byte subslots, and an endpoint whose
          * wMaxPacketSize carries a multiplier in bits 12:11 (masked off) */
@@ -116,7 +122,7 @@ int main(void)
             9, 0x24, 1, 0x00, 0x02, 2, 0x1C, 0x00, 0,
             8, 0x24, 10, 41, 3, 3, 0, 0,
             12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
-            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
             16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
             6, 0x24, 2, 1, 4, 24,
             9, 5, 0x01, 1, 0xC0, 0x09, 1, 0, 0
@@ -129,10 +135,100 @@ int main(void)
         check("uac2 24-bit clock", f.clock, 41);
     }
 
+    {   /* class 2 firmware that leaves bInterfaceProtocol at 0x00: the control
+         * header (bcdADC 2.00) and the class 2 descriptor shapes correct it */
+        static const unsigned char badproto[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("bad protocol parses", uac_parse(badproto, sizeof badproto, &f), 1);
+        check("bad protocol is class 2", f.class2, 1);
+        check("bad protocol version", f.version, UAC_VER_2);
+        check("bad protocol version from header", f.vfrom, UAC_FROM_HEADER);
+        check("bad protocol channels", f.channels, 2);
+        check("bad protocol clock", f.clock, 41);
+    }
+    {   /* an unknown protocol: the header decides, then the descriptor shape */
+        static const unsigned char unknown[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x55, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("unknown protocol version", uac_version(unknown, sizeof unknown), UAC_VER_2);
+        check("unknown protocol parses", uac_parse(unknown, sizeof unknown, &f), 1);
+        check("unknown protocol from header", f.vfrom, UAC_FROM_HEADER);
+        static const unsigned char shape[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x00, 1, 0x1C, 0x00, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x55, 0,
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("shape version", uac_version(shape, sizeof shape), UAC_VER_2);
+        check("shape parses", uac_parse(shape, sizeof shape, &f), 1);
+        check("shape version from descriptors", f.vfrom, UAC_FROM_SHAPE);
+    }
+    {   /* class 3 is detected and parsed, so the caller can report it */
+        static const unsigned char uac3[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x03, 1, 0x1C, 0x00, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x30, 0,
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("uac3 detector", uac_version(uac3, sizeof uac3), UAC_VER_3);
+        check("uac3 parses", uac_parse(uac3, sizeof uac3, &f), 1);
+        check("uac3 version", f.version, UAC_VER_3);
+        check("uac3 is class 2 shaped", f.class2, 1);
+    }
+    {   /* Linux takes a class 1 channel count from the linked input terminal */
+        static const unsigned char term[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x01, 0x14, 0x00, 1, 1,
+            12, 0x24, 2, 1, 0x01, 0x01, 0, 6, 0x3F, 0x00, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x01, 0x00,
+            11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xBB, 0x00,
+            9, 5, 0x01, 1, 0xC0, 0x00, 1, 0, 0
+        };
+        check("terminal channels parse", uac_parse(term, sizeof term, &f), 1);
+        check("terminal channels", f.channels, 6);
+        check("terminal version", f.version, UAC_VER_1);
+    }
+    {   /* a truncated class 1 format descriptor (length 7) is not trusted:
+         * the stream is listed with the assumed stereo format instead */
+        static const unsigned char shortfmt[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x01, 0x14, 0x00, 1, 1,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x01, 0x00,
+            7, 0x24, 2, 1, 2, 2, 16,
+            9, 5, 0x01, 1, 0xC0, 0x00, 1, 0, 0
+        };
+        check("short format still parses", uac_parse(shortfmt, sizeof shortfmt, &f), 1);
+        check("short format is assumed", f.assumed, 1);
+        check("short format is class 1", f.class2, 0);
+        check("short format rate", f.rate, 48000);
+        check("short format channels", f.channels, 2);
+    }
     {   /* a configuration with no audio interface at all */
         static const unsigned char none[] = { 9, 2, 9, 0, 1, 1, 0, 0x80, 50,
                                               9, 4, 0, 0, 0, 3, 1, 1, 0 };
         check("no audio is refused", uac_parse(none, sizeof none, &f), 0);
+        check("no audio version", uac_version(none, sizeof none), UAC_VER_NONE);
     }
     {   /* a streaming interface whose format is not 16-bit stereo is still read */
         static const unsigned char mono[] = {
@@ -159,7 +255,9 @@ int main(void)
         check("no format still parses", uac_parse(nofmt, sizeof nofmt, &f), 1);
         check("no format is assumed", f.assumed, 1);
         check("no format channels", f.channels, 2);
-        check("no format is class 2", f.class2, 1);
+        check("no format is class 1", f.class2, 0);
+        check("no format rate", f.rate, 48000);
+        check("no format version", f.version, UAC_VER_1);
     }
 
     {   /* the feature units on the playback path, for both classes */

@@ -50,8 +50,10 @@ None of it has been verified on a physical machine by this project yet: a report
 - **Graphics:** the firmware framebuffer on any card (no resolution change after boot, except in VMs
   with a Bochs/VirtualBox/VMware adapter). No GPU acceleration on physical cards.
 - **Sound:** Intel HD Audio, AC'97, C-Media CMI8738, Ensoniq AudioPCI, Sound Blaster 16, USB audio
-  (class 1 and 2, stereo or a wider stream with the stereo mix in the first two channels). USB
-  playback feature units are unmuted and set to 0 dB. A USB audio device is always listed in the
+  (class 1 and 2, stereo or a wider stream with the stereo mix in the first two channels). The
+  class is detected from the streaming interface's protocol and cross-checked with the control
+  header and descriptor lengths; class 3 is listed but not played. USB playback feature units are
+  unmuted and set to 0 dB. A USB audio device is always listed in the
   Sound page, even when its stream cannot start, with the reason and a retry. HDMI/DP audio is set
   up on the codec side, but the GPU's display engine has to embed it in the signal, which needs a
   GPU driver.

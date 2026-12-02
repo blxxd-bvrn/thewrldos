@@ -979,9 +979,13 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       isochronous OUT endpoint is kept fed with one packet per service interval (1 ms on a
       full-speed bus, 125 us on a high-speed one). The playback path's feature units are unmuted
       and set to 0 dB, clamped to the range each unit reports, and the packet's frame count keeps
-      a fractional remainder so 44.1 kHz does not drift. When a device offers both classes the
-      class 2 stream is chosen, and the playback device is named `USB Audio 2.0` or `USB Audio 1.0`
-      accordingly. HD Audio is the default output; while it is present the USB device stays in the
+      a fractional remainder so 44.1 kHz does not drift. The class is detected from the streaming
+      interface's `bInterfaceProtocol` (0x00 class 1, 0x20 class 2, 0x30 class 3), cross-checked
+      against the control header's `bcdADC` and the class-specific descriptor lengths, so firmware
+      that reports the wrong protocol is still read correctly; class 3 is detected and listed but
+      not played. When a device offers both classes the class 2 stream is chosen, and the playback
+      device is named `USB Audio 2.0 via protocol` (or `via header`/`via descriptor`) or
+      `USB Audio 1.0` accordingly. HD Audio is the default output; while it is present the USB device stays in the
       Sound playback list, and picking it switches the mixer over (HD Audio is kept for switching
       back). When no HD Audio controller is present, a USB audio device becomes the output when it
       is plugged in, and the card it took over from comes back when it is unplugged. When no audio
