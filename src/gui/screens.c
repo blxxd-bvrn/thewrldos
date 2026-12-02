@@ -12,6 +12,15 @@
 /* ---------------- boot screen ---------------- */
 static int boot_frame;
 static char boot_msg[96];
+static volatile bool boot_anim_on;
+/* The globe keeps spinning while anything loads: the boot task yields during
+ * device/disk waits, and this task draws a frame on each of those gaps. The
+ * scheduler is cooperative on this CPU, so it never draws over the boot task. */
+static void boot_anim_task(void *arg) {
+    (void)arg;
+    while (boot_anim_on) { boot_frame++; boot_draw(0); task_sleep(30); }
+    task_exit(0);
+}
 static void boot_draw(int pct) {
     canvas_t *c = &screen;
     gfx_clear(c, BLACK);
@@ -45,7 +54,12 @@ static void boot_draw(int pct) {
     draw_text(c, FONT_SMALL, SCREEN_W - 230, SCREEN_H - 20, "An original XP-style hobby operating system", HEX(0x707070));
     gfx_present(CURSOR_BUSY, -100, -100);
 }
-void boot_screen_begin(void) { boot_frame = 0; boot_draw(0); }
+void boot_screen_begin(void) {
+    boot_frame = 0;
+    boot_anim_on = true;
+    task_create("bootanim", boot_anim_task, NULL, 16384);
+    boot_draw(0);
+}
 void boot_screen_progress(const char *msg, int pct) {
     strlcpy(boot_msg, msg, sizeof boot_msg);
     uint32_t until = timer_ticks() + (boot_verbose ? 60 : 260);
@@ -57,6 +71,7 @@ void boot_screen_status(const char *msg, int pct) {
     boot_frame++; boot_draw(pct);
 }
 void boot_screen_end(void) {
+    boot_anim_on = false;                              /* the animator exits on its next tick */
     for (int i = 0; i < 16; i++) { blend_rect(&screen, 0, 0, SCREEN_W, SCREEN_H, BLACK, 60); gfx_present(CURSOR_BUSY, -100, -100); task_sleep(15); }
 }
 
