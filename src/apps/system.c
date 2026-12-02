@@ -112,18 +112,18 @@ static void tm_paint(window_t *w) {
         graph(c, R(body.x + 30 + gw, body.y + 28, body.w - gw - 50, 90), t->cpu, HEX(0x00FF00));
         draw_group(c, R(body.x + 10, body.y + 136, gw, 120), "Heap Usage");
         fill_rect(c, body.x + 20, body.y + 156, gw - 20, 90, BLACK);
-        snprintf(b, sizeof b, "%u MB", mm_used() / (1024 * 1024)); draw_text_centered(c, FONT_UI, R(body.x + 20, body.y + 230, gw - 20, 14), b, HEX(0x00FF00));
+        snprintf(b, sizeof b, "%llu MB", (unsigned long long)(mm_used() / (1024 * 1024))); draw_text_centered(c, FONT_UI, R(body.x + 20, body.y + 230, gw - 20, 14), b, HEX(0x00FF00));
         int mh = t->mem[119] * 70 / 100;
         for (int y = 0; y < 70; y += 3) fill_rect(c, body.x + 30, body.y + 160 + y, gw - 40, 2, (70 - y) <= mh ? HEX(0xFFFF00) : HEX(0x404000));
         draw_group(c, R(body.x + 20 + gw, body.y + 136, body.w - gw - 30, 120), "Memory Usage History");
         graph(c, R(body.x + 30 + gw, body.y + 156, body.w - gw - 50, 90), t->mem, HEX(0xFFFF00));
         int y = body.y + 266;
         snprintf(b, sizeof b, "Physical memory: %llu MB", (unsigned long long)(mm_phys_total() / (1024 * 1024))); draw_text(c, FONT_UI, body.x + 14, y, b, T.text);
-        snprintf(b, sizeof b, "Kernel heap: %u / %u KB", mm_used() / 1024, mm_total() / 1024); draw_text(c, FONT_UI, body.x + 14, y + 18, b, T.text);
+        snprintf(b, sizeof b, "Kernel heap: %llu / %llu KB", (unsigned long long)(mm_used() / 1024), (unsigned long long)(mm_total() / 1024)); draw_text(c, FONT_UI, body.x + 14, y + 18, b, T.text);
         uint32_t up = timer_ticks() / 1000; snprintf(b, sizeof b, "Up time: %u:%02u:%02u   Tasks: %d   Open windows: %d", up / 3600, (up / 60) % 60, up % 60, task_count(), wm_window_count());
         draw_text(c, FONT_UI, body.x + 260, y, b, T.text);
     }
-    char st[96]; snprintf(st, sizeof st, "Processes: %d     CPU Usage: %d%%     Heap: %u MB / %u MB", task_count(), t->cpu_now, mm_used() >> 20, mm_total() >> 20);
+    char st[96]; snprintf(st, sizeof st, "Processes: %d     CPU Usage: %d%%     Heap: %llu MB / %llu MB", task_count(), t->cpu_now, (unsigned long long)(mm_used() >> 20), (unsigned long long)(mm_total() >> 20));
     hline(c, 0, c->h - 22, c->w, T.face_dark);
     draw_text(c, FONT_UI, 8, c->h - 18, st, T.text);
 }
@@ -153,7 +153,7 @@ static void about_paint(window_t *w) {
         "Drivers: PS/2 keyboard & mouse, RTC, PCI, VBE framebuffer, PC speaker", "Win32 subsystem for " OS_EXE_DESC " .exe programs", "POSIX-style shell for .sh scripts",
         "UDIF .dmg disk images with FAT volumes and .app bundles", "", "Fonts: Liberation family (SIL Open Font License).", "Icons and wallpapers are original procedural artwork." };
     for (unsigned i = 0; i < ARRAY_LEN(lines); i++) { draw_text(c, FONT_UI, 20, y, lines[i], T.text); y += 17; }
-    char b[96]; snprintf(b, sizeof b, "Physical memory available to " OS_NAME ": %u KB", mm_phys_total() / 1024);
+    char b[96]; snprintf(b, sizeof b, "Physical memory available to " OS_NAME ": %llu KB", (unsigned long long)(mm_phys_total() / 1024));
     draw_text(c, FONT_UI, 20, y + 6, b, T.gray_text);
     snprintf(b, sizeof b, "This product is licensed to: %s", user_name);
     draw_text(c, FONT_UI, 20, y + 24, b, T.gray_text);

@@ -92,7 +92,7 @@ static void md_tick(window_t *w) {
 }
 static void md_start(window_t *w, md_t *m) {
     md_free(m);
-    uint32_t freeb = mm_total() > mm_used() ? mm_total() - mm_used() : 0;
+    uint64_t freeb = mm_total() > mm_used() ? mm_total() - mm_used() : 0;
     int want = MIN(levels[m->level].mb, (int)(freeb / 2 / CHUNK));
     want = MIN(want, MAXCHUNKS);
     for (int i = 0; i < want; i++) { void *p = kmalloc(CHUNK); if (!p) break; m->chunks[m->nchunks++] = p; }
@@ -134,7 +134,7 @@ static void md_paint(window_t *w) {
         y += 24;
     }
     char b[120];
-    uint32_t freeb = mm_total() > mm_used() ? mm_total() - mm_used() : 0;
+    uint64_t freeb = mm_total() > mm_used() ? mm_total() - mm_used() : 0;
     snprintf(b, sizeof b, "Installed memory: %u MB   Free kernel heap: %u MB", (unsigned)(mm_phys_total() >> 20), freeb >> 20);
     draw_text(c, FONT_UI, 14, y + 4, b, T.gray_text);
     y += 30;

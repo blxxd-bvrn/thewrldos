@@ -867,7 +867,7 @@ static void page_system(window_t *w, cp_t *c, int ox, int oy) {
     persist_status(vals[7], 96);
     snprintf(vals[0], 96, "%s (%s)", br, v);
     snprintf(vals[1], 96, "%llu MB", (unsigned long long)(mm_phys_total() / (1024 * 1024)));
-    snprintf(vals[2], 96, "%u KB used of %u MB", mm_used() / 1024, mm_total() / (1024 * 1024));
+    snprintf(vals[2], 96, "%llu KB used of %llu MB", (unsigned long long)(mm_used() / 1024), (unsigned long long)(mm_total() / (1024 * 1024)));
     snprintf(vals[3], 96, OS_ARCH_DESC);
     uint32_t up = timer_ticks() / 1000; snprintf(vals[4], 96, "%u:%02u:%02u", up / 3600, (up / 60) % 60, up % 60);
     snprintf(vals[5], 96, "%d running (cooperative scheduler)", task_count());

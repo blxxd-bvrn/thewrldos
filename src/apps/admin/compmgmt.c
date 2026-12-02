@@ -190,7 +190,7 @@ static void cm_paint(window_t *w) {
         int y = body.y + 140;
         snprintf(b, sizeof b, "Processor use: %d %%", m->cpu_now); draw_text(c, FONT_UI, body.x + 4, y, b, T.text); y += 20;
         snprintf(b, sizeof b, "Physical memory: %u MB", (unsigned)(mm_phys_total() >> 20)); draw_text(c, FONT_UI, body.x + 4, y, b, T.text); y += 20;
-        snprintf(b, sizeof b, "Kernel heap: %u MB used of %u MB", mm_used() >> 20, mm_total() >> 20); draw_text(c, FONT_UI, body.x + 4, y, b, T.text); y += 20;
+        snprintf(b, sizeof b, "Kernel heap: %llu MB used of %llu MB", (unsigned long long)(mm_used() >> 20), (unsigned long long)(mm_total() >> 20)); draw_text(c, FONT_UI, body.x + 4, y, b, T.text); y += 20;
         draw_progress(c, R(body.x + 4, y, MIN(300, body.w - 8), 16), mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0); y += 26;
         uint32_t up = timer_ticks() / 1000;
         snprintf(b, sizeof b, "Up time: %u:%02u:%02u   Tasks: %d   Windows: %d", up / 3600, (up / 60) % 60, up % 60, task_count(), wm_window_count()); draw_text(c, FONT_UI, body.x + 4, y, b, T.text);

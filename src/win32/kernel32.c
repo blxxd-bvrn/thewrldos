@@ -459,9 +459,9 @@ static SIZE_T WINAPI VirtualQuery(const void *addr, MBI *m, SIZE_T len) {
 static BOOL WINAPI VirtualProtect(void *a, DWORD n, DWORD np, DWORD *op) { if (op) *op = 0x40; return 1; }
 static BOOL WINAPI FlushInstructionCache(HANDLE h, const void *a, DWORD n) { return 1; }
 typedef struct { DWORD len, load; SIZE_T total_phys, avail_phys, total_page, avail_page, total_virt, avail_virt; } MEMORYSTATUS;
-static void WINAPI GlobalMemoryStatus(MEMORYSTATUS *m) { m->len = sizeof *m; m->total_phys = mm_phys_total(); m->avail_phys = mm_total() - mm_used(); m->load = mm_used() * 100 / mm_total(); m->total_page = m->total_phys; m->avail_page = m->avail_phys; m->total_virt = 0x7FFE0000; m->avail_virt = m->avail_phys; }
+static void WINAPI GlobalMemoryStatus(MEMORYSTATUS *m) { uint64_t av = mm_total() > mm_used() ? mm_total() - mm_used() : 0; uint64_t ph = mm_phys_total(); m->len = sizeof *m; m->total_phys = ph > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)ph; m->avail_phys = av > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)av; m->load = mm_total() ? (uint32_t)(mm_used() * 100 / mm_total()) : 0; m->total_page = m->total_phys; m->avail_page = m->avail_phys; m->total_virt = 0x7FFE0000; m->avail_virt = m->avail_phys; }
 typedef struct { DWORD len, load; uint64_t total_phys, avail_phys, total_page, avail_page, total_virt, avail_virt, ext; } MEMORYSTATUSEX;
-static BOOL WINAPI GlobalMemoryStatusEx(MEMORYSTATUSEX *m) { m->load = mm_used() * 100 / mm_total(); m->total_phys = mm_phys_total(); m->avail_phys = mm_total() - mm_used(); m->total_page = m->total_phys; m->avail_page = m->avail_phys; m->total_virt = 0x7FFE0000; m->avail_virt = m->avail_phys; m->ext = 0; return 1; }
+static BOOL WINAPI GlobalMemoryStatusEx(MEMORYSTATUSEX *m) { m->load = mm_total() ? (uint32_t)(mm_used() * 100 / mm_total()) : 0; m->total_phys = mm_phys_total(); m->avail_phys = mm_total() - mm_used(); m->total_page = m->total_phys; m->avail_page = m->avail_phys; m->total_virt = 0x7FFE0000; m->avail_virt = m->avail_phys; m->ext = 0; return 1; }
 
 /* ---------------- time ---------------- */
 typedef struct { WORD y, mo, dow, d, h, mi, s, ms; } SYSTEMTIME;

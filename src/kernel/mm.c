@@ -10,15 +10,16 @@ extern uint8_t kernel_end[];
 static uint32_t page_dir[1024] __attribute__((aligned(4096)));
 #endif
 static uintptr_t heap_start, heap_end;
-static uint32_t heap_used; static uint64_t phys_total;
+static uint64_t heap_used; static uint64_t phys_total;
 
 /* ---------- heap: address-ordered block list with coalescing ---------- */
 typedef struct block {
-    uint32_t size;          /* total size including header */
+    uint64_t size;          /* total size including header (64-bit: heaps past 4 GiB) */
     uint32_t magic;         /* 0xF2EE / 0xA110C */
+    uint32_t rsvd;
     struct block *next, *prev;
-#ifdef __x86_64__
-    uint64_t pad;           /* keep blocks (and what we hand out) 16-byte aligned */
+#ifndef __x86_64__
+    uint64_t pad;           /* keep the header 32 bytes so hand-outs stay 16-aligned */
 #endif
 } block_t;
 #define HDR sizeof(block_t)
@@ -37,26 +38,43 @@ static void heap_init(uintptr_t start, uintptr_t end) {
     heap_rover = heap_first;
 }
 
-/* Makes [p, p + n) of a freshly initialised heap one allocated block (memory already in
- * use there, such as the initrd), with free blocks before and after it. */
-static void *heap_claim(uintptr_t p, uint32_t n) {
-    block_t *b = (block_t *)(p - HDR);
-    uintptr_t front = (uintptr_t)b - heap_start;
-    uint32_t need = (n + HDR + 15) & ~15u;
-    if (((uintptr_t)b & 15) || (uintptr_t)b < heap_start || (uintptr_t)b + need > heap_end || heap_first->next) return NULL;
-    if (front && front < HDR + 64) return NULL;
-    uintptr_t rest = heap_end - ((uintptr_t)b + need);
-    if (rest < HDR + 64) { need += rest; rest = 0; }
-    b->size = need; b->magic = MAGIC_USED; b->next = NULL; b->prev = NULL;
-    if (rest) {
-        block_t *t = (block_t *)((uint8_t *)b + need);
-        t->size = rest; t->magic = MAGIC_FREE; t->next = NULL; t->prev = b; b->next = t;
+/* Marks [p, p + n) of the heap as one allocated block (memory already in use
+ * there, such as the initrd, or a reserved hole the heap must never hand out).
+ * Works with any number of existing blocks: splits the free block that contains
+ * the range into free-before / used / free-after. */
+static void *heap_reserve(uintptr_t p, uint64_t n) {
+    uintptr_t s = p & ~(uintptr_t)15;
+    uint64_t need = (n + HDR + 15) & ~(uint64_t)15;
+    for (block_t *b = heap_first; b; b = b->next) {
+        uintptr_t bs = (uintptr_t)b, be = bs + b->size;
+        if (b->magic != MAGIC_FREE || s < bs + HDR || s + need > be) continue;
+        uint64_t front = s - bs, rest = be - (s + need);
+        block_t *used = (block_t *)s;
+        if (front < HDR + 64) { s = bs; need += front; front = 0; used = b; }
+        if (rest < HDR + 64) { need += rest; rest = 0; }
+        used->size = need; used->magic = MAGIC_USED;
+        if (front) {
+            b->size = front;
+            used->next = b->next; used->prev = b;
+            if (b->next) b->next->prev = used;
+            b->next = used;
+        } else {
+            used->next = b->next; used->prev = b->prev;
+            if (b->prev) b->prev->next = used; else heap_first = used;
+            if (b->next) b->next->prev = used;
+        }
+        if (rest) {
+            block_t *t = (block_t *)(s + need);
+            t->size = rest; t->magic = MAGIC_FREE;
+            t->next = used->next; t->prev = used;
+            if (used->next) used->next->prev = t;
+            used->next = t;
+        }
+        heap_used += need;
+        heap_rover = heap_first;
+        return (void *)(s + HDR);
     }
-    if (front) { heap_first->size = front; heap_first->next = b; b->prev = heap_first; }
-    else heap_first = b;
-    heap_rover = heap_first;
-    heap_used += need;
-    return (void *)p;
+    return NULL;
 }
 
 void *kmalloc(size_t n) {
@@ -132,8 +150,8 @@ size_t kmalloc_usable(void *p) {
     return b->magic == MAGIC_USED ? b->size - HDR : 0;
 }
 void kfree_aligned(void *p) { if (p) kfree((void *)((uintptr_t *)p)[-1]); }
-uint32_t mm_total(void) { return heap_end - heap_start; }
-uint32_t mm_used(void) { return heap_used; }
+uint64_t mm_total(void) { return heap_end - heap_start; }
+uint64_t mm_used(void) { return heap_used; }
 uint64_t mm_phys_total(void) { return phys_total; }
 
 /* ---------- paging ---------- */
@@ -394,11 +412,48 @@ void mm_initrd_consumed(const uint8_t *upto) {
 uintptr_t w32_dll_area; uint32_t w32_dll_area_size;
 bool boot_verbose, boot_safe_mode, boot_force_lapic, boot_nosmp;
 
+/* The heap may span up to 384 GiB: PML4[0] with 1 GiB pages covers 512 GiB. */
+#define MM_MAX_RAM (384ull * 1024 * 1024 * 1024)
+#ifdef __x86_64__
+static bool have_1gb_pages(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001u), "c"(0));
+    return (d & (1u << 26)) != 0;
+}
+#endif
+/* mem=230M / mem=64G: a boot-time cap on the usable heap (default: all real RAM). */
+static uint64_t parse_memcap(const char *s) {
+    uint64_t v = 0;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (uint64_t)(*s - '0'); s++; }
+    if (*s == 'k' || *s == 'K') v <<= 10;
+    else if (*s == 'm' || *s == 'M') v <<= 20;
+    else if (*s == 'g' || *s == 'G') v <<= 30;
+    return v;
+}
+/* Reserved holes (ACPI, runtime services, the PCI aperture) inside the heap's
+ * range become allocated blocks so the linear heap never hands them out. */
+static void reserve_holes(uintptr_t lowest, uint64_t top) {
+    for (int i = 0; i < bootinfo.mmap_count; i++) {
+        const boot_mmap_t *e = &bootinfo.mmap[i];
+        if (e->type == 1) continue;
+        uint64_t s = e->addr, en = e->addr + e->len;
+        if (en <= lowest || s >= top) continue;
+        if (s < lowest) s = lowest;
+        if (en > top) en = top;
+        if (en > s) heap_reserve((uintptr_t)s, en - s);
+    }
+    if (top > 0x100000000ull) {                    /* the legacy PCI aperture */
+        uint64_t s = 0xC0000000ull < lowest ? lowest : 0xC0000000ull;
+        if (0x100000000ull > s) heap_reserve((uintptr_t)s, 0x100000000ull - s);
+    }
+}
+
 void mm_init(void) {
     /* 4..16 MiB is reserved for Win32 process images; the kernel itself is loaded at 16 MiB */
     uintptr_t lowest = ((uintptr_t)kernel_end + 0xFFF) & ~(uintptr_t)0xFFF;
     if (lowest < 16 * 1024 * 1024) lowest = 16 * 1024 * 1024;
-    uint32_t top = 64 * 1024 * 1024;
+    uint64_t top = 64 * 1024 * 1024;
+    uint64_t ramtop = 0;
     if (bootinfo.have_mem) phys_total = (uint64_t)(bootinfo.mem_upper + 1024) * 1024;
     if (bootinfo.mmap_count) {
         uint64_t best = 0, ramsz = 0;
@@ -407,12 +462,16 @@ void mm_init(void) {
             if (e->type == 1 && e->addr >= 0x100000) {
                 uint64_t end = e->addr + e->len;
                 ramsz += e->len;
-                if (e->addr < 0xF0000000ull) { if (end > 0xF0000000ull) end = 0xF0000000ull; if (end - e->addr > best) { best = end - e->addr; top = (uint32_t)end; } }
+                if (end > ramtop) ramtop = end;
+                if (e->addr < 0xF0000000ull) {
+                    uint64_t e2 = end > 0xF0000000ull ? 0xF0000000ull : end;
+                    if (e2 - e->addr > best) { best = e2 - e->addr; top = e2; }
+                }
             }
         }
         if (ramsz) phys_total = ramsz;
         if (top > phys_total) phys_total = top;
-    } else if (bootinfo.have_mem) top = (bootinfo.mem_upper + 1024) * 1024;
+    } else if (bootinfo.have_mem) { top = (bootinfo.mem_upper + 1024) * 1024; ramtop = top; }
 
     /* initrd module: copy it above the reserved window */
     uintptr_t kernel_top = lowest;
@@ -426,6 +485,7 @@ void mm_init(void) {
             klog("initrd: module at %llx is above the 4 GiB identity map, ignored", (unsigned long long)s);
         }
     }
+    uint64_t memcap = 0;
     if (bootinfo.cmdline) {
         const char *cmd = bootinfo.cmdline;
         if (strstr(cmd, "verbose")) boot_verbose = true;
@@ -436,50 +496,71 @@ void mm_init(void) {
         if (strstr(cmd, "setup")) boot_setup_mode = true;
         const char *r = strstr(cmd, "root=");
         if (r) boot_root_serial = strtoul(r + 5, NULL, 16);
+        const char *m = strstr(cmd, "mem=");
+        if (m) memcap = parse_memcap(m + 4);
     }
-    /* Stay inside the one available region that holds the kernel and initrd.
-     * EFI memory maps have reserved holes (ACPI, runtime services) that a
-     * linear heap growing towards the top of RAM must not walk into.  On a
-     * BIOS map this normally selects the same range as before. */
-    if (bootinfo.mmap_count) {
-        for (int i = 0; i < bootinfo.mmap_count; i++) {
-            const boot_mmap_t *e = &bootinfo.mmap[i];
-            if (e->type != 1 || e->addr > lowest || lowest >= e->addr + e->len) continue;
-            uint64_t end = e->addr + e->len;
-            if (end > 0xF0000000ull) end = 0xF0000000ull;
-            if (end > lowest) top = (uint32_t)end;
-            break;
+    /* Past 4 GiB the boot stub's identity map stops. Extend it with 1 GiB pages
+     * over the real RAM (up to 384 GiB) so the heap can use the whole machine;
+     * reserved holes inside that range are claimed below, never handed out. */
+    bool high = false;
+#ifdef __x86_64__
+    if (ramtop > 0x100000000ull && have_1gb_pages()) {
+        uint64_t hi = ramtop > MM_MAX_RAM ? MM_MAX_RAM : ramtop;
+        hi &= ~0x3FFFFFFFull;
+        if (hi > 0x100000000ull) {
+            for (uint64_t g = 4; g < (hi >> 30); g++) boot_pdpt[g] = (g << 30) | 0x83;
+            flush_tlb();
+            top = hi;
+            high = true;
         }
     }
+#endif
+    if (!high) {
+        /* Stay inside the one available region that holds the kernel and initrd:
+         * a linear heap must not walk into EFI reserved holes. On a BIOS map this
+         * selects the same range as before. */
+        if (bootinfo.mmap_count) {
+            for (int i = 0; i < bootinfo.mmap_count; i++) {
+                const boot_mmap_t *e = &bootinfo.mmap[i];
+                if (e->type != 1 || e->addr > lowest || lowest >= e->addr + e->len) continue;
+                uint64_t end = e->addr + e->len;
+                if (end > 0xF0000000ull) end = 0xF0000000ull;
+                if (end > lowest) top = end;
+                break;
+            }
+        }
+        if (top > 0xF0000000ull) top = 0xF0000000ull;
+    }
+    if (memcap && memcap < top) top = memcap;
+    if (top <= lowest) top = lowest + 16 * 1024 * 1024;
 #ifndef __x86_64__
     /* x86: with plenty of memory, the top 64 MiB of the heap's range becomes an address
      * range for the DLLs of Win32 programs (each process maps its own pages there; the
      * kernel never touches those addresses) */
     if (top > lowest && top - lowest >= 320u * 1024 * 1024) {
-        uint32_t area = (top - 64u * 1024 * 1024) & ~0x3FFFFFu;
+        uint32_t area = (uint32_t)((top - 64u * 1024 * 1024) & ~0x3FFFFFull);
         w32_dll_area = area; w32_dll_area_size = 64u * 1024 * 1024;
         top = area;
     }
 #endif
     paging_init();
-    /* An initrd above the kernel (where GRUB normally puts it) is used in place: it moves to
-     * the top of the heap's range and becomes one allocated block there, so unpacking it
-     * needs no second copy (with 64 MB of RAM there is no room for one) and freeing it gives
-     * all of it back. One in low memory, where the ISA DMA buffer and the Win32 program
-     * window live, is copied into the heap instead. */
-    if (mod_end > mod_start && mod_start >= kernel_top && top > mod_end) {
+    heap_init(lowest, top);
+    reserve_holes(lowest, top);
+    /* An initrd above the kernel (where GRUB normally puts it) is used in place on a
+     * small machine: it moves to the top of the heap's range and becomes one allocated
+     * block there, so unpacking needs no second copy. With high RAM there is room for
+     * a copy, and the in-place move would land above the 4 GiB the module came from. */
+    if (!high && mod_end > mod_start && mod_start >= kernel_top && top > mod_end) {
         uint32_t size = mod_end - mod_start;
-        uintptr_t dst = (top - size) & ~(uintptr_t)15;
+        uintptr_t dst = (uintptr_t)((top - size) & ~15ull);
         if (dst >= (uintptr_t)mod_start + 2 * HDR + 64) {
             memmove((void *)dst, (void *)(uintptr_t)mod_start, size);
-            heap_init(mod_start, top);
-            initrd_data = heap_claim(dst, size);
+            initrd_data = heap_reserve(dst, size);
             if (initrd_data) { initrd_size = initrd_full_size = size; (void)kernel_end; return; }
             klog("initrd: could not be kept in place");
             return;
         }
     }
-    heap_init(lowest, top);
     if (mod_end > mod_start) {
         initrd_size = mod_end - mod_start;
         initrd_full_size = initrd_size;

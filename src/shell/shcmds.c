@@ -308,7 +308,7 @@ static int b_sync(const char *cwd, int argc, char **argv, io_t *io) {
     return 0;
 }
 static int b_free(const char *cwd, int argc, char **argv, io_t *io) {
-    out_f(io, "              total        used        free\nMem:     %10u  %10u  %10u  (KB)\n", mm_total() / 1024, mm_used() / 1024, (mm_total() - mm_used()) / 1024);
+    out_f(io, "              total        used        free\nMem:     %10llu  %10llu  %10llu  (KB)\n", (unsigned long long)(mm_total() / 1024), (unsigned long long)(mm_used() / 1024), (unsigned long long)((mm_total() - mm_used()) / 1024));
     out_f(io, "Physical: %llu MB installed\n", (unsigned long long)(mm_phys_total() / (1024 * 1024)));
     return 0;
 }

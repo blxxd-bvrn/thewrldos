@@ -129,8 +129,8 @@ void kfree(void *p);
 void *kmalloc_aligned(size_t n, size_t align);
 size_t kmalloc_usable(void *p);
 void kfree_aligned(void *p);
-uint32_t mm_total(void);
-uint32_t mm_used(void);
+uint64_t mm_total(void);
+uint64_t mm_used(void);
 uint64_t mm_phys_total(void);
 uintptr_t paging_kernel_root(void);                   /* CR3 of the kernel address space */
 #ifdef __x86_64__

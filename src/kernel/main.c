@@ -115,7 +115,7 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
               "Boot with GRUB using the supplied grub.cfg.", bootinfo.have_fb, bootinfo.fb_bpp,
               bootinfo.fb_type, (unsigned long long)bootinfo.fb_addr);
     klog("framebuffer %ux%ux%u at %llx pitch %u", fb_info.width, fb_info.height, fb_info.bpp, (unsigned long long)fb_info.physical, fb_info.pitch);
-    klog("memory: %llu MB detected, heap %u MB", (unsigned long long)(mm_phys_total() / (1024 * 1024)), mm_total() / (1024 * 1024));
+    klog("memory: %llu MB detected, heap %llu MB", (unsigned long long)(mm_phys_total() / (1024 * 1024)), (unsigned long long)(mm_total() / (1024 * 1024)));
     gfx_init();
     gfx_ready = true;
     panic_hook = gfx_panic;

@@ -206,7 +206,10 @@ Boot `wrldos.iso` (in a VM set up for a 64-bit guest, for example VirtualBox's
 the Command Prompt and Notepad run, 64 MB adds Explorer and the system sounds, and 96 MB shows the
 photo wallpapers and leaves room for several programs; a program that does not fit is refused with
 a "Not enough memory" message) and **384 MB** for the 64-bit one, whose live CD carries the Linux programs and
-WebKit; 256 MB is comfortable for the 32-bit browser. The ISO
+WebKit; 256 MB is comfortable for the 32-bit browser. A **low-memory** boot entry (in "More options") starts the
+same editions without the Linux/WebKit initrd and runs in about **230 MB**. The kernel heap uses all installed
+RAM (live and installed) up to **384 GB**, not just the first 4 GB; a `mem=` kernel argument (e.g. `mem=230M`,
+`mem=64G`) caps it for testing. The ISO
 is a hybrid image: a PC-BIOS core and an EFI System Partition with both `EFI/BOOT/BOOTX64.EFI` and
 `EFI/BOOT/BOOTIA32.EFI`, so 64-bit UEFI and 32-bit UEFI firmware (Bay Trail tablets and 2-in-1s,
 early Intel Macs) both boot it; Setup installs both loaders. See [real hardware](docs/HARDWARE.md)
