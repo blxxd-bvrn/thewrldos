@@ -13,6 +13,7 @@
 static int boot_frame;
 static char boot_msg[96];
 static volatile bool boot_anim_on;
+static void boot_draw(int pct);
 /* The globe keeps spinning while anything loads: the boot task yields during
  * device/disk waits, and this task draws a frame on each of those gaps. The
  * scheduler is cooperative on this CPU, so it never draws over the boot task. */
