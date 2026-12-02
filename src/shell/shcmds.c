@@ -244,8 +244,13 @@ static int b_play(const char *cwd, int argc, char **argv, io_t *io) {
     return 0;
 }
 static int b_sndinfo(const char *cwd, int argc, char **argv, io_t *io) {
-    char b[1024]; audio_diag(b, sizeof b);
+    (void)cwd; (void)argc; (void)argv;
+    int cap = 8192;
+    char *b = kmalloc(cap);
+    if (!b) return 1;
+    audio_diag(b, cap);
     out_s(io, b);
+    kfree(b);
     return 0;
 }
 static int b_volume(const char *cwd, int argc, char **argv, io_t *io) {

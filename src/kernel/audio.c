@@ -1540,16 +1540,18 @@ static int put_devices(char *buf, int cap, int off)
 void audio_diag(char *buf, int cap) {
     if (!dev) { snprintf(buf, cap, "No sound device found (supported: HD Audio, AC'97, Ensoniq AudioPCI, Sound Blaster 16, USB audio).\n"); return; }
     if (dev == DEV_USB) {
-        char u[160], v[200], hdr[96];
-        usb_audio_diag(u, sizeof u);
+        char v[200], hdr[96];
+        char *u = kmalloc(4096);                 /* the interface dump can be a few KB */
+        if (u) usb_audio_diag(u, 4096);
         if (name_has_rate(devname)) snprintf(hdr, sizeof hdr, "%s", devname);
         else snprintf(hdr, sizeof hdr, "%s, %d Hz", devname, out_rate);
         if (vhda.on) snprintf(v, sizeof v, "HDA controller: virtual (software), codec %d, AFG %d, DAC %d, pin %d\n%u frames through the stream\n", vhda.codec, vhda.afg, vhda.dac, vhda.pin, vhda.frames);
         else v[0] = 0;
         int len = snprintf(buf, cap, "%s\n", hdr);
         len = put_devices(buf, cap, len);
-        snprintf(buf + len, cap - len, "%s%sVolume %d%s\n", v, u, audio_volume,
+        snprintf(buf + len, cap - len, "%s%sVolume %d%s\n", v, u ? u : "", audio_volume,
                  audio_muted ? " (muted)" : "");
+        kfree(u);
         return;
     }
     if (off_reason[0]) {

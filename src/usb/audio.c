@@ -293,36 +293,66 @@ static bool ua_audio_class(const uint8_t *cfg, int len)
     return false;
 }
 
+/* One audio descriptor as a line of text, shared by the boot log and sndinfo. */
+static int ua_desc_line(const uint8_t *p, char *out, int cap)
+{
+    static const char digits[] = "0123456789abcdef";
+    if (p[1] == 4)
+        return snprintf(out, cap, "interface %d alt %d: class %d/%d/%d, %d endpoint(s)",
+                        p[2], p[3], p[5], p[6], p[7], p[4]);
+    if (p[1] != 0x24 && p[1] != 0x25 && p[1] != 5) return 0;
+    char hex[3 * 16 + 1];
+    int n = p[0] > 16 ? 16 : p[0], k;
+    for (k = 0; k < n; k++) {
+        hex[3 * k] = digits[p[k] >> 4];
+        hex[3 * k + 1] = digits[p[k] & 15];
+        hex[3 * k + 2] = ' ';
+    }
+    hex[3 * n] = 0;
+    if (p[1] == 5) return snprintf(out, cap, "  endpoint: %s", hex);
+    if (p[1] == 0x25) return snprintf(out, cap, "  endpoint subtype %d: %s", p[2], hex);
+    return snprintf(out, cap, "  subtype %d: %s", p[2], hex);
+}
+
 /* The audio interfaces of a configuration with their class-specific descriptors
  * and endpoints in hex, so a device that ends up on its compatibility stream can
  * be read off the log: which streaming interfaces exist, what format each one
  * advertises and which endpoint carries the data. */
 static void ua_ifaces(const uint8_t *cfg, int len)
 {
-    static const char digits[] = "0123456789abcdef";
     int i = 0, audio = 0;
     while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
         const uint8_t *p = cfg + i;
         if (p[1] == 4 && p[0] >= 9) audio = p[5] == 1;
-        if (!audio) { i += p[0]; continue; }
-        if (p[1] == 4) {
-            klog("usb-audio: interface %d alt %d: class %d/%d/%d, %d endpoint(s)",
-                 p[2], p[3], p[5], p[6], p[7], p[4]);
-        } else if (p[1] == 0x24 || p[1] == 0x25 || p[1] == 5) {
-            char hex[3 * 16 + 1];
-            int n = p[0] > 16 ? 16 : p[0], k;
-            for (k = 0; k < n; k++) {
-                hex[3 * k] = digits[p[k] >> 4];
-                hex[3 * k + 1] = digits[p[k] & 15];
-                hex[3 * k + 2] = ' ';
-            }
-            hex[3 * n] = 0;
-            if (p[1] == 5) klog("usb-audio:   endpoint: %s", hex);
-            else if (p[1] == 0x25) klog("usb-audio:   endpoint subtype %d: %s", p[2], hex);
-            else klog("usb-audio:   subtype %d: %s", p[2], hex);
+        if (audio) {
+            char line[128];
+            if (ua_desc_line(p, line, sizeof line) > 0) klog("usb-audio: %s", line);
         }
         i += p[0];
     }
+}
+
+/* The same walk, appended to a buffer for sndinfo. */
+static int ua_ifaces_text(const uint8_t *cfg, int len, char *buf, int cap)
+{
+    int i = 0, audio = 0, off = 0;
+    while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+        const uint8_t *p = cfg + i;
+        if (p[1] == 4 && p[0] >= 9) audio = p[5] == 1;
+        if (audio && off + 1 < cap) {
+            char line[128];
+            int n = ua_desc_line(p, line, sizeof line);
+            if (n > 0) {
+                if (n > cap - off - 1) n = cap - off - 1;
+                memcpy(buf + off, line, (size_t)n);
+                off += n;
+                buf[off++] = '\n';
+            }
+        }
+        i += p[0];
+    }
+    if (off < cap) buf[off] = 0;
+    return off;
 }
 
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len)
@@ -561,11 +591,30 @@ void usb_audio_retry(void) { if (ua.dev && ua_cfg) want_new = true; }
 
 void usb_audio_diag(char *buf, int cap)
 {
-    if (!ua.started) { snprintf(buf, cap, "USB audio: no stream%s%s\n", ua_why[0] ? ": " : "", ua_why); return; }
-    snprintf(buf, cap, "USB audio: class %s via %s, %d Hz %d-bit (alternate setting %d), %u packets/s expected, %u sent, %u errors, %d queued, %d bytes each\n",
-             ua_ver_name(ua.version), ua_ver_from(ua.vfrom), ua.rate, ua.bits, ua.alt,
-             ua.si ? (unsigned)(ua.hi_speed ? 8000 / ua.si : 1000) : 0,
-             ua.played, ua.errors, ua.queued, ua.pkt_bytes);
+    if (cap <= 0) return;
+    int off;
+    if (!ua.started)
+        off = snprintf(buf, cap, "USB audio: no stream%s%s\n", ua_why[0] ? ": " : "", ua_why);
+    else
+        off = snprintf(buf, cap, "USB audio: class %s via %s, %d Hz %d-bit (alternate setting %d), %u packets/s expected, %u sent, %u errors, %d queued, %d bytes each\n",
+                 ua_ver_name(ua.version), ua_ver_from(ua.vfrom), ua.rate, ua.bits, ua.alt,
+                 ua.si ? (unsigned)(ua.hi_speed ? 8000 / ua.si : 1000) : 0,
+                 ua.played, ua.errors, ua.queued, ua.pkt_bytes);
+    if (off < 0) off = 0;
+    if (off >= cap) off = cap - 1;
+    /* The configuration the parser actually read, with every audio interface and
+     * its descriptors, so a device that stays on class 1 can be diagnosed from
+     * sndinfo alone. */
+    if (ua_cfg && ua_cfg_len > 0 && off + 1 < cap) {
+        if (ua.started)
+            off += snprintf(buf + off, cap - off, "USB audio: configuration %d bytes; playing interface %d alt %d, endpoint %d\n",
+                            ua_cfg_len, ua.stream_if, ua.alt, ua.ep);
+        else
+            off += snprintf(buf + off, cap - off, "USB audio: configuration %d bytes\n", ua_cfg_len);
+        if (off >= cap) off = cap - 1;
+        off += ua_ifaces_text(ua_cfg, ua_cfg_len, buf + off, cap - off);
+    }
+    buf[off < cap ? off : cap - 1] = 0;
 }
 #else
 #include "usb.h"

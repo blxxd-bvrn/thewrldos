@@ -7,6 +7,7 @@
 #ifndef WRLD_NO_USB                    /* both editions; -DWRLD_NO_USB leaves USB out */
 #include "usb.h"
 #include "disk.h"
+#include "uac.h"
 
 static usb_dev_t *devices;
 static int next_id = 1;
@@ -216,6 +217,36 @@ int usb_out(usb_dev_t *d, int ep, uint16_t maxpkt, uint8_t *toggle, const void *
 static int get_descriptor(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t index, void *buf, int len)
 {
     return h->control(h, addr, low, 0x80, 6, (uint16_t)((type << 8) | index), 0, buf, len);
+}
+
+/* Read one whole configuration descriptor (index 0, 1, ...). Returns a fresh
+ * buffer the caller frees, its length, and its bConfigurationValue. */
+static uint8_t *read_config(usb_hcd_t *h, int addr, bool low, int index, int *len_out, uint8_t *val_out)
+{
+    uint8_t hdr[9];
+    if (get_descriptor(h, addr, low, 2, (uint8_t)index, hdr, 9) < 9) return NULL;
+    int total = hdr[2] | (hdr[3] << 8);
+    if (total < 9) total = 9;
+    int declared = total;
+    if (total > 4032) total = 4032;         /* xHCI's control buffer is one page; the others cap lower */
+    uint8_t *cfg = kzalloc((size_t)total);
+    if (!cfg) return NULL;
+    int got = get_descriptor(h, addr, low, 2, (uint8_t)index, cfg, total);
+    if (got < 9) { kfree(cfg); return NULL; }
+    if (got < total) total = got;           /* a short read: do not walk the zero-filled tail */
+    if (total < declared)
+        klog("usb: address %d: configuration %d is %d bytes, only %d read", addr, index, declared, total);
+    *len_out = total;
+    if (val_out) *val_out = hdr[5];
+    return cfg;
+}
+
+/* Does this configuration offer a class 2 playback stream the mixer can use?
+ * A device that hides its modern stream in a second configuration is found here. */
+static bool cfg_has_class2(const uint8_t *cfg, int len)
+{
+    uac_fmt_t f;
+    return uac_parse(cfg, len, &f) && f.version == UAC_VER_2 && f.class2;
 }
 
 /* devices that answered but have no class driver here, for the device manager */
@@ -756,24 +787,31 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
     d->bcdusb = (uint16_t)(dev[2] | (dev[3] << 8));
     d->cls = dev[4]; d->subcls = dev[5]; d->proto = dev[6];
     d->id = next_id++;
-    if (dev[17] > 1)
-        klog("usb: %04x:%04x at address %d: %d configurations; using the first",
-             d->vendor, d->product, addr, dev[17]);
-
-    uint8_t cfg9[9];
-    if (get_descriptor(h, addr, low, 2, 0, cfg9, 9) < 9) { klog("usb: address %d: no configuration", addr); kfree(d); return false; }
-    int total = cfg9[2] | (cfg9[3] << 8);
-    if (total < 9) total = 9;
-    int declared = total;
-    if (total > 4032) total = 4032;         /* xHCI's control buffer is one page; the others cap lower */
-    uint8_t *cfg = kzalloc((size_t)total);
-    if (!cfg) { kfree(d); return false; }
-    int got = get_descriptor(h, addr, low, 2, 0, cfg, total);
-    if (got < 9) { klog("usb: address %d: configuration read failed", addr); kfree(cfg); kfree(d); return false; }
-    if (got < total) total = got;           /* a short read: do not walk the zero-filled tail */
-    if (total < declared)                   /* an interface past the cut is never seen */
-        klog("usb: %04x:%04x at address %d: configuration is %d bytes, only %d read",
-             d->vendor, d->product, addr, declared, total);
+    /* Read the first configuration. A device that offers its class 2 stream in a
+     * later configuration (some DACs expose class 1 and class 2 as separate
+     * configurations) is switched to that one; every other device keeps the first. */
+    int total = 0;
+    uint8_t cfgval = 1;
+    uint8_t *cfg = read_config(h, addr, low, 0, &total, &cfgval);
+    if (!cfg) { klog("usb: address %d: no configuration", addr); kfree(d); return false; }
+    if (!cfgval) cfgval = 1;
+    int ncfg = dev[17] ? dev[17] : 1;
+    if (ncfg > 8) ncfg = 8;
+    if (ncfg > 1 && !cfg_has_class2(cfg, total)) {
+        for (int ci = 1; ci < ncfg; ci++) {
+            int clen = 0; uint8_t cval = 0;
+            uint8_t *c = read_config(h, addr, low, ci, &clen, &cval);
+            if (!c) continue;
+            if (cfg_has_class2(c, clen)) {
+                klog("usb: %04x:%04x at address %d: %d configurations; configuration %d has the class 2 stream",
+                     d->vendor, d->product, addr, ncfg, ci);
+                kfree(cfg);
+                cfg = c; total = clen; cfgval = cval ? cval : 1;
+                break;
+            }
+            kfree(c);
+        }
+    }
     int iface = 0;
     parse_config(d, cfg, total, &iface);
     d->iface = iface;
@@ -786,8 +824,6 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
         klog("usb: %04x:%04x at address %d: %d HID interfaces, so their reports come from their endpoints",
              d->vendor, d->product, addr, nhid);
 
-    uint8_t cfgval = cfg9[5];               /* the configuration's own value, not an assumed 1 */
-    if (!cfgval) cfgval = 1;
     if (h->control(h, addr, low, 0x00, 9, cfgval, 0, NULL, 0) < 0) {      /* SET_CONFIGURATION */
         klog("usb: address %d: SET_CONFIGURATION(%d) failed", addr, cfgval);
         kfree(cfg);
