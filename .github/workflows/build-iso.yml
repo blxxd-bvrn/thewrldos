@@ -33,7 +33,9 @@ jobs:
         run: |
           sudo apt-get install -y -qq qemu-system-x86 >/dev/null
           mkdir -p /tmp/iso && sudo mount -o loop wrldos64.iso /tmp/iso
-          ELF=$(find /tmp/iso -iname 'wrld64.elf' | head -1)
+          ELF=$(find /tmp/iso -iname 'wrld64.elf*' | head -1)
+          [ -n "$ELF" ] || ELF=$(find /tmp/iso -iname '*.elf*' | head -1)
+          if [ -z "$ELF" ]; then echo "no elf on the ISO:"; find /tmp/iso | head -40; sudo umount /tmp/iso; exit 1; fi
           echo "kernel: $ELF"
           for M in 230 8192; do
             timeout 90 qemu-system-x86_64 -m "$M" -kernel "$ELF" -serial file:/tmp/ser-$M.log -display none -no-reboot || true
