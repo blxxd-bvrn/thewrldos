@@ -413,11 +413,12 @@ static xdev_t *dev_by_addr(xhci_t *x, int addr);
  * in order. SIA lets it start the stream as soon as it can, and every packet
  * after that follows in the next interval. The packets are the caller's
  * buffers; they stay valid until their transfer event comes back. */
-static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interval_exp)
+static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interval_exp, int esit)
 {
     xhci_t *x = h->priv;
     xdev_t *d = dev_by_addr(x, addr);
     if (!d || !ep || ep > 15) return -1;
+    if (esit <= 0 || esit > maxpkt) esit = maxpkt;   /* payload per interval, not the pipe max */
     int dci = ep * 2;                                    /* OUT */
     /* Opened again (a new alternate setting or format): drop the endpoint and
      * add it back in the same command, with a fresh ring, as Linux does when an
@@ -440,7 +441,7 @@ static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interva
     int entries = d->max_dci > dci ? d->max_dci : dci;
     fill_slot(x, ictx_slot(x, inctx), d, entries, d->hw_addr ? d->hw_addr : d->slot);
     fill_ep(x, ictx_ep(x, inctx, dci), EP_ISOCH_OUT, ring_dequeue(&d->ep[ep].ring), maxpkt,
-            interval_exp, maxpkt, 0);
+            interval_exp, esit, 0);
     uint32_t code = 0;
     int r = xhci_cmd(x, d->slot, (uint64_t)(uintptr_t)inctx, 0, TRB_CONFIGURE, 0, &code, NULL);
     kfree_aligned(inctx);

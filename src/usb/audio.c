@@ -243,7 +243,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     int nfu = uac_feature_units(cfg, len, f.link, class2, fu, 16);
     for (int i = 0; i < nfu; i++) ua_fu_program(d, ac, class2, &fu[i]);
     if (nfu) klog("usb-audio: set %d feature unit control(s) to 0 dB and unmuted", nfu);
-    if (h->iso_open(h, addr, ep, ua.maxpkt, ua.interval_exp) < 0) {
+    if (h->iso_open(h, addr, ep, ua.maxpkt, ua.interval_exp, ua.pkt_bytes) < 0) {
         UA_FAIL("the isochronous endpoint would not open");
         kfree(ua.slots); ua.slots = NULL;
         return false;

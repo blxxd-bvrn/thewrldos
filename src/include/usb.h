@@ -98,8 +98,11 @@ struct usb_hcd {
     /* isochronous OUT (playback): open a stream on an endpoint, queue one
      * service interval's packet, and find out whether it has been sent. The
      * packet buffer must stay valid until the packet returns from iso_done.
+     * `esit` is the payload actually sent per service interval: the controller
+     * packs TRBs up to it, so it must be the packet size, not the pipe maximum,
+     * or several packets go out in one interval and the sound bursts.
      * May be NULL (only xHCI implements them so far). */
-    int (*iso_open)(usb_hcd_t *h, int addr, int ep, int maxpkt, int interval_exp);
+    int (*iso_open)(usb_hcd_t *h, int addr, int ep, int maxpkt, int interval_exp, int esit);
     uint64_t (*iso_send)(usb_hcd_t *h, int addr, int ep, const void *buf, int len);
     int (*iso_done)(usb_hcd_t *h, int addr, int ep, uint64_t trb);   /* 1 done, 0 pending */
     int ports;
