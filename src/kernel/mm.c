@@ -415,11 +415,10 @@ bool boot_verbose, boot_safe_mode, boot_force_lapic, boot_nosmp;
 /* The heap may span up to 384 GiB: PML4[0] with 1 GiB pages covers 512 GiB. */
 #define MM_MAX_RAM (384ull * 1024 * 1024 * 1024)
 #ifdef __x86_64__
-static bool have_1gb_pages(void) {
-    uint32_t a, b, c, d;
-    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001u), "c"(0));
-    return (d & (1u << 26)) != 0;
-}
+/* Page directories for RAM above the boot stub's 4 GiB identity map, one per
+ * GiB up to 384 GiB. Static so they need no heap allocation before the heap
+ * exists, and 2 MiB pages so no 1 GiB-page CPU support is required. */
+static uint64_t high_pd[384 * 512] __attribute__((aligned(4096)));
 #endif
 /* mem=230M / mem=64G: a boot-time cap on the usable heap (default: all real RAM). */
 static uint64_t parse_memcap(const char *s) {
@@ -504,11 +503,15 @@ void mm_init(void) {
      * reserved holes inside that range are claimed below, never handed out. */
     bool high = false;
 #ifdef __x86_64__
-    if (ramtop > 0x100000000ull && have_1gb_pages()) {
+    if (ramtop > 0x100000000ull) {
         uint64_t hi = ramtop > MM_MAX_RAM ? MM_MAX_RAM : ramtop;
-        hi &= ~0x3FFFFFFFull;
+        hi &= ~0x1FFFFFull;
         if (hi > 0x100000000ull) {
-            for (uint64_t g = 4; g < (hi >> 30); g++) boot_pdpt[g] = (g << 30) | 0x83;
+            for (uint64_t g = 4; g < (hi >> 30); g++) {
+                uint64_t *pd = &high_pd[(g - 4) * 512];
+                for (unsigned j = 0; j < 512; j++) pd[j] = ((g << 30) + ((uint64_t)j << 21)) | 0x83;
+                boot_pdpt[g] = (uintptr_t)pd | 3;
+            }
             flush_tlb();
             top = hi;
             high = true;
