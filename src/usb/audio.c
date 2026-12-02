@@ -12,7 +12,7 @@
 #include "audio.h"
 #include "uac.h"
 
-#define UA_PKTS    64                     /* packets kept in flight (8 ms at HS) */
+#define UA_PKTS    112                    /* packets kept in flight (over the 8 ms the USB task sleeps) */
 #define UA_MAXPKT  1024
 #define UA_MAXFRAMES 200                  /* the most frames in one packet: 96 kHz over 2 ms */
 
@@ -394,7 +394,13 @@ void usb_audio_poll(void)
     if (want_new) { want_new = false; if (ua.dev) ua_reformat(); }
     if (!ua.started || !ua.dev) return;
     ua_reap();
-    int want = ua.hi_speed ? 60 : 20;                   /* 7.5 ms (HS) or 20 ms (FS) queued */
+    /* The USB task runs every 8 ms, so keep more than 8 ms of audio queued: a
+     * high-speed stream at bInterval 1 sends a packet every 125 us, and the old
+     * 60-packet queue (7.5 ms) ran dry before each poll and made the device repeat
+     * or drop samples. Aim for 12 ms, and 20 ms on a full-speed bus. */
+    int want = ua.hi_speed ? 96 / ua.si : 20;
+    if (want < 8) want = 8;
+    if (want > UA_PKTS - 8) want = UA_PKTS - 8;
     static int16_t pcm[UA_MAXFRAMES * 2];
     while (ua.queued < want) {
         int slot = -1;

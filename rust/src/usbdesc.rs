@@ -285,6 +285,7 @@ pub struct UacFmt {
     pub bits: c_int, pub pcm8: CBool,
 }
 #[inline] fn le24(d: &[u8], i: usize) -> i32 { at(d, i) as i32 | (at(d, i + 1) as i32) << 8 | (at(d, i + 2) as i32) << 16 }
+#[inline] fn le32(d: &[u8], i: usize) -> u32 { le16(d, i) as u32 | (le16(d, i + 2) as u32) << 16 }
 /// The listed rate nearest to `want` (on a tie the higher one), so a device without the
 /// rate asked for plays the closest it has.
 fn uac_rate(cfg: &[u8], freqs: usize, n: usize, want: i32) -> i32 {
@@ -299,7 +300,9 @@ fn uac_rate(cfg: &[u8], freqs: usize, n: usize, want: i32) -> i32 {
 }
 fn iso_out_ep(p: &[u8], o: &mut UacFmt) {
     let a = at(p, 2);
-    if at(p, 3) & 3 == 1 && a & 0x80 == 0 && o.ep == 0 { o.ep = (a & 0x0F) as c_int; o.maxpkt = le16(p, 4) as c_int; o.interval = at(p, 6) as c_int; }
+    /* wMaxPacketSize: bits 10:0 are the packet size, bits 12:11 the high-bandwidth
+     * multiplier. Only the size is the endpoint's packet size; the rest is not data. */
+    if at(p, 3) & 3 == 1 && a & 0x80 == 0 && o.ep == 0 { o.ep = (a & 0x0F) as c_int; o.maxpkt = (le16(p, 4) & 0x7FF) as c_int; o.interval = at(p, 6) as c_int; }
 }
 /// One alternate setting: its endpoint and its format. A class 1 format type I descriptor
 /// carries the channels, the subframe size, the resolution and the rates (a list, or a
@@ -314,10 +317,11 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32) -> bool {
         if at(p, 1) == 4 && i != start { break; }            // the next interface
         if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 {
             o.link = at(p, 3) as c_int;
-            /* class 2's AS_GENERAL is 16 bytes: bTerminalLink 3, bDelay 4, wFormatTag
-             * 5, bNrChannels 7, bmChannelConfig 8, iChannelNames 12, bmFormats 13 */
-            if at(p, 0) >= 16 { v2 = true; ch2 = at(p, 7) as i32; pcm8 = le16(p, 5) == 2; }
-            else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // wFormatTag PCM8
+            /* class 2's AS_GENERAL is 16 bytes: bTerminalLink 3, bmControls 4,
+             * bFormatType 5, bmFormats 6-9, bNrChannels 10, bmChannelConfig 11-14,
+             * iChannelNames 15. bmFormats bit 0 is PCM, bit 1 PCM8. */
+            if at(p, 0) >= 16 { v2 = true; ch2 = at(p, 10) as i32; pcm8 = (le32(p, 6) & 0x3) == 2; }
+            else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // class 1 wFormatTag: PCM8
         }
         else if at(p, 1) == 0x24 && at(p, 2) == 2 && at(p, 0) == 6 {      // class 2 format type I
             ft = at(p, 3); sub = at(p, 4) as i32; bits = at(p, 5) as i32; v2 = true; have = true;
@@ -691,12 +695,12 @@ mod tests {
         14,0x24,2,1,2,3,24,2, 0x80,0xBB,0x00, 0x00,0x77,0x01,
         9,5,0x01,1,0x40,0x02,1,0,0 ];
     // class 2: 6-byte format descriptors; channels in the 16-byte AS_GENERAL
-    // (bNrChannels 7, bmChannelConfig 8, iChannelNames 12, bmFormats 13)
+    // (bmFormats 6, bNrChannels 10, bmChannelConfig 11)
     const UAC2MULTI: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
         8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
-        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,0,2,3,0,0,0,0,1,0,0,  6,0x24,2,1,2,16,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,3,0,0,0,0,  6,0x24,2,1,2,16,
         7,5,0x01,5,0x60,0x00,1,
-        9,4,1,2,1,1,2,0x20,0,  16,0x24,1,4,0,1,0,2,3,0,0,0,0,1,0,0,  6,0x24,2,1,4,24,
+        9,4,1,2,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,2,3,0,0,0,0,  6,0x24,2,1,4,24,
         7,5,0x01,5,0xC0,0x00,1 ];
     // class 2 playback: the stream links to input terminal 1, whose clock is selector 40
     // in front of clock source 41
@@ -704,12 +708,12 @@ mod tests {
         8,0x24,10,41,3,3,0,0,  8,0x24,11,40,1,41,3,0,
         17,0x24,2,1,0x01,0x01,0,40,2,3,0,0,0,0,0,0,0,
         12,0x24,3,3,0x01,0x03,0,1,40,0,0,0,
-        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,0,2,3,0,0,0,0,1,0,0,  6,0x24,2,1,2,16,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,  6,0x24,2,1,2,16,
         7,5,0x01,5,0x60,0x00,1 ];
     // a soundbar/AVR: its only playback stream is 6 channels of 16-bit at 48 kHz
     const UAC2SIX: &[u8] = &[ 9,4,0,0,0,1,1,0x20,0,  9,0x24,1,0x00,0x02,1,0x10,0x00,0,
         8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
-        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,0,6,0x3F,0,0,0,0,1,0,0,  6,0x24,2,1,2,16,
+        9,4,1,1,1,1,2,0x20,0,  16,0x24,1,4,0,1,1,0,0,0,6,0x3F,0,0,0,0,  6,0x24,2,1,2,16,
         7,5,0x01,5,0x60,0x00,1 ];
     #[test]
     fn uac_clock() {
