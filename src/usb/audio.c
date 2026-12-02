@@ -24,6 +24,7 @@ typedef struct {
     int sample_bytes, bits;               /* each sample in the packet: 1 to 4 bytes */
     bool pcm8, class2;                    /* 8-bit samples unsigned; the class negotiated */
     int version, vfrom;                   /* detected USB Audio class and how */
+    int clock, binterval;                 /* class 2 clock entity; the endpoint's bInterval */
     int pkt_bytes, pkt_frames;            /* one service interval, nominal (for the log) */
     int si, acc;                          /* microframes per interval; fractional frame count */
     int hi_speed;
@@ -203,6 +204,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     bool class2 = f.class2;
     memset(&ua, 0, sizeof ua);
     ua.version = f.version; ua.vfrom = f.vfrom;
+    ua.clock = f.clock; ua.binterval = interval;
     ua.dev = tmpl;                                      /* kept even if this attempt fails, to retry */
     ua.hi_speed = speed >= 3;
     /* The controller schedules periodic transfers in microframes: a full-speed
@@ -612,6 +614,14 @@ void usb_audio_diag(char *buf, int cap)
         off += snprintf(buf + off, cap - off, "USB audio: on %s, link speed %s (code %d)\n",
                         ua.dev->hcd->name,
                         sp >= 4 ? "SuperSpeed" : sp == 3 ? "high" : sp == 2 ? "low" : "full", sp);
+        if (off >= cap) off = cap - 1;
+    }
+    /* The packet cadence: a buzz is usually the endpoint's service interval or
+     * packet size not matching what the device expects at this rate. */
+    if (ua.started && off + 1 < cap) {
+        off += snprintf(buf + off, cap - off,
+                        "USB audio: endpoint 0x%02x, maxpkt %d, bInterval %d -> %d us, %d frames/packet (%d bytes); clock %d, rate %d Hz\n",
+                        ua.ep, ua.maxpkt, ua.binterval, ua.si * 125, ua.pkt_frames, ua.pkt_bytes, ua.clock, ua.rate);
         if (off >= cap) off = cap - 1;
     }
     /* The configuration the parser actually read, with every audio interface and
