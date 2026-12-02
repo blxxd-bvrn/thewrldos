@@ -447,7 +447,7 @@ fn uac_terminal_channels(cfg: &[u8], link: c_int, ver: i32) -> c_int {
 /// leaves the rate to its clock.
 fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfrom: i32) -> bool {
     let (mut freqs, mut nfreq, mut ft, mut ch, mut sub, mut bits, mut have) = (None, 0usize, 0, 0, 0, 0, false);
-    let (mut range, mut ch2, mut pcm8) = (None, 0, false);
+    let (mut range, mut ch2, mut pcm8, mut pcm) = (None, 0, false, true);
     let is2 = ver >= 2;                                  // the detected class decides the rate path
     o.ep = 0; o.link = 0; o.version = ver; o.vfrom = vfrom;
     for (i, p) in descriptors(cfg, start) {
@@ -457,7 +457,15 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
             /* class 2's AS_GENERAL is 16 bytes: bTerminalLink 3, bmControls 4,
              * bFormatType 5, bmFormats 6-9, bNrChannels 10, bmChannelConfig 11-14,
              * iChannelNames 15. bmFormats bit 0 is PCM, bit 1 PCM8. */
-            if at(p, 0) >= 16 { ch2 = at(p, 10) as i32; pcm8 = (le32(p, 6) & 0x3) == 2; }
+            if at(p, 0) >= 16 {
+                let bm = le32(p, 6);
+                ch2 = at(p, 10) as i32;
+                pcm8 = (bm & 0x3) == 2;
+                /* bmFormats bit 0 is PCM, bit 1 PCM8. A stream that advertises
+                 * only float/ALAW/MULAW (neither bit, bmFormats non-zero) is not
+                 * something the mixer can play. */
+                pcm = bm == 0 || (bm & 0x3) != 0;
+            }
             else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // class 1 wFormatTag: PCM8
         }
         else if at(p, 1) == 0x24 && at(p, 2) == 2 {
@@ -479,6 +487,7 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
         if ch == 0 { ch = uac_terminal_channels(cfg, o.link, ver); }
     }
     if o.ep == 0 || !have || ft != 1 || ch < 1 || sub < 1 || bits < 1 || bits > sub * 8 { return false; }
+    if is2 && !pcm { return false; }                     // only float/ALAW/MULAW: not playable as PCM
     o.channels = ch; o.frame_bytes = sub; o.bits = bits; o.pcm8 = pcm8 as CBool; o.rate = 0;
     if !is2 {
         if let Some(fq) = freqs { o.rate = uac_rate(cfg, fq, nfreq, want); return o.rate != 0; }   // class 1 lists its rates
@@ -491,16 +500,22 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
     true
 }
 /// How well an alternate setting fits what the mixer can play and what was asked for:
-/// stereo first, then the sample size, then the rate; class 2 wins a tie.
+/// the modern class 2 protocol first, then stereo, the sample size and the rate.
 fn uac_score(f: &UacFmt, want_rate: i32, want_bits: i32) -> i32 {
     let mut s = 0;
+    /* A device that exposes both a class 1 and a class 2 stream should use the
+     * class 2 one: its bit depth or rate may fit the asked format less closely,
+     * so this has to outweigh every other term. Only a stream the mixer can
+     * actually play gets the preference. */
+    if f.class2 != 0 {
+        if (1..=8).contains(&f.channels) && (1..=4).contains(&f.frame_bytes) { s += 100000; }
+    }
     if f.channels == 2 { s += 10000; }
     else if f.channels > 2 && f.channels <= 8 { s += 2000; }   /* stereo goes in the first two channels */
     if (1..=4).contains(&f.frame_bytes) { s += 5000; }
     let have_bits = if f.frame_bytes >= 3 { 24.min(f.bits.max(17)) } else { f.frame_bytes * 8 };
     s -= (have_bits - want_bits).abs() * 20;
-    if f.class2 != 0 { s += 5; }
-    else {
+    if f.class2 == 0 {
         s -= ((f.rate - want_rate).abs() / 100).min(400);
         if f.rate < 8000 || f.rate > 96000 { s -= 20000; }   /* outside what the mixer plays */
     }
@@ -988,6 +1003,22 @@ mod tests {
     // (the clock and feature units simply cannot be programmed).
     const UAC2NOAC: &[u8] = &[ 9,4,1,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,
         6,0x24,2,1,2,16,  7,5,0x01,5,0x60,0x00,1 ];
+    // A device exposing both a class 1 and a class 2 playback stream: the class 2
+    // stream wins even though the asked format (16-bit) fits the class 1 one better.
+    const UAC2PREF: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
+        9,4,1,1,1,1,2,0,0,  7,0x24,1,1,0,0x01,0x00,
+        11,0x24,2,1,2,2,16,1,0x80,0xBB,0x00,  9,5,0x01,1,0xC0,0x00,1,0,0,
+        9,4,2,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0,
+        6,0x24,2,1,3,24,  7,5,0x01,5,0x60,0x00,1 ];
+    // The same, but the class 2 stream advertises only IEEE float (bmFormats bit 2):
+    // the mixer cannot play it, so the class 1 PCM stream must win.
+    const UAC2NONPCM: &[u8] = &[ 9,4,0,0,0,1,1,0,0,  9,0x24,1,0x00,0x02,1,0x1C,0x00,0,
+        8,0x24,10,41,3,3,0,0,  12,0x24,3,4,0x01,0x03,0,5,41,0,0,0,
+        9,4,1,1,1,1,2,0,0,  7,0x24,1,1,0,0x01,0x00,
+        11,0x24,2,1,2,2,16,1,0x80,0xBB,0x00,  9,5,0x01,1,0xC0,0x00,1,0,0,
+        9,4,2,1,1,1,2,0x20,0,  16,0x24,1,1,0,1,4,0,0,0,2,3,0,0,0,0,
+        6,0x24,2,1,3,24,  7,5,0x01,5,0x60,0x00,1 ];
     #[test]
     fn uac_padded_and_missing() {
         let (ok, f) = uac_parse_want(UAC2PADDED, 48000, 16);
@@ -1002,6 +1033,18 @@ mod tests {
         assert!(ok);
         assert_eq!((f.ac, f.stream, f.version, f.class2, f.channels, f.ep),
                    (1, 1, 2, 1, 2, 1));
+    }
+    #[test]
+    fn uac_prefers_class2() {
+        // the class 1 stream is a closer fit for 16-bit, but class 2 is the modern path
+        let (ok, f) = uac_parse_want(UAC2PREF, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.stream, f.version, f.class2, f.channels, f.frame_bytes, f.bits, f.clock),
+                   (2, 2, 1, 2, 3, 24, 41));
+        // a non-PCM class 2 stream does not take the preference from a PCM class 1 one
+        let (ok, f) = uac_parse_want(UAC2NONPCM, 48000, 16);
+        assert!(ok);
+        assert_eq!((f.stream, f.version, f.class2, f.bits), (1, 1, 0, 16));
     }
     #[test]
     fn hid() {

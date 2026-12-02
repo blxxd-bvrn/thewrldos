@@ -210,6 +210,47 @@ int main(void)
         check("stream without control interface number", f.ac, f.stream);
         check("stream without control interface class", f.version, UAC_VER_2);
     }
+    {   /* a device exposing both classes: the class 2 stream is chosen even though
+         * the 16-bit class 1 stream fits the asked format more closely */
+        static const unsigned char both[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x01, 0x00,
+            11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xBB, 0x00,
+            9, 5, 0x01, 1, 0xC0, 0x00, 1, 0, 0,
+            9, 4, 2, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 3, 24,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("both classes parses", uac_parse(both, sizeof both, &f), 1);
+        check("both classes prefers class 2", f.version, UAC_VER_2);
+        check("both classes stream", f.stream, 2);
+        check("both classes bits", f.bits, 24);
+    }
+    {   /* the class 2 stream advertises only IEEE float: the class 1 PCM stream wins */
+        static const unsigned char nonpcm[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x02, 1, 0x1C, 0x00, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x01, 0x00,
+            11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xBB, 0x00,
+            9, 5, 0x01, 1, 0xC0, 0x00, 1, 0, 0,
+            9, 4, 2, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 1, 0, 1, 4, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 3, 24,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("non-PCM class 2 parses", uac_parse(nonpcm, sizeof nonpcm, &f), 1);
+        check("non-PCM class 2 keeps class 1", f.version, UAC_VER_1);
+        check("non-PCM class 2 stream", f.stream, 1);
+        check("non-PCM class 2 bits", f.bits, 16);
+    }
     {   /* class 3 is detected and parsed, so the caller can report it */
         static const unsigned char uac3[] = {
             9, 4, 0, 0, 0, 1, 1, 0, 0,

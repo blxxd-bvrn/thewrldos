@@ -293,17 +293,32 @@ static bool ua_audio_class(const uint8_t *cfg, int len)
     return false;
 }
 
+/* One line per audio interface, so a device that exposes both classes shows
+ * which streams exist and which one the parser chose. */
+static void ua_ifaces(const uint8_t *cfg, int len)
+{
+    int i = 0;
+    while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+        const uint8_t *p = cfg + i;
+        if (p[1] == 4 && p[0] >= 9 && p[5] == 1)
+            klog("usb-audio: interface %d alt %d: class %d/%d/%d, %d endpoint(s)",
+                 p[2], p[3], p[5], p[6], p[7], p[4]);
+        i += p[0];
+    }
+}
+
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len)
 {
     if (ua.started) return false;                       /* one USB output */
+    int cfg_ver = uac_version(cfg, len);
+    if (cfg_ver != UAC_VER_NONE) ua_ifaces(cfg, len);
     uac_fmt_t f;
     if (!uac_parse_format(cfg, len, want_rate, want_bits, &f)) {   /* no playback stream */
-        int ver = uac_version(cfg, len);
-        bool audio = ver != UAC_VER_NONE || ua_audio_class(cfg, len);
+        bool audio = cfg_ver != UAC_VER_NONE || ua_audio_class(cfg, len);
         if (!audio) return false;
-        if (ver != UAC_VER_NONE)
+        if (cfg_ver != UAC_VER_NONE)
             klog("usb-audio: %04x:%04x: USB Audio class %d with no readable playback stream",
-                 tmpl->vendor, tmpl->product, ver);
+                 tmpl->vendor, tmpl->product, cfg_ver);
         else
             klog("usb-audio: %04x:%04x: audio-class interface with no readable playback stream",
                  tmpl->vendor, tmpl->product);

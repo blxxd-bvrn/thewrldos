@@ -756,6 +756,9 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
     d->bcdusb = (uint16_t)(dev[2] | (dev[3] << 8));
     d->cls = dev[4]; d->subcls = dev[5]; d->proto = dev[6];
     d->id = next_id++;
+    if (dev[17] > 1)
+        klog("usb: %04x:%04x at address %d: %d configurations; using the first",
+             d->vendor, d->product, addr, dev[17]);
 
     uint8_t cfg9[9];
     if (get_descriptor(h, addr, low, 2, 0, cfg9, 9) < 9) { klog("usb: address %d: no configuration", addr); kfree(d); return false; }
