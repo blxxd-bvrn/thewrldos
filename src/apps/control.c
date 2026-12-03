@@ -628,8 +628,8 @@ static void page_advanced(window_t *w, cp_t *c, int ox, int oy) {
     y += 34;
     draw_text_wrapped(s, FONT_SMALL, x0, y, cw, "Cursor sets are folders in C:\\WRLD\\Cursors with Windows .cur files named arrow, ibeam, hand, sizens, sizewe, sizenwse, sizenesw, busy, move and cross. Missing files keep the built-in cursor.", T.gray_text, 3);
 }
-static const struct { int w, h; } modes[] = { { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 }, { 1280, 960 }, { 1280, 1024 }, { 1360, 768 },
-    { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 } };
+static const struct { int w, h; } modes[] = { { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 }, { 1280, 960 }, { 1280, 1024 }, { 1360, 768 },
+    { 1366, 768 }, { 1400, 1050 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 1920, 1440 }, { 2048, 1536 }, { 2560, 1440 }, { 3840, 2160 } };
 static int res_prev_w, res_prev_h, res_countdown;
 static window_t *res_box;
 static void res_revert(void) {

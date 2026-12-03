@@ -221,7 +221,7 @@ static int b_display(const char *cwd, int argc, char **argv, io_t *io) {
         out_f(io, "Adapter:    %s\nResolution: %d x %d, %u-bit scanout (32-bit rendering)\n", video_driver_name(), SCREEN_W, SCREEN_H, fb_info.bpp);
         char diag[640]; gfx_display_diagnostics(diag, sizeof diag); out_s(io, diag);
         if (!video_can_set_mode()) { out_s(io, "This adapter cannot change resolution.\n"); return 0; }
-        static const int mw[] = { 1024, 1152, 1280, 1280, 1280, 1280, 1366, 1440, 1600, 1600, 1680, 1920, 1920, 2560 }, mh[] = { 768, 864, 720, 800, 960, 1024, 768, 900, 900, 1200, 1050, 1080, 1200, 1440 };
+        static const int mw[] = { 800, 1024, 1152, 1280, 1280, 1280, 1280, 1366, 1400, 1440, 1600, 1600, 1680, 1920, 1920, 1920, 2048, 2560, 3840 }, mh[] = { 600, 768, 864, 720, 800, 960, 1024, 768, 1050, 900, 900, 1200, 1050, 1080, 1200, 1440, 1536, 1440, 2160 };
         out_s(io, "Available:  ");
         for (unsigned i = 0; i < ARRAY_LEN(mw); i++) if (video_mode_ok(mw[i], mh[i])) out_f(io, "%dx%d ", mw[i], mh[i]);
         out_s(io, "\nusage: display WIDTHxHEIGHT\n");
