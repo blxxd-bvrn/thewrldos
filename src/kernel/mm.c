@@ -431,20 +431,40 @@ static uint64_t parse_memcap(const char *s) {
 }
 /* Reserved holes (ACPI, runtime services, the PCI aperture) inside the heap's
  * range become allocated blocks so the linear heap never hands them out. */
-static void reserve_holes(uintptr_t lowest, uint64_t top) {
+static bool mm_is_ram(uint64_t a, uint64_t n) {
     for (int i = 0; i < bootinfo.mmap_count; i++) {
         const boot_mmap_t *e = &bootinfo.mmap[i];
-        if (e->type == 1) continue;
+        if (e->type == 1 && a >= e->addr && a + n <= e->addr + e->len) return true;
+    }
+    return false;
+}
+static void reserve_holes(uintptr_t lowest, uint64_t top) {
+    /* Reserve everything that is not listed RAM: gaps between RAM regions,
+     * ACPI / runtime services, and the PCI aperture. The linear heap then only
+     * ever hands out memory the firmware declared usable. */
+    uint64_t rs[192], re[192];
+    int n = 0;
+    for (int i = 0; i < bootinfo.mmap_count && n < 192; i++) {
+        const boot_mmap_t *e = &bootinfo.mmap[i];
+        if (e->type != 1) continue;
         uint64_t s = e->addr, en = e->addr + e->len;
         if (en <= lowest || s >= top) continue;
         if (s < lowest) s = lowest;
         if (en > top) en = top;
-        if (en > s) heap_reserve((uintptr_t)s, en - s);
+        if (en > s) { rs[n] = s; re[n] = en; n++; }
     }
-    if (top > 0x100000000ull) {                    /* the legacy PCI aperture */
-        uint64_t s = 0xC0000000ull < lowest ? lowest : 0xC0000000ull;
-        if (0x100000000ull > s) heap_reserve((uintptr_t)s, 0x100000000ull - s);
+    for (int i = 1; i < n; i++) {           /* insertion sort by start */
+        uint64_t s = rs[i], e = re[i];
+        int j = i - 1;
+        while (j >= 0 && rs[j] > s) { rs[j + 1] = rs[j]; re[j + 1] = re[j]; j--; }
+        rs[j + 1] = s; re[j + 1] = e;
     }
+    uint64_t cur = lowest;
+    for (int i = 0; i < n; i++) {
+        if (rs[i] > cur) heap_reserve((uintptr_t)cur, rs[i] - cur);
+        if (re[i] > cur) cur = re[i];
+    }
+    if (top > cur) heap_reserve((uintptr_t)cur, top - cur);
 }
 
 void mm_init(void) {
@@ -509,7 +529,14 @@ void mm_init(void) {
         if (hi > 0x100000000ull) {
             for (uint64_t g = 4; g < (hi >> 30); g++) {
                 uint64_t *pd = &high_pd[(g - 4) * 512];
-                for (unsigned j = 0; j < 512; j++) pd[j] = ((g << 30) + ((uint64_t)j << 21)) | 0x83;
+                for (unsigned j = 0; j < 512; j++) {
+                    uint64_t pa = (g << 30) + ((uint64_t)j << 21);
+                    /* RAM write-back; MMIO / reserved holes uncached so a real
+                     * machine's high PCI BARs are never mapped cacheable. */
+                    uint64_t fl = 0x83;
+                    if (!mm_is_ram(pa, 0x200000)) fl |= 0x18;   /* PCD | PWT */
+                    pd[j] = pa | fl;
+                }
                 boot_pdpt[g] = (uintptr_t)pd | 3;
             }
             flush_tlb();

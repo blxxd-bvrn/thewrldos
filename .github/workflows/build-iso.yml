@@ -32,7 +32,7 @@ jobs:
       - name: QEMU boot smoke (1 GB and 8 GB RAM)
         run: |
           sudo apt-get install -y -qq qemu-system-x86 >/dev/null
-          for M in 1024 8192; do
+          for M in 1024 8192 65536; do
             timeout 150 qemu-system-x86_64 -m "$M" -cdrom wrldos64.iso -boot d -serial file:/tmp/ser-$M.log -display none -no-reboot || true
             echo "== -m $M =="
             grep -a 'memory:' /tmp/ser-$M.log || { echo "no memory line at -m $M"; exit 1; }
