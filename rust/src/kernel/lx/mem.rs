@@ -36,9 +36,9 @@ unsafe fn add_pages(c: *mut u8, bytes: usize) {
 /// One zeroed 4 KiB page (identity-mapped), or null.
 pub unsafe fn pmm_alloc() -> *mut u8 {
     if FREE_LIST.is_null() {
-        let c = kmalloc_aligned(CHUNK, 4096) as *mut u8;
+        let c = kmalloc_aligned_low(CHUNK, 4096) as *mut u8;   /* pages stay < 4 GiB: kernel alias valid everywhere */
         if c.is_null() {
-            let c = kmalloc_aligned(256 * 1024, 4096) as *mut u8;   /* the heap is fragmented or nearly full */
+            let c = kmalloc_aligned_low(256 * 1024, 4096) as *mut u8;   /* the heap is fragmented or nearly full */
             if c.is_null() { return null_mut(); }
             add_pages(c, 256 * 1024);
         } else {
@@ -58,7 +58,7 @@ pub unsafe fn pmm_free(p: *mut u8) {
     USED = USED.wrapping_sub(1);
 }
 pub fn pmm_used_pages() -> u32 { unsafe { USED } }
-extern "C" { fn mm_phys_total() -> u64; fn mm_used() -> u32; }
+extern "C" { fn mm_phys_total() -> u64; fn mm_used() -> u64; }
 /// The computer's memory as Linux programs see it (sysinfo, /proc/meminfo): its real size, and
 /// what the kernel heap and the programs' pages leave free. (It said 256 MB whatever the
 /// machine had, so WebKit sized its caches for a small computer.)

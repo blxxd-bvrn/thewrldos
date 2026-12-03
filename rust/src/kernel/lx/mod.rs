@@ -94,6 +94,7 @@ extern "C" {
     pub fn krealloc(p: *mut c_void, n: usize) -> *mut c_void;
     pub fn kfree(p: *mut c_void);
     pub fn kmalloc_aligned(n: usize, align: usize) -> *mut c_void;
+    pub fn kmalloc_aligned_low(n: usize, align: usize) -> *mut c_void;
     pub fn timer_ticks() -> u32;
     pub static idle_ticks: u32;
     pub fn rtc_read(t: *mut RtcTime);

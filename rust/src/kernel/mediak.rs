@@ -17,8 +17,8 @@ extern "C" {
     fn blk_dead(d: *mut c_void) -> CBool;
     fn vfs_unmount(l: c_char) -> CBool;
     fn task_yield();
-    fn mm_total() -> u32;
-    fn mm_used() -> u32;
+    fn mm_total() -> u64;
+    fn mm_used() -> u64;
     fn klog(fmt: *const c_char, ...);
     static mut vfs_lazy_load: Option<unsafe extern "C" fn(*mut Vnode) -> CBool>;
 }

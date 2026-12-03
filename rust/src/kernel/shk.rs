@@ -57,8 +57,8 @@ extern "C" {
     fn timer_ticks() -> u32;
     fn rand_next() -> u32;
     fn rtc_now(t: *mut RtcTime);
-    fn mm_total() -> u32;
-    fn mm_used() -> u32;
+    fn mm_total() -> u64;
+    fn mm_used() -> u64;
     fn terminal_cwd_ptr(c: *mut Console, cwd: *mut *mut c_char) -> *const c_char;
     fn console_interrupted(c: *mut Console) -> CBool;
     fn console_clear_interrupt(c: *mut Console);

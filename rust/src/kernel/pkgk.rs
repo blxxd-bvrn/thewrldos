@@ -36,8 +36,8 @@ extern "C" {
     static rust_pkg_layout: [u32; 11];
     fn unpack_all(s: *const u8, n: u32, max: u32, outlen: *mut u32, err: *mut c_char, ecap: c_int) -> *mut u8;
     fn unpack_yield();
-    fn mm_total() -> u32;
-    fn mm_used() -> u32;
+    fn mm_total() -> u64;
+    fn mm_used() -> u64;
     /// src/apps/pkg.c: a Debian dependency met by an installed package or the OS image
     fn pkg_dep_met(name: *const c_char) -> CBool;
     fn kmalloc(n: usize) -> *mut c_void;
