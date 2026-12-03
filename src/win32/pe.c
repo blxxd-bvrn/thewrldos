@@ -367,7 +367,7 @@ static bool map_pages(w32_proc_t *p, uintptr_t va, uint8_t *frames, uint32_t siz
         for (int i = 0; i < p->nptabs; i++) if (p->ptabs[i] == pt && !(p->pagedir[pd] & 0x80)) own = true;
         if (!own) {
             if (p->nptabs >= (int)ARRAY_LEN(p->ptabs)) return false;
-            pt = kmalloc_aligned(4096, 4096);
+            pt = kmalloc_aligned_low(4096, 4096);
             if (!pt) return false;
             memset(pt, 0, 4096);
             p->ptabs[p->nptabs++] = pt;
@@ -600,7 +600,7 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     uint8_t *img;
 #ifdef __x86_64__
     /* private address space: the image in 4 KiB pages, only as much memory as it needs */
-    p->frames = kmalloc_aligned(size, 4096);
+    p->frames = kmalloc_aligned_low(size, 4096);
     p->space = p->frames ? vm_space_new() : 0;
     if (!p->space) { kfree_aligned(p->frames); kfree(p); snprintf(err, ecap, "Not enough memory to load the program."); return -1; }
     memset(p->frames, 0, size);
@@ -613,13 +613,13 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
 #else
     /* private page directory; the image is mapped in 4 KiB pages through page tables */
     if (base & 0xFFF) { kfree(p); snprintf(err, ecap, "Image base 0x%08x is not page aligned.", (uint32_t)base); return -1; }
-    p->frames = kmalloc_aligned(size, 4096);
+    p->frames = kmalloc_aligned_low(size, 4096);
     if (!p->frames) { kfree(p); snprintf(err, ecap, "Not enough memory to load the program."); return -1; }
     memset(p->frames, 0, size);
     p->pagedir = paging_new_dir();
     uint32_t pde_first = (uint32_t)base >> 22, pde_last = (uint32_t)(base + size - 1) >> 22;
     for (uint32_t pd = pde_first; pd <= pde_last && p->nptabs < (int)ARRAY_LEN(p->ptabs); pd++) {
-        uint32_t *pt = kmalloc_aligned(4096, 4096);
+        uint32_t *pt = kmalloc_aligned_low(4096, 4096);
         memset(pt, 0, 4096);
         p->ptabs[p->nptabs++] = pt;
         p->pagedir[pd] = (uint32_t)pt | 0x07;

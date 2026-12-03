@@ -7,7 +7,8 @@ void *arena_alloc(arena_t *a, uint32_t n) {
     n = (n + 7) & ~7u;
     if (!a->head || a->head->used + n > a->head->cap) {
         uint32_t cap = MAX(n, 64u * 1024);
-        arena_chunk_t *c = kmalloc(sizeof *c + cap);
+        arena_chunk_t *c = kmalloc_low(sizeof *c + cap);   /* browser pointers/offsets stay < 4 GiB */
+        if (!c) return NULL;
         c->next = a->head; c->used = 0; c->cap = cap; a->head = c;
     }
     void *p = a->head->data + a->head->used;
