@@ -82,7 +82,9 @@ void *kmalloc(size_t n) {
     if (n > 0x7FFF0000u) { klog("kmalloc: refusing %u MB", (uint32_t)(n >> 20)); return NULL; }
     uint32_t need = (n + HDR + 15) & ~15u;
     uintptr_t f = irq_save();
-    block_t *b = heap_rover, *start = heap_rover;
+    /* First-fit from the LOW end: DMA buffers (USB, network, GPU) must stay below
+     * 4 GiB for 32-bit-DMA devices, so low memory is used before high RAM. */
+    block_t *b = heap_first, *start = heap_first;
     do {
         if (b->magic == MAGIC_FREE && b->size >= need) {
             if (b->size - need >= HDR + 64) {
