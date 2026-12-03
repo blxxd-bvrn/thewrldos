@@ -67,7 +67,15 @@ ISR_NOERR 4
 ISR_NOERR 5
 ISR_NOERR 6
 ISR_NOERR 7
-ISR_ERR   8
+; Double fault: IST1 already gave us a safe stack; also reload the kernel's page
+; tables so the handler can run even if the faulting address space was broken.
+extern isr_kernel_cr3
+global isr8
+isr8:
+    push qword 8
+    mov rax, [rel isr_kernel_cr3]
+    mov cr3, rax
+    jmp isr_common
 ISR_NOERR 9
 ISR_ERR   10
 ISR_ERR   11

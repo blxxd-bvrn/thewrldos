@@ -33,23 +33,31 @@ unsafe fn add_pages(c: *mut u8, bytes: usize) {
         o += 4096;
     }
 }
-/// One zeroed 4 KiB page (identity-mapped), or null.
+/// One zeroed 4 KiB page (identity-mapped), or null. Data pages prefer low memory
+/// but may fall back to high RAM (the kernel identity map covers it); page TABLES
+/// must stay low, so they use pte_page() instead.
 pub unsafe fn pmm_alloc() -> *mut u8 {
     if FREE_LIST.is_null() {
-        let c = kmalloc_aligned_low(CHUNK, 4096) as *mut u8;   /* pages stay < 4 GiB: kernel alias valid everywhere */
-        if c.is_null() {
-            let c = kmalloc_aligned_low(256 * 1024, 4096) as *mut u8;   /* the heap is fragmented or nearly full */
-            if c.is_null() { return null_mut(); }
-            add_pages(c, 256 * 1024);
-        } else {
-            add_pages(c, CHUNK);
-        }
+        let mut c = kmalloc_aligned_low(CHUNK, 4096) as *mut u8;
+        let mut bytes = CHUNK;
+        if c.is_null() { c = kmalloc_aligned_low(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
+        if c.is_null() { c = kmalloc_aligned(CHUNK, 4096) as *mut u8; bytes = CHUNK; }
+        if c.is_null() { c = kmalloc_aligned(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
+        if c.is_null() { return null_mut(); }
+        add_pages(c, bytes);
     }
     let p = FREE_LIST;
     FREE_LIST = (*p).next;
     USED += 1;
     ptr::write_bytes(p as *mut u8, 0, 4096);
     p as *mut u8
+}
+/// A zeroed 4 KiB page for a page TABLE: always below 4 GiB so every address
+/// space (and any 32-bit reference) can reach it.
+pub unsafe fn pte_page() -> *mut u8 {
+    let p = kmalloc_aligned_low(4096, 4096) as *mut u8;
+    if !p.is_null() { ptr::write_bytes(p, 0, 4096); }
+    p
 }
 pub unsafe fn pmm_free(p: *mut u8) {
     if p.is_null() { return; }
@@ -187,7 +195,7 @@ pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 pub unsafe fn uvm_new() -> *mut Uvm {
     let vm = znew::<Uvm>();
     if vm.is_null() { return null_mut(); }
-    (*vm).pml4 = pmm_alloc() as *mut u64;
+    (*vm).pml4 = pte_page() as *mut u64;
     if (*vm).pml4.is_null() { zfree(vm); return null_mut(); }
     *(*vm).pml4 = boot_pml4[0];                      /* the kernel's 0..512 GiB (identity map of the low 4 GiB) */
     vm
@@ -201,7 +209,7 @@ pub unsafe fn pte_of(vm: *mut Uvm, va: u64, create: bool) -> *mut u64 {
         let e = t.add(((va >> shift) & 511) as usize);
         if *e & PTE_P == 0 {
             if !create { return null_mut(); }
-            let nt = pmm_alloc();
+            let nt = pte_page();
             if nt.is_null() { return null_mut(); }
             *e = nt as u64 | PTE_P | PTE_W | PTE_U;
         }

@@ -102,6 +102,14 @@ typedef struct PACKED { uint16_t off_lo, sel; uint8_t zero, flags; uint16_t off_
 static idt_entry_t idt[256];
 static desc_ptr_t idt_ptr;
 static irq_handler_t irq_handlers[16];
+#ifdef __x86_64__
+/* A double fault must never run on the stack that caused it: that is what turns
+ * a fault into a double fault into a triple fault (an instant reboot). Vector 8
+ * gets its own always-mapped stack (IST1) and the kernel's page tables, so it
+ * can log a panic instead of resetting the machine. */
+static uint8_t df_stack[65536] __attribute__((aligned(16)));
+uint64_t isr_kernel_cr3;
+#endif
 
 #define X(n) extern void isr##n(void);
 X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
@@ -143,6 +151,11 @@ void idt_set_gate(int n, uintptr_t off) { idt_set(n, off, 0x8E); }   /* smp.c's 
 void idt_init(void) {
     for (int i = 0; i < 48; i++) idt_set(i, (uintptr_t)isr_table[i], 0x8E);
     idt_set(128, (uintptr_t)isr128, 0xEE);
+#ifdef __x86_64__
+    tss.ist[0] = (uintptr_t)(df_stack + sizeof df_stack);
+    idt[8].ist = 1;                                   /* double fault on the safe stack */
+    isr_kernel_cr3 = paging_kernel_root();
+#endif
     idt_ptr.limit = sizeof(idt) - 1;
     idt_ptr.base = (uintptr_t)idt;
     pic_remap();
