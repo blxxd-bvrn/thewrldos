@@ -107,6 +107,10 @@ static const struct { uint16_t id; const char *name; } ids[] = {
     { 0x157C, "I210" }, { 0x15F6, "I210" }, { 0x1539, "I211" },
     { 0x1F40, "I354" }, { 0x1F41, "I354" }, { 0x1F45, "I354" },
     { 0x0438, "DH89xxCC" }, { 0x043A, "DH89xxCC" }, { 0x043C, "DH89xxCC" }, { 0x0440, "DH89xxCC" },
+    /* I225/I226 2.5GbE (Linux "igc"): same queue-0 advanced descriptors and register offsets */
+    { 0x15F2, "I225" }, { 0x15F3, "I225" }, { 0x15F4, "I225" }, { 0x15F5, "I225" },
+    { 0x125B, "I226" }, { 0x125C, "I226" }, { 0x125D, "I226" },
+    { 0x3100, "I226" }, { 0x3101, "I226" }, { 0x3102, "I226" }, { 0x5502, "I226" }, { 0x5503, "I226" },
 };
 
 static bool igb_match(const pci_dev_t *p) {
@@ -114,7 +118,7 @@ static bool igb_match(const pci_dev_t *p) {
     for (unsigned k = 0; k < ARRAY_LEN(ids); k++) if (p->device == ids[k].id) return true;
     return false;
 }
-DRIVER_PCI(drv_igb, "igb", "Intel 82575/82576, I210/I211, I350 Gigabit Ethernet", DC_NETWORK, igb_match);
+DRIVER_PCI(drv_igb, "igb", "Intel 82575/82576, I210/I211, I350, I225/I226 Ethernet", DC_NETWORK, igb_match);
 
 bool igb_probe(nic_ops_t *ops) {
     pci_dev_t *devs; int n = pci_list(&devs);
