@@ -126,6 +126,33 @@ void kfree(void *p) {
     irq_restore(f);
 }
 void *kzalloc(size_t n) { void *p = kmalloc(n); if (p) memset(p, 0, n); return p; }
+/* Process page tables and images are referenced through 32-bit fields (Win32 /
+ * WOW64), so they must live below 4 GiB even when the kernel heap spans high
+ * RAM. Allocate only from free blocks entirely inside the first 4 GiB. */
+void *kmalloc_low(size_t n) {
+    if (!n) n = 1;
+    if (n > 0x7FFF0000u) return NULL;
+    uint32_t need = (n + HDR + 15) & ~15u;
+    uintptr_t f = irq_save();
+    for (block_t *b = heap_first; b; b = b->next) {
+        if (b->magic != MAGIC_FREE || b->size < need) continue;
+        if ((uintptr_t)b + need > 0x100000000ull) continue;
+        if (b->size - need >= HDR + 64) {
+            block_t *nb = (block_t *)((uint8_t *)b + need);
+            nb->size = b->size - need; nb->magic = MAGIC_FREE;
+            nb->next = b->next; nb->prev = b;
+            if (b->next) b->next->prev = nb;
+            b->next = nb; b->size = need;
+        }
+        b->magic = MAGIC_USED;
+        heap_used += b->size;
+        task_t *t = task_current(); if (t) t->mem_bytes += b->size;
+        irq_restore(f);
+        return (uint8_t *)b + HDR;
+    }
+    irq_restore(f);
+    return NULL;
+}
 void *krealloc(void *p, size_t n) {
     if (!p) return kmalloc(n);
     block_t *b = (block_t *)((uint8_t *)p - HDR);
@@ -139,6 +166,13 @@ void *krealloc(void *p, size_t n) {
 }
 void *kmalloc_aligned(size_t n, size_t align) {
     uint8_t *raw = kmalloc(n + align + 8);
+    if (!raw) return NULL;
+    uintptr_t a = ((uintptr_t)raw + 8 + align - 1) & ~(uintptr_t)(align - 1);
+    ((uintptr_t *)a)[-1] = (uintptr_t)raw;
+    return (void *)a;
+}
+void *kmalloc_aligned_low(size_t n, size_t align) {
+    uint8_t *raw = kmalloc_low(n + align + 8);
     if (!raw) return NULL;
     uintptr_t a = ((uintptr_t)raw + 8 + align - 1) & ~(uintptr_t)(align - 1);
     ((uintptr_t *)a)[-1] = (uintptr_t)raw;
@@ -259,7 +293,7 @@ typedef struct { uint64_t *pml4; void *tables[192]; int ntables; } vmspace_t;
 static vmspace_t spaces[64];
 static uint64_t *new_table(vmspace_t *v, const uint64_t *copy) {
     if (v->ntables >= 192) return NULL;
-    uint64_t *t = kmalloc_aligned(4096, 4096);
+    uint64_t *t = kmalloc_aligned_low(4096, 4096);   /* process tables stay < 4 GiB */
     if (!t) return NULL;
     if (copy) memcpy(t, copy, 4096); else memset(t, 0, 4096);
     v->tables[v->ntables++] = t;
@@ -329,7 +363,7 @@ static void paging_init(void) {
 uint32_t *paging_kernel_dir(void) { return page_dir; }
 uintptr_t paging_kernel_root(void) { return (uintptr_t)page_dir; }
 uint32_t *paging_new_dir(void) {
-    uint32_t *d = kmalloc_aligned(4096, 4096);
+    uint32_t *d = kmalloc_aligned_low(4096, 4096);
     memcpy(d, page_dir, 4096);
     return d;
 }

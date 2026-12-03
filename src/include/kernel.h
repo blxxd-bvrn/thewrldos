@@ -127,6 +127,8 @@ void *kzalloc(size_t n);
 void *krealloc(void *p, size_t n);
 void kfree(void *p);
 void *kmalloc_aligned(size_t n, size_t align);
+void *kmalloc_low(size_t n);                 /* below 4 GiB: process tables/images (32-bit refs) */
+void *kmalloc_aligned_low(size_t n, size_t align);
 size_t kmalloc_usable(void *p);
 void kfree_aligned(void *p);
 uint64_t mm_total(void);
