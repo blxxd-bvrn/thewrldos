@@ -1115,8 +1115,11 @@ static void usb_rescan(void)
                 drop_root(h, p + 1);
                 h->port_down[p] = 0;
                 h->port_retry[p] = now + 500;
-            } else if (!used && up && h->port_fail[p] < 3 && (int32_t)(now - h->port_retry[p]) >= 0) {
-                h->port_retry[p] = now + 1000;
+            } else if (!used && up && (int32_t)(now - h->port_retry[p]) >= 0) {
+                /* Keep retrying even after repeated failures (internal devices,
+                 * e.g. USB audio on a header, cannot be unplugged to clear the
+                 * count): back off to 15 s instead of giving up for good. */
+                h->port_retry[p] = now + (h->port_fail[p] < 3 ? 1000 : 15000);
                 bool low = false;
                 if (!h->port_reset || !h->port_reset(h, p, &low)) continue;
                 int speed = h->port_speed ? h->port_speed(h, p) : 0;
@@ -1126,14 +1129,7 @@ static void usb_rescan(void)
                 klog("usb: %s: device connected", where);
                 enumerate_one(h, low, where, p + 1, 0, 0, 0, speed);
                 if (root_in_use(h, p + 1)) h->port_fail[p] = 0;
-                else {
-                    /* Something is plugged in but did not answer, or has no
-                     * driver: resetting its port again every few seconds only
-                     * burns the CPU and disturbs it. Three tries, then leave it
-                     * alone until it is unplugged (which clears the count). */
-                    h->port_fail[p]++;
-                    h->port_retry[p] = now + 5000;
-                }
+                else if (h->port_fail[p] < 100) h->port_fail[p]++;
             }
         }
     }
