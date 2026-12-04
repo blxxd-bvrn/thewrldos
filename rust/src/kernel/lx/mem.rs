@@ -520,7 +520,8 @@ pub unsafe fn uvm_check(vm: *mut Uvm, mut a: u64, len: u64, write: bool) -> bool
 /// The current process's address space.
 pub unsafe fn cur_vm() -> *mut Uvm { (*(*lx_current()).proc_).vm }
 #[inline] unsafe fn get_cr3() -> usize { let v: usize; core::arch::asm!("mov {}, cr3", out(reg) v, options(nostack)); v }
-extern "C" { fn irq_save() -> usize; fn irq_restore(f: usize); }
+#[inline] unsafe fn irq_save() -> usize { let f: usize; core::arch::asm!("pushf; pop {}; cli", out(reg) f, options(nostack)); f }
+#[inline] unsafe fn irq_restore(f: usize) { core::arch::asm!("push {}; popf", in(reg) f, options(nostack)); }
 /// Copy with the process's page tables loaded: the caller may be a kernel task
 /// (the compositor copying window pixels), whose own address space does not map
 /// the user virtual address. Restores the caller's tables afterwards.
