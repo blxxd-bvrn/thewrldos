@@ -162,6 +162,7 @@ bool usb_audio_format(int *rate, int *bits);
 bool usb_audio_format_pending(void);            /* a restart is waiting for the USB task */
 const char *usb_audio_problem(void);            /* "" or why a USB audio device is not playing */
 void usb_audio_retry(void);                     /* try a device that was detected but not started */
+void usb_audio_realtek_manual(bool on);         /* Realtek codec "manual mode" tickbox */
 
 /* host controllers */
 void uhci_probe(void);

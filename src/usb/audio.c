@@ -176,6 +176,14 @@ static void ua_realtek_quirk(usb_dev_t *d) {
     ua_realtek_hda_set(d, (0x1Au << 20) | (0x707u << 8) | 0x40);   /* line1 pin: OUT enable */
     klog("usb-audio: Realtek codec enable (manual mode off, power D0, pins out)");
 }
+/* Sound-panel tickbox: set/clear the codec's "manual mode". Off is normal audio;
+ * clearing it also re-applies the enable sequence. */
+void usb_audio_realtek_manual(bool on) {
+    if (!ua.dev) return;
+    usb_control(ua.dev, 0x40, 72, on ? 1 : 0, 0, NULL, 0);
+    if (!on) ua_realtek_quirk(ua.dev);
+    klog("usb-audio: Realtek manual mode %s", on ? "on" : "off");
+}
 
 /* Start the stream in the alternate setting nearest to rate/bits: select it,
  * set its rate, unmute the path and open the endpoint. */
@@ -736,4 +744,5 @@ bool usb_audio_format(int *rate, int *bits) { (void)rate; (void)bits; return fal
 bool usb_audio_format_pending(void) { return false; }
 const char *usb_audio_problem(void) { return ""; }
 void usb_audio_retry(void) {}
+void usb_audio_realtek_manual(bool on) { (void)on; }
 #endif

@@ -1172,7 +1172,10 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
         snprintf(b, sizeof b, "%d%%", audio_volume); draw_text(s, FONT_UI, ox + 440, y + 4, b, T.text);
         y += 30;
         ui_checkbox(w, ox + 210, y, "Mute", &audio_muted);
-        y += 40;
+        y += 26;
+        static bool rt_manual;
+        if (ui_checkbox(w, ox + 210, y, "Realtek manual mode (off = normal audio)", &rt_manual)) audio_realtek_manual(rt_manual);
+        y += 34;
         y = sound_format(w, c, ox, y);
         draw_text(s, FONT_UI_BOLD, ox + 20, y, "System sounds", T.link_head); hline(s, ox + 125, y + 8, s->w - ox - 155, T.face_dark); y += 26;
         ui_checkbox(w, ox + 40, y, "Play the startup and shutdown sounds", &system_sounds); y += 30;

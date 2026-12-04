@@ -1585,6 +1585,7 @@ bool audio_present(void) { return dev != DEV_NONE; }
  * was not present at boot needs a full driver init, which is only safe at
  * startup; this rebuilds the endpoint list and lets the Sound page show what
  * the bus scan found now. */
+void audio_realtek_manual(bool on) { usb_audio_realtek_manual(on); }
 void audio_rescan(void) {
     pci_rescan();
     usb_audio_retry();                          /* a USB device found but not started gets another try */
