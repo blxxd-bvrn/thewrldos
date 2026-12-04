@@ -519,15 +519,29 @@ pub unsafe fn uvm_check(vm: *mut Uvm, mut a: u64, len: u64, write: bool) -> bool
 
 /// The current process's address space.
 pub unsafe fn cur_vm() -> *mut Uvm { (*(*lx_current()).proc_).vm }
-/// Copy in from user memory (the current address space is the process's).
+#[inline] unsafe fn get_cr3() -> usize { let v: usize; core::arch::asm!("mov {}, cr3", out(reg) v, options(nostack)); v }
+extern "C" { fn irq_save() -> usize; fn irq_restore(f: usize); }
+/// Copy with the process's page tables loaded: the caller may be a kernel task
+/// (the compositor copying window pixels), whose own address space does not map
+/// the user virtual address. Restores the caller's tables afterwards.
+unsafe fn with_vm<F: FnOnce()>(vm: *mut Uvm, f: F) {
+    let flags = irq_save();
+    let old = get_cr3();
+    let want = (*vm).pml4 as usize;
+    if old != want { set_cr3(want); }
+    f();
+    if old != want { set_cr3(old); }
+    irq_restore(flags);
+}
+/// Copy in from user memory.
 pub unsafe fn uin<T>(vm: *mut Uvm, dst: *mut T, src: u64, n: u64) -> bool {
     if !uvm_check(vm, src, n, false) { return false; }
-    ptr::copy(src as *const u8, dst as *mut u8, n as usize);
+    with_vm(vm, || ptr::copy(src as *const u8, dst as *mut u8, n as usize));
     true
 }
 pub unsafe fn uout<T>(vm: *mut Uvm, dst: u64, src: *const T, n: u64) -> bool {
     if !uvm_check(vm, dst, n, true) { return false; }
-    ptr::copy(src as *const u8, dst as *mut u8, n as usize);
+    with_vm(vm, || ptr::copy(src as *const u8, dst as *mut u8, n as usize));
     true
 }
 /// A value from user memory.
