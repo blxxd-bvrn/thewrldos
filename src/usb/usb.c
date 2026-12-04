@@ -978,6 +978,25 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
         if (h->del_device) h->del_device(h, addr);
         return;
     }
+    /* A high-speed-capable device that came up full speed (chirp missed) offers
+     * only its compatibility class - e.g. a UAC2 codec stuck at UAC1, silent.
+     * Re-reset the root port a couple of times to negotiate high speed. */
+    if (speed == 1 && hub_addr == 0 && h->port_reset && (uint16_t)(dev[2] | (dev[3] << 8)) >= 0x0200) {
+        for (int tries = 0; tries < 2 && speed == 1; tries++) {
+            bool low2 = false;
+            if (!h->port_reset(h, root_port - 1, &low2)) break;
+            int sp2 = h->port_speed ? h->port_speed(h, root_port - 1) : 0;
+            if (!sp2) sp2 = low2 ? 2 : 1;
+            if (sp2 == 1) continue;
+            if (h->control(h, 0, low2, 0x00, 5, (uint16_t)addr, 0, NULL, 0) < 0) break;
+            t0 = timer_ticks();
+            while ((int32_t)(timer_ticks() - t0) < 10) task_yield();
+            if (get_descriptor(h, addr, low2, 1, 0, dev, 18) < 18) break;
+            speed = sp2; low = low2;
+            klog("usb: %s: re-reset negotiated speed %d", where, speed);
+            break;
+        }
+    }
     if (!device_attach(h, addr, low, dev, where, root_port, route, hub_addr, hub_port, speed)) {
         /* Name what it is, so a device this kernel cannot use is still visible
          * in the log-on screen's list of last failures. */
