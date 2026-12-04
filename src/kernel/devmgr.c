@@ -245,6 +245,14 @@ static void scan_usb(void) {
             case USB_KIND_AUDIO: drv = &drv_usbaudio; cls = DC_SOUND; fallback = "USB audio device"; break;
         }
         snprintf(name, sizeof name, "%s", u->name[0] && u->kind != USB_KIND_STORAGE && !u->ports ? u->name : fallback);
+        /* One listed keyboard/mouse per physical device: a composite device exposes
+         * several HID interfaces, but Device Manager should show/select it once. */
+        if (cls == DC_KEYBOARD || cls == DC_MOUSE) {
+            bool dup = false;
+            for (usb_dev_t *p = usb_first(); p && p != u; p = p->next)
+                if (!p->gone && p->hcd == u->hcd && p->addr == u->addr && p->kind == u->kind) { dup = true; break; }
+            if (dup) continue;
+        }
         if (drv) { snprintf(detail, sizeof detail, "This device is working properly (%s).", speed); add(cls, DS_WORKING, drv, hwid, name, loc, detail); }
         else {
             snprintf(detail, sizeof detail, "No driver for this USB device class (%02X/%02X/%02X) is included in " OS_NAME ".", u->cls, u->subcls, u->proto);
