@@ -983,14 +983,14 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
             if (!h->port_reset(h, root_port - 1, &low2)) break;
             int sp2 = h->port_speed ? h->port_speed(h, root_port - 1) : 0;
             if (!sp2) sp2 = low2 ? 2 : 1;
-            if (sp2 == 1) continue;
+            /* the reset dropped the device to address 0: re-address it every time,
+             * even if it is still full speed, or it never enumerates again */
             if (h->control(h, 0, low2, 0x00, 5, (uint16_t)addr, 0, NULL, 0) < 0) break;
             t0 = timer_ticks();
             while ((int32_t)(timer_ticks() - t0) < 10) task_yield();
             if (get_descriptor(h, addr, low2, 1, 0, dev, 18) < 18) break;
-            speed = sp2; low = low2;
-            klog("usb: %s: re-reset negotiated speed %d", where, speed);
-            break;
+            low = low2; speed = sp2;
+            if (sp2 != 1) { klog("usb: %s: re-reset negotiated speed %d", where, speed); break; }
         }
     }
     if (!device_attach(h, addr, low, dev, where, root_port, route, hub_addr, hub_port, speed)) {
