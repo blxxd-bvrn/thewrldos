@@ -707,6 +707,10 @@ static void parse_config(usb_dev_t *d, const uint8_t *cfg, int len, int *iface_o
  * keyboard and a mouse), each with its own endpoint and report format. */
 static int hid_attach(const usb_dev_t *tmpl, const hid_iface_t *hi, const char *where)
 {
+    /* One HID function per interface: a re-enumeration (port retry / rescan) must
+     * not add a second keyboard/mouse for an interface that already has one. */
+    for (usb_dev_t *e = devices; e; e = e->next)
+        if (!e->gone && e->hcd == tmpl->hcd && e->addr == tmpl->addr && e->cls == 3 && e->iface == hi->num) return 0;
     usb_dev_t *d = kzalloc(sizeof *d);
     if (!d) return 0;
     *d = *tmpl;
