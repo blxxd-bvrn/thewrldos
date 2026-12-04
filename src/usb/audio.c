@@ -159,6 +159,24 @@ static void ua_name(char *name, int cap)
              ua_ver_from(ua.vfrom), ua.hi_speed ? "high speed" : "full speed", ua.rate);
 }
 
+/* Realtek USB codecs (ALC40xx, incl. the ASUS/MSI onboard ones) are HDA codecs
+ * behind a USB bridge. Windows leaves "manual mode" enabled, which silences the
+ * analog outputs until it is cleared; the function group also needs powering up
+ * and the output pins enabling. Linux does this with vendor requests carrying
+ * HDA verbs (bRequest 62, wValue 0x38, big-endian verb). Harmless if unsupported. */
+static void ua_realtek_hda_set(usb_dev_t *d, uint32_t verb) {
+    uint8_t b[4] = { (uint8_t)(verb >> 24), (uint8_t)(verb >> 16), (uint8_t)(verb >> 8), (uint8_t)verb };
+    usb_control(d, 0x40, 62, 0x0038, 0, b, 4);
+}
+static void ua_realtek_quirk(usb_dev_t *d) {
+    if (d->vendor != 0x0BDA && d->vendor != 0x0DB0 && d->vendor != 0x0B05) return;
+    usb_control(d, 0x40, 72, 0, 0, NULL, 0);                       /* MANUAL_MODE off */
+    ua_realtek_hda_set(d, (1u << 20) | (0x701u << 8) | 0);         /* AFG 1: power D0 */
+    ua_realtek_hda_set(d, (0x21u << 20) | (0x707u << 8) | 0x40);   /* HP out pin: OUT enable */
+    ua_realtek_hda_set(d, (0x1Au << 20) | (0x707u << 8) | 0x40);   /* line1 pin: OUT enable */
+    klog("usb-audio: Realtek codec enable (manual mode off, power D0, pins out)");
+}
+
 /* Start the stream in the alternate setting nearest to rate/bits: select it,
  * set its rate, unmute the path and open the endpoint. */
 static void ua_feed(void);
@@ -238,6 +256,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
         return false;
     }
     if (!class2) ua_ep_rate(d, ep, stream, rate);
+    ua_realtek_quirk(d);
     /* A device can enumerate with its feature units muted or at their minimum
      * gain: unmute the playback path and set it to 0 dB before sending audio. */
     uac_fu_t fu[16];
