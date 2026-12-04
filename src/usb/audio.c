@@ -98,13 +98,12 @@ static void ua_fu_program(usb_dev_t *d, int ac, bool class2, const uac_fu_t *f)
                 }
             }
         }
-        if (ok) {
-            int v = 0;
-            if (v < lo) v = lo;
-            if (v > hi) v = hi;
-            uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
-            usb_control(d, 0x21, 0x01, (uint16_t)(0x0200 | f->channel), idx, b, 2);
-        }
+        /* Set 0 dB even if the range could not be read: leaving the unit at its
+         * reset volume (often minimum) is heard as silence. */
+        int v = 0;
+        if (ok) { if (v < lo) v = lo; if (v > hi) v = hi; }
+        uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+        usb_control(d, 0x21, 0x01, (uint16_t)(0x0200 | f->channel), idx, b, 2);
     }
     if (f->mute) {
         uint8_t z = 0;
