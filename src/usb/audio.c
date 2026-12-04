@@ -244,6 +244,23 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     int nfu = uac_feature_units(cfg, len, f.link, class2, fu, 16);
     for (int i = 0; i < nfu; i++) ua_fu_program(d, ac, class2, &fu[i]);
     if (nfu) klog("usb-audio: set %d feature unit control(s) to 0 dB and unmuted", nfu);
+    /* Safety net for codecs whose output unit the topology walk misses: unmute
+     * and set 0 dB on every class-1 feature unit, master and channels. */
+    if (!class2) {
+        int i = 0;
+        while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+            const uint8_t *p = cfg + i;
+            if (p[1] == 0x24 && p[2] == 6 && p[0] >= 7) {
+                int unit = p[3], cs = p[5] ? p[5] : 1, nch = (p[0] - 7) / cs;
+                uint16_t idx = (uint16_t)(ac | (unit << 8));
+                for (int c = 0; c <= nch && c < 8; c++) {
+                    uint8_t z = 0; usb_control(d, 0x21, 0x01, (uint16_t)(0x0100 | c), idx, &z, 1);
+                    uint8_t v[2] = { 0, 0 }; usb_control(d, 0x21, 0x01, (uint16_t)(0x0200 | c), idx, v, 2);
+                }
+            }
+            i += p[0];
+        }
+    }
     if (h->iso_open(h, addr, ep, ua.maxpkt, ua.interval_exp, ua.pkt_bytes) < 0) {
         UA_FAIL("the isochronous endpoint would not open");
         kfree(ua.slots); ua.slots = NULL;
