@@ -53,6 +53,7 @@ uint32_t clip_gen(void);                    /* changes whenever the clipboard do
 void shell_open_later(const char *path);    /* shell_open on the desktop's thread */
 void wordpad_open(const char *path);          /* a file the user opened, for Recent Activities */
 void mediaplayer_open(const char *path);
+void moviemaker_open(const char *path);           /* WRLD Movie Maker: .wmm project or media to import */
 void demo3d_open(void);                    /* WRLD 3D: the 3D engine's test */   /* NULL: My Music */
 void imageview_open(const char *path);
 /* Administrative Tools (src/apps/admin) and Character Map */

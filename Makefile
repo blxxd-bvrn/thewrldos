@@ -31,7 +31,7 @@ LDFLAGS := $(firstword $(ARCHFLAGS)) -nostdlib -no-pie -static -T src/arch/$(ARC
 # --no-warn-rwx-segments only exists in binutils 2.39+ (Ubuntu 22.04 ships 2.38)
 LDFLAGS += $(shell $(CC) -Wl,--help 2>/dev/null | grep -q -- --no-warn-rwx-segments && echo -Wl,--no-warn-rwx-segments)
 
-CSRC    := $(wildcard src/kernel/*.c src/gui/*.c src/apps/*.c src/apps/accessories/*.c src/apps/games/*.c src/apps/admin/*.c src/win32/*.c src/shell/*.c src/net/*.c src/linux/*.c src/usb/*.c)
+CSRC    := $(wildcard src/kernel/*.c src/gui/*.c src/apps/*.c src/apps/accessories/*.c src/apps/games/*.c src/apps/admin/*.c src/apps/moviemaker/*.c src/win32/*.c src/shell/*.c src/net/*.c src/linux/*.c src/usb/*.c)
 # Mbed TLS 4.1 (TLS 1.3/1.2 for XplorerLite, wget and curl): the TLS library and
 # TF-PSA-Crypto, built freestanding against the same C library shim as QuickJS,
 # configured by third_party/mbedtls-config. src/tls/*.c is the glue.
@@ -139,12 +139,12 @@ QEMU_BIN := $(if $(filter x86_64,$(ARCH)),qemu-system-x86_64,qemu-system-i386)
 QEMU    := $(QEMU_BIN) -m 256 -vga $(VGA) -serial stdio -nic user,model=e1000 \
            -audiodev $(AUDIO),id=snd0 $(SOUND_DEV_$(SOUND)) -machine pcspk-audiodev=snd0
 
-.PHONY: all both classic dual iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-audio check-animations check-composite check-shaders bench-shaders check-display bench-display shader-fixtures FORCE rust-test
+.PHONY: all both classic dual iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders bench-shaders check-display bench-display shader-fixtures FORCE rust-test
 
 # ---- toolchain check: fail early with a useful message ----
 UNAME := $(shell uname -s 2>/dev/null)
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
-ifneq ($(filter-out clean check-tools check-hid check-audio check-animations check-composite check-shaders bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
+ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
 ifneq ($(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))$(findstring CYGWIN,$(UNAME)),)
 $(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the 32-bit ELF kernel THE WRLD OS needs, and it has no BIOS GRUB tools. Build inside WSL instead - see README.md, section "Building on Windows")
 endif
@@ -618,6 +618,12 @@ check-hid:
 	cd rust && cargo build --release --quiet
 	$(CC) -std=gnu11 -O1 -Wall -Wextra -D__x86_64__ -Isrc/include -Wl,--gc-sections -o build64/hidtest tools/hidtest.c rust/target/release/libwrldrs.a -lpthread -ldl -lm
 	./build64/hidtest
+
+# Movie Maker's project model and renderer have host-side tests with no OS or hardware dependency.
+check-wmm:
+	@mkdir -p build64
+	$(CC) -std=gnu11 -O1 -Wall -Wextra -DWMM_HOST_TEST -Isrc/include -o build64/wmmtest tools/wmmtest.c src/apps/moviemaker/wmm_fx.c src/apps/moviemaker/wmm_proj.c -lm
+	./build64/wmmtest
 
 # the USB audio descriptor parser touches no hardware either
 check-audio:

@@ -25,6 +25,7 @@ const app_info_t app_table[] = {
     { "pinball", "Orbit Pinball", "A pinball table among the moons", ICON_PINBALL },
     { "sentinel", "WRLD Sentinel", "A first-person maze shooter", ICON_FPS },
     { "wmplayer", "THE WRLD Media Player", "Play music and sounds", ICON_MEDIA_PLAYER },
+    { "moviemaker", "WRLD Movie Maker", "Edit videos, audio, titles and effects", ICON_MEDIA_PLAYER },
     { "wrld3d", "WRLD 3D", "Test the 3D engine", ICON_CP_DISPLAY },
     { "logonthemer", "Logon Skin Themer", "Choose the look of the welcome screen", ICON_CP_APPEARANCE },
     { "logonmaker", "Logon Skin Maker", "Make your own welcome screen skin", ICON_CP_APPEARANCE },
@@ -94,6 +95,7 @@ void app_launch(const char *name, const char *arg) {
     else if (!strcasecmp(name, "pinball")) pinball_open();
     else if (!strcasecmp(name, "sentinel")) sentinel_open();
     else if (!strcasecmp(name, "wmplayer") || !strcasecmp(name, "mediaplayer") || !strcasecmp(name, "wmplayer.exe")) mediaplayer_open(arg);
+    else if (!strcasecmp(name, "moviemaker") || !strcasecmp(name, "wmm") || !strcasecmp(name, "moviemk")) moviemaker_open(arg);
     else if (!strcasecmp(name, "wrld3d") || !strcasecmp(name, "3d")) demo3d_open();
     else if (!strcasecmp(name, "logonthemer") || !strcasecmp(name, "logonskins")) logonthemer_open();
     else if (!strcasecmp(name, "logonmaker")) logonmaker_open(arg);
@@ -123,6 +125,7 @@ int file_icon(vnode_t *n) {
     if (!strcasecmp(e, "deb") || !strcasecmp(e, "rpm")) return ICON_PACKAGE;
     if (!strcasecmp(e, "zip") || !strcasecmp(e, "rar") || !strcasecmp(e, "cbz") || !strcasecmp(e, "cbr")) return ICON_ZIP_FOLDER;
     if (!strcasecmp(e, "wrldstyle") || !strcasecmp(e, "wrldlogon")) return ICON_CP_APPEARANCE;
+    if (!strcasecmp(e, "wmm")) return ICON_MEDIA_PLAYER;
     if (!strcasecmp(e, "wav") || !strcasecmp(e, "mp3") || !strcasecmp(e, "wma") || !strcasecmp(e, "m3u")) return ICON_MUSIC_FILE;
     if (!strcasecmp(e, "bmp") || !strcasecmp(e, "png") || !strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "gif")) return ICON_IMAGE_FILE;
     if (!strcasecmp(e, "html") || !strcasecmp(e, "htm") || !strcasecmp(e, "url")) return ICON_BROWSER;
@@ -172,6 +175,7 @@ const char *file_type_name(vnode_t *n) {
     if (!strcasecmp(e, "mpg") || !strcasecmp(e, "mpeg") || !strcasecmp(e, "m1v") || !strcasecmp(e, "mpe")) return "Movie File (MPEG)";
     if (!strcasecmp(e, "plist")) return "Property List";
     if (!strcasecmp(e, "c")) return "C Source File";
+    if (!strcasecmp(e, "wmm")) return "WRLD Movie Maker Project";
     return "File";
 }
 
@@ -254,6 +258,8 @@ bool shell_open(const char *path, const char *cwd) {
         regedit_import(full);
     } else if (!strcasecmp(e, "msc")) {
         app_launch(n->name, NULL);
+    } else if (!strcasecmp(e, "wmm")) {
+        moviemaker_open(full);
     } else if (mdec_known_ext(e)) {
         mediaplayer_open(full);
     } else if (!strcasecmp(e, "wrldlogon")) {
