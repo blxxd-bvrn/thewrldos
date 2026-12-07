@@ -983,8 +983,16 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
             if (!h->port_reset(h, root_port - 1, &low2)) break;
             int sp2 = h->port_speed ? h->port_speed(h, root_port - 1) : 0;
             if (!sp2) sp2 = low2 ? 2 : 1;
-            /* the reset dropped the device to address 0: re-address it every time,
-             * even if it is still full speed, or it never enumerates again */
+            /* The reset dropped the device to address 0. It also invalidated
+             * xHCI's addressed slot, so that controller must allocate a fresh
+             * slot and put endpoint 0 back into the default (BSR) state before
+             * address 0 can be used again. */
+            if (h->del_device) h->del_device(h, addr);
+            if (h->new_device && !h->new_device(h, root_port, route, low2, hub_addr, hub_port, sp2)) {
+                klog("usb: %s: could not prepare the device after re-reset", where);
+                break;
+            }
+            /* Re-address it every time, even if it is still full speed. */
             if (h->control(h, 0, low2, 0x00, 5, (uint16_t)addr, 0, NULL, 0) < 0) break;
             t0 = timer_ticks();
             while ((int32_t)(timer_ticks() - t0) < 10) task_yield();
