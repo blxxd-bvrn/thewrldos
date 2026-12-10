@@ -22,6 +22,19 @@ rm -rf "$KIT/result"; mkdir -p "$KIT/result"
 tar -xf "$KIT/output.img" -C "$KIT/result"
 cp "$KIT/result/build.log" "$SRC/build-vm.log" 2>/dev/null || true
 [ "$(cat "$KIT/result/status" 2>/dev/null)" = 0 ] || { echo "the build failed in the VM (see build-vm.log)"; exit 1; }
-mv "$KIT/result/wrldos.iso" "$KIT/result/wrldos64.iso" "$SRC/"
+# the two original images must come back; the GRUB and Limine images are extras,
+# so an older kit that never built them still works here
+for f in wrldos.iso wrldos64.iso; do
+    [ -f "$KIT/result/$f" ] || { echo "the build VM returned without $f"; exit 1; }
+    mv -f "$KIT/result/$f" "$SRC/"
+done
+built=""
+for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
+    if [ -f "$KIT/result/$f" ]; then mv -f "$KIT/result/$f" "$SRC/"; fi
+    if [ -f "$SRC/$f" ]; then
+        [ -z "$built" ] || built="$built, "
+        built="$built$SRC/$f"
+    fi
+done
 rm -f "$KIT/sources.tar" "$KIT/output.img"
-echo "Done: $SRC/wrldos.iso, $SRC/wrldos64.iso"
+echo "Done: $built"
