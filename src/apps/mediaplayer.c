@@ -161,6 +161,20 @@ typedef struct {
 static window_t *mp_win;
 #define SK (&skins[CLAMP(m->skin, 0, NSKINS - 1)])
 
+/* Sidebar Media Player tile support */
+bool mediaplayer_is_playing(void) {
+    if (!mp_win || !wm_alive(mp_win)) return false;
+    mp_t *m = mp_win->data;
+    return m && m->state == ST_PLAY && m->snd;
+}
+
+const char *mediaplayer_current_track(void) {
+    if (!mp_win || !wm_alive(mp_win)) return NULL;
+    mp_t *m = mp_win->data;
+    if (!m || m->cur < 0 || m->cur >= m->nlist) return NULL;
+    return m->list[m->cur].title[0] ? m->list[m->cur].title : m->list[m->cur].path;
+}
+
 /* ---------------- tags and library ---------------- */
 static void tag_text(const uint8_t *p, uint32_t n, char *out, int cap) {
     if (!n) return;

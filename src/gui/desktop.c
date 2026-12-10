@@ -258,10 +258,10 @@ void draw_user_picture(canvas_t *c, int id, int size, int x, int y)
 #define SIDE_TILE_HEAD 20
 #define SIDE_TILE_GAP 6
 #define SIDE_MEMO "C:\\WRLD\\Sidebar memo.txt"
-enum { ST_CLOCK, ST_APPS, ST_SEARCH, ST_SHORTCUTS, ST_QUICK, ST_USAGE, ST_MEMO, ST_N };
+enum { ST_CLOCK, ST_APPS, ST_SEARCH, ST_SHORTCUTS, ST_QUICK, ST_USAGE, ST_MEMO, ST_MEDIA, ST_N };
 #define TBIT(t) (1 << (t))
 bool sidebar_open = false;
-int sidebar_tiles = TBIT(ST_CLOCK) | TBIT(ST_APPS) | TBIT(ST_SEARCH) | TBIT(ST_QUICK) | TBIT(ST_USAGE);
+int sidebar_tiles = TBIT(ST_CLOCK) | TBIT(ST_APPS) | TBIT(ST_SEARCH) | TBIT(ST_QUICK) | TBIT(ST_USAGE) | TBIT(ST_MEDIA);
 static int side_hot = -1;
 static char side_query[48];
 static bool side_search_focus;
@@ -311,8 +311,8 @@ void shell_animate(uint32_t now) {
     if (sm_progress != val) { sm_progress = val; wm_need_redraw = true; }
 }
 
-static const char *side_tile_name[ST_N] = { "Clock & Date", "Apps", "Search", "Shortcuts", "Quick Launch", "Usage Meter", "Memo" };
-static const int side_tile_icon[ST_N] = { ICON_CP_CLOCK, ICON_CP_PROGRAMS, ICON_SEARCH, ICON_FOLDER, ICON_BROWSER, ICON_TASKMGR, ICON_NOTEPAD };
+static const char *side_tile_name[ST_N] = { "Clock & Date", "Apps", "Search", "Shortcuts", "Quick Launch", "Usage Meter", "Memo", "Media Player" };
+static const int side_tile_icon[ST_N] = { ICON_CP_CLOCK, ICON_CP_PROGRAMS, ICON_SEARCH, ICON_FOLDER, ICON_BROWSER, ICON_TASKMGR, ICON_NOTEPAD, ICON_MEDIA_PLAYER };
 static const struct { const char *name, *action; int icon; } side_short[] = {
     { "My Documents", USER_DOCS, ICON_MY_DOCUMENTS },
     { "My Computer", "::computer", ICON_COMPUTER },
@@ -332,6 +332,7 @@ static int side_body_h(int t) {
     case ST_SHORTCUTS: return SIDE_SHORTCUTS * 16;
     case ST_QUICK: return 30;
     case ST_USAGE: return 44;
+    case ST_MEDIA: return 60;
     default: return 34;
     }
 }
@@ -538,7 +539,7 @@ static void side_click(int h) {
     else if (h >= 200 && h < 200 + SIDE_SHORTCUTS) side_shortcut(h - 200);
     else if (h >= 300 && h < 300 + SIDE_QUICK) side_quick_launch(h - 300);
     else if (h == 500) notepad_open(SIDE_MEMO);
-    else if (h == 600) side_open_add(SCREEN_W - SIDE_W + 8, tb_y() - 30, 0);
+    else if (h == 600) { extern void mediaplayer_open(const char *); mediaplayer_open(NULL); }
     else side_search_focus = false;
     shell_anim_frame = 0;
     wm_need_redraw = true;
@@ -676,6 +677,19 @@ static void side_paint_tile(canvas_t *c, int t, int ix, int by, int iw) {
         side_memo_load();
         draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 4, bw - 12, side_memo[0] ? side_memo : "Click to write a note", side_memo[0] ? text : dim);
         draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 18, bw - 12, side_memo[0] ? "Open memo" : "", dim);
+    } else if (t == ST_MEDIA) {
+        /* Media Player tile: show current track or launch button */
+        extern bool mediaplayer_is_playing(void);
+        extern const char *mediaplayer_current_track(void);
+        if (mediaplayer_is_playing()) {
+            const char *track = mediaplayer_current_track();
+            draw_text_ellipsis(c, FONT_UI, bx + 6, yy + 4, bw - 12, "Now Playing:", text);
+            draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 20, bw - 12, track ? track : "Unknown", dim);
+            draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 36, bw - 12, "Click to open", mix(dim, text, 50));
+        } else {
+            draw_icon(c, ICON_MEDIA_PLAYER, 24, bx + bw / 2 - 12, yy + 12);
+            draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 38, bw - 12, "Click to open Media Player", dim);
+        }
     }
 }
 /* While a tile is held the sidebar's background (the Aero glass blur, the gradients, the user banner)
@@ -830,6 +844,7 @@ static int side_hit(int x, int y) {
             if (t == ST_SHORTCUTS && ry < SIDE_SHORTCUTS * 16) return 200 + ry / 16;
             if (t == ST_QUICK && ry >= 2 && ry < 28 && x >= ix + 8) { int c = (x - (ix + 8)) / 26; if (c >= 0 && c < SIDE_QUICK) return 300 + c; }
             if (t == ST_MEMO) return 500;
+            if (t == ST_MEDIA) return 600;
         }
         by += SIDE_TILE_HEAD + bh + 2 + SIDE_TILE_GAP;
     }
