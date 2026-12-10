@@ -74,7 +74,8 @@ static void fdlg_paint(window_t *w) {
     } else if (cancel) wm_destroy(w);
 }
 window_t *file_dialog_win(const char *title, const char *initial, bool save, const char *ext, fdlg_cb cb, void *ctx) {
-    window_t *w = wm_create(title, -1, -1, 520, 330, WF_NO_MAX | WF_NO_MIN);
+    window_t *owner = wm_active;
+    window_t *w = wm_create(title, -1, -1, 520, 330, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);
     fdlg_t *f = kzalloc(sizeof *f);
     f->save = save; f->cb = cb; f->ctx = ctx; f->sel = -1; f->ext = ext;
     if (initial && *initial) {
@@ -83,7 +84,7 @@ window_t *file_dialog_win(const char *title, const char *initial, bool save, con
         else { path_dirname(initial, f->dir, sizeof f->dir); strlcpy(f->name, path_basename(initial), sizeof f->name); if (!vfs_resolve(f->dir, NULL)) strcpy(f->dir, USER_DOCS); }
     } else strcpy(f->dir, USER_DOCS);
     w->data = f; w->paint = fdlg_paint; w->icon = save ? ICON_FOLDER : ICON_FOLDER_OPEN;
-    if (wm_active && wm_active != w) { w->owner = wm_active; w->flags |= WF_MODAL; }
+    if (owner) { w->owner = owner; w->flags |= WF_MODAL; }
     wm_center(w);
     return w;
 }

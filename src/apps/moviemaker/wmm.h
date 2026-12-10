@@ -88,7 +88,7 @@ enum {
 };
 extern const char *const wmm_blend_names[WMM_BLEND_COUNT];
 
-/* ---------------- Video Effects (26) ---------------- */
+/* ---------------- Video Effects (32) ---------------- */
 enum {
     WMM_FX_BLOOM = 0,
     WMM_FX_BLEACH,
@@ -116,6 +116,12 @@ enum {
     WMM_FX_CHROMA_KEY,
     WMM_FX_COOKIE,
     WMM_FX_SHARPEN,
+    WMM_FX_POSTERIZE,
+    WMM_FX_WATERCOLOR,
+    WMM_FX_BLUR,
+    WMM_FX_PIXELATE,
+    WMM_FX_GLOW_DREAM,
+    WMM_FX_DUOTONE,
     WMM_FX_COUNT
 };
 extern const char *const wmm_fx_names[WMM_FX_COUNT];
@@ -170,7 +176,7 @@ enum {
 };
 extern const char *const wmm_gen_names[WMM_GEN_COUNT];
 
-/* ---------------- Text Animations (15) & Templates (8) ---------------- */
+/* ---------------- Text Animations (25) & Templates (14) ---------------- */
 enum {
     WMM_TANIM_NONE = 0,
     WMM_TANIM_PAINT_DRIP,
@@ -187,6 +193,16 @@ enum {
     WMM_TANIM_SCROLL_INV,
     WMM_TANIM_LAYERED,
     WMM_TANIM_CREDITS,
+    WMM_TANIM_FADE_IN_OUT,
+    WMM_TANIM_NEWSPAPER,
+    WMM_TANIM_SPORTS_SCORE,
+    WMM_TANIM_SUBTITLE_FADE,
+    WMM_TANIM_ZOOM_IN,
+    WMM_TANIM_ZOOM_OUT,
+    WMM_TANIM_MOVING_TITLES,
+    WMM_TANIM_BOUNCE,
+    WMM_TANIM_SPIN_IN,
+    WMM_TANIM_STAR_WARS,
     WMM_TANIM_COUNT
 };
 extern const char *const wmm_tanim_names[WMM_TANIM_COUNT];
@@ -200,6 +216,12 @@ enum {
     WMM_TPL_DOC_CAPTION,
     WMM_TPL_ACTION_IMPACT,
     WMM_TPL_SUBTITLE_BAR,
+    WMM_TPL_WMM_NEWSPAPER,
+    WMM_TPL_SPORTS_BANNER,
+    WMM_TPL_GALAXY_CRAWL,
+    WMM_TPL_NEWS_TICKER,
+    WMM_TPL_BOUNCE_FUN,
+    WMM_TPL_VHS_TIMESTAMP,
     WMM_TPL_COUNT
 };
 extern const char *const wmm_tpl_names[WMM_TPL_COUNT];
@@ -400,6 +422,7 @@ void wmm_scratch_free(wmm_scratch_t *sc);
 void wmm_gen_render(uint32_t *dst, int w, int h, int kind, uint32_t col1, uint32_t col2, int32_t time_ms, int32_t speed);
 void wmm_pancrop_eval(const wmm_clip_t *c, int32_t local_ms, int32_t *x, int32_t *y, int32_t *zoom, int32_t *rot_deg);
 void wmm_pancrop_apply(uint32_t *dst, const uint32_t *src, int w, int h, int32_t pan_x, int32_t pan_y, int32_t zoom, int32_t rot_deg);
+void wmm_fx_defaults(int fx_kind, int32_t *p1, int32_t *p2, int32_t *p3, uint32_t *color);
 void wmm_fx_eval(const wmm_fx_inst_t *fx, int32_t local_ms, int32_t *p1, int32_t *p2, int32_t *p3);
 void wmm_fx_apply(uint32_t *buf, uint32_t *tmp, int w, int h, const wmm_fx_inst_t *fx, int32_t local_ms);
 void wmm_transition_apply(uint32_t *dst, const uint32_t *a, const uint32_t *b, int w, int h, int tr_kind, int t_q12, uint32_t color);
@@ -424,6 +447,7 @@ wmm_clip_t *wmm_clip_find(wmm_proj_t *p, int clip_id, int *out_ti, int *out_ci);
 bool wmm_clip_split(wmm_proj_t *p, int track_idx, int clip_idx, int32_t split_ms);
 bool wmm_clip_separate_audio(wmm_proj_t *p, int track_idx, int clip_idx, int *out_audio_track, int *out_audio_clip);
 bool wmm_clip_move_track(wmm_proj_t *p, int from_ti, int ci, int to_ti);
+wmm_clip_t *wmm_clip_duplicate(wmm_proj_t *p, int track_idx, int clip_idx);
 
 /* Keyframes & FX on clips */
 bool wmm_clip_add_pc_kf(wmm_clip_t *c, int32_t time_ms, int32_t x, int32_t y, int32_t zoom, int32_t rot_deg);
@@ -452,6 +476,11 @@ int wmm_autodub_run(wmm_proj_t *p, const char *transcript, int sensitivity, char
 uint8_t *wmm_export_wav(wmm_proj_t *p, uint32_t *out_size);
 uint8_t *wmm_export_avi(wmm_proj_t *p, int w, int h, int fps, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
 uint8_t *wmm_export_gif(wmm_proj_t *p, int w, int h, int fps, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
+uint8_t *wmm_export_mp3(wmm_proj_t *p, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
+uint8_t *wmm_export_ogg(wmm_proj_t *p, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
+uint8_t *wmm_export_mp4(wmm_proj_t *p, int w, int h, int fps, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
+uint8_t *wmm_export_mkv(wmm_proj_t *p, int w, int h, int fps, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
+uint8_t *wmm_export_wmv(wmm_proj_t *p, int w, int h, int fps, uint32_t *out_size, void (*prog)(int pct, void *ctx), void *ctx);
 char *wmm_proj_serialize(const wmm_proj_t *p, uint32_t *out_size);
 bool wmm_proj_deserialize(wmm_proj_t *p, const char *txt, uint32_t len);
 

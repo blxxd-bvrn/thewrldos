@@ -112,8 +112,8 @@ installed beforehand:
   `%LOCALAPPDATA%\WRLD OS build VM`: an Ubuntu 24.04 disk with every build tool, Rust and the
   WebKit packages already installed, the kernel that boots it, and QEMU for Windows. Your sources
   go into the VM as a tar archive on a second virtual disk, the build runs, and the ISOs come back
-  on a third disk, unpacked with Windows' own `tar.exe`. No administrator rights and no network
-  inside the build. With *Windows Hypervisor Platform* turned on (Windows Features) QEMU runs at
+  on a third disk, unpacked with Windows' own `tar.exe`. No administrator rights are needed; the
+  pinned Limine archive is downloaded once and then cached. With *Windows Hypervisor Platform* turned on (Windows Features) QEMU runs at
   close to full speed; without it the computer is emulated: a full build took 25 minutes with four
   processors in a test, longer on slower PCs.
   The VM's disk keeps the object files, so later builds are quicker. `build-vm.log` next to the
@@ -127,7 +127,7 @@ PC that has WSL. A copy of the sources that is not a git checkout (a downloaded 
 GitHub repository to download from in `tools/buildvm/repo.txt`.
 
 > MSYS2, MinGW and Cygwin cannot build the kernel. Their `gcc` makes Windows PE files, not the
-> ELF kernel that GRUB loads, and they have no BIOS GRUB tools. `make` stops with an
+> ELF kernel that the Multiboot loaders use, and they have no BIOS bootloader tools. `make` stops with an
 > explanation if you try. The .bat file uses WSL for exactly this reason.
 
 ### Linux (or a WSL terminal)
@@ -167,7 +167,7 @@ make ARCH=i686      # the 32-bit edition alone: build/wrld.elf and wrldos32.iso
 ```
 
 ```bash
-make both           # both editions, and wrldos.iso: the CD with both (make dual assembles it)
+make both           # both editions, and wrldos.iso: the CD with both (make limine-test assembles it)
 ```
 
 ```bash
@@ -177,6 +177,10 @@ make run        # boots the CD in QEMU: live session, nothing is saved
 `make run` (and `run-install`, `run-disk`) boots the 64-bit edition in `qemu-system-x86_64`,
 with the hard disk image `disk64.img`; `make ARCH=i686 run` does the same with the 32-bit
 edition and `disk.img`.
+
+The dual-edition `wrldos.iso` boots through **Limine**; `wrldos-grub.iso` preserves the
+previous GRUB menu as a fallback. `wrldos-limine.iso` is an alias of the main image.
+The 64-bit-only `wrldos64.iso` currently retains the GRUB path.
 
 Tested with Ubuntu 22.04 (gcc 11, binutils 2.38, GRUB 2.06) and 24.04 (gcc 13, binutils
 2.42). `make check-tools` lists any missing tool. Fedora's `grub2-*` tool names are detected
@@ -471,9 +475,11 @@ fonts by Unicode block; double-click to collect them and Copy to put them on the
   processor that has it, the kernel turns it on at boot (`CR4.OSFXSR`) and interrupts save the
   interrupted code's x87/SSE state with `FXSAVE` (`FNSAVE` on older processors), so SSE-built
   libraries such as SDL2 work.
-- **x86-64:** GRUB loads the 64-bit ELF kernel through Multiboot 2 (or Multiboot 1 on an older
-  GRUB). A 32-bit stub checks for long mode, identity-maps the first 4 GiB with 2 MiB pages,
-  enables PAE, long mode, the FPU and SSE, and calls the same `kmain`. Interrupt stubs save the
+- **x86-64:** Limine (the main dual-edition image) or GRUB (fallback images) loads the 64-bit
+  ELF kernel through Multiboot 2; GRUB also offers a Multiboot 1 compatibility entry. A 32-bit
+  stub checks for long mode, selects its own four-level paging context rather than inheriting
+  firmware `CR4`, identity-maps the first 4 GiB with 2 MiB pages, enables long mode, the FPU and
+  SSE, and calls the same `kmain`. Interrupt stubs save the
   SSE state (`FXSAVE`), so drivers and the JavaScript engine can use SSE; the cooperative
   context switch keeps the callee-saved registers.
 - Win32 programs get their own address space: on x64 a private PML4/PDPT, with the image

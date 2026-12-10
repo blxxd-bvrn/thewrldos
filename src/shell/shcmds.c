@@ -317,7 +317,22 @@ static int b_uptime(const char *cwd, int argc, char **argv, io_t *io) {
     out_f(io, "up %u:%02u:%02u, %d tasks, load: %u%% idle\n", t / 3600, (t / 60) % 60, t % 60, task_count(), timer_ticks() ? (uint32_t)((uint64_t)idle_ticks * 100 / timer_ticks()) : 0);
     return 0;
 }
-static int b_dmesg(const char *cwd, int argc, char **argv, io_t *io) { out_s(io, klog_buffer()); return 0; }
+static bool dmesg_contains(const char *line, const char *end, const char *needle) {
+    size_t n = strlen(needle);
+    if (!n) return true;
+    for (const char *p = line; p + n <= end; p++) if (!strncasecmp(p, needle, n)) return true;
+    return false;
+}
+static int b_dmesg(const char *cwd, int argc, char **argv, io_t *io) {
+    const char *log = klog_buffer();
+    if (argc < 2) { out_s(io, log); return 0; }
+    for (const char *p = log; *p;) {
+        const char *e = strchr(p, '\n'); if (!e) e = p + strlen(p);
+        if (dmesg_contains(p, e, argv[1])) out_f(io, "%.*s\n", (int)(e - p), p);
+        p = *e ? e + 1 : e;
+    }
+    return 0;
+}
 static int b_beep(const char *cwd, int argc, char **argv, io_t *io) { speaker_beep(argc > 1 ? atoi(argv[1]) : 880, argc > 2 ? atoi(argv[2]) : 150); return 0; }
 static int b_mount(const char *cwd, int argc, char **argv, io_t *io) {
     if (argc < 2) {

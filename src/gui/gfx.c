@@ -908,9 +908,10 @@ int text_fit_chars(int font, const char *s, int maxw) {
     for (; s[i]; i++) { int a = glyph(f, s[i])->adv; if (w + a > maxw) break; w += a; }
     return i;
 }
-void draw_text_ellipsis(canvas_t *c, int font, int x, int y, int maxw, const char *s, uint32_t col) { if (!c) return;
+void draw_text_ellipsis(canvas_t *c, int font, int x, int y, int maxw, const char *s, uint32_t col) { if (!c || maxw <= 0 || !s) return;
     if (text_width(font, s) <= maxw) { draw_text(c, font, x, y, s, col); return; }
     int ew = text_width(font, "...");
+    if (ew >= maxw) { draw_text_n(c, font, x, y, s, text_fit_chars(font, s, maxw), col); return; }
     int n = text_fit_chars(font, s, maxw - ew);
     int w = draw_text_n(c, font, x, y, s, n, col);
     draw_text(c, font, x + w, y, "...", col);

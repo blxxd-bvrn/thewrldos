@@ -726,6 +726,9 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
         if (!tw) { win->destroyed = true; return 0; }
         tw->w32 = win; tw->icon = ICON_EXE; tw->pid = p->pid;
         tw->paint = NULL; tw->mouse = wm_mouse_cb; tw->key = wm_key_cb; tw->close = wm_close_cb; tw->resized = wm_resized_cb; tw->destroy = wm_destroy_cb; tw->activate = wm_activate_cb;
+        /* wm_create() activates visible windows before CreateWindow can install
+         * its callbacks. Deliver the initial WM_ACTIVATE now that they exist. */
+        if (wm_active == tw) wm_activate_cb(tw, true);
         gfx_clear(tw->surf, T.window_bg);
         win->top = tw; win->w = tw->surf->w; win->h = tw->surf->h;
         win->visible = (style & WS_VISIBLE) != 0;

@@ -98,9 +98,11 @@ No claim of "all computers/drivers supported" follows from these checks.
    before writing it; confirm its identity in your image-writing tool. Do not select
    an installed system disk. The unsigned loader does not support Secure Boot; have
    recovery keys/backups before changing firmware settings on an encrypted machine.
-2. Select the **Live / Basic Display** entry, not Setup/Install. The fallback does not
-   flash firmware, install a Windows driver or overwrite your installed OS. Keep this
-   first test at a known firmware-supported resolution, such as 1024x768x32.
+2. Select the **Live / Basic Display** entry, not Setup/Install. If the firmware's
+   automatic handoff produces no image, use **forced 1024x768 firmware framebuffer**.
+   The fallback does not flash firmware, install a Windows driver or overwrite your
+   installed OS. Keep this first test at a known firmware-supported resolution, such
+   as 1024x768x32.
 3. Check for correct colors and edges, move the cursor to all corners, drag/minimize/
    restore windows, open Start and the sidebar, switch light/dark mode and try the
    software 3D samples. Basic Display keeping the boot resolution is expected.

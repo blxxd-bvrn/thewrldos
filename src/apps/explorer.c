@@ -4,6 +4,7 @@
 #include "theme.h"
 #include "wm.h"
 #include "apps.h"
+#include "mediadec.h"
 
 typedef struct { char name[96]; int icon; vnode_t *node; char path[256]; const char *type; uint32_t size; int group; } eitem_t;
 typedef struct {
@@ -252,6 +253,62 @@ static bool expl_drop(window_t *w, int x, int y, const char *paths, bool copy) {
     rebuild(e); w->dirty = true;
     return ok;
 }
+/* ---------------- Open With ---------------- */
+typedef struct {
+    char path[256];
+    const char **names;
+    int sel, scroll;
+} openwith_t;
+
+static void openwith_destroy(window_t *w) {
+    openwith_t *o = w->data;
+    if (!o) return;
+    kfree(o->names); kfree(o);
+}
+static void openwith_launch(window_t *w, int index) {
+    openwith_t *o = w->data;
+    if (!o || index < 0 || index >= app_count) return;
+    char path[256]; strlcpy(path, o->path, sizeof path);
+    const char *id = app_table[index].id;       /* static application registry */
+    wm_destroy(w);
+    app_launch(id, path);
+}
+static void openwith_paint(window_t *w) {
+    openwith_t *o = w->data; canvas_t *c = w->surf;
+    gfx_clear(c, T.face); ui_begin(w);
+    draw_text(c, FONT_UI, 12, 12, "Choose the program you want to use:", T.text);
+    draw_text_ellipsis(c, FONT_UI_BOLD, 12, 32, c->w - 24, path_basename(o->path), T.text);
+    int chosen = ui_list(w, R(12, 54, c->w - 24, c->h - 102), o->names, app_count, &o->sel, &o->scroll);
+    bool open = ui_button_ex(w, R(c->w - 174, c->h - 34, 80, 23), "Open", o->sel >= 0, true);
+    bool cancel = ui_button(w, R(c->w - 84, c->h - 34, 74, 23), "Cancel");
+    ui_end(w);
+    if (chosen >= 0) { openwith_launch(w, chosen); return; }
+    if (open && o->sel >= 0) { openwith_launch(w, o->sel); return; }
+    if (cancel) wm_destroy(w);
+}
+static void openwith_key(window_t *w, key_event_t *e) {
+    if (e->pressed && e->key == KEY_ESC) { e->key = e->ch = 0; wm_destroy(w); }
+}
+static void open_with(const char *path) {
+    if (!path || !*path || app_count <= 0) return;
+    openwith_t *o = kzalloc(sizeof *o); if (!o) return;
+    strlcpy(o->path, path, sizeof o->path); o->sel = -1;
+    o->names = kmalloc((size_t)app_count * sizeof *o->names);
+    if (!o->names) { kfree(o); return; }
+    for (int i = 0; i < app_count; i++) {
+        o->names[i] = app_table[i].title;
+        if (!strcasecmp(app_table[i].id, "notepad") && o->sel < 0) o->sel = i;
+        if (mdec_known_ext(vfs_ext(path)) && !strcasecmp(app_table[i].id, "wmplayer")) o->sel = i;
+        if (str_ends_with_ci(path, ".wmm") && !strcasecmp(app_table[i].id, "moviemaker")) o->sel = i;
+    }
+    window_t *owner = wm_active;
+    window_t *w = wm_create("Open With", -1, -1, 400, 440, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);
+    if (!w) { kfree(o->names); kfree(o); return; }
+    w->data = o; w->paint = openwith_paint; w->destroy = openwith_destroy; w->key = openwith_key; w->icon = ICON_EXE;
+    if (owner) { w->owner = owner; w->flags |= WF_MODAL; }
+    wm_center(w);
+}
+
 static void ctx_cb(void *ctx, int id) {
     window_t *w = ctx; if (!wm_alive(w)) return;
     expl_t *e = w->data;
@@ -281,6 +338,7 @@ static void ctx_cb(void *ctx, int id) {
     case 21: wm_close(w); break;
     case 22: if (it && it->node && !it->node->dir) notepad_open(it->path); break;
     case 23: if (it && it->node && !it->node->dir) extract_open(it->path); break;
+    case 24: if (it && it->node && !it->node->dir) open_with(it->path); break;
     }
     w->dirty = true;
 }
@@ -296,14 +354,15 @@ static void show_ctx(window_t *w, int sx, int sy) {
             static const menu_item_t m[] = { { "Open", 1, 0 }, { "Open Command Prompt Here", 17, 0 }, { "-", 0, 0 }, { "Eject", 16, 0 }, { "-", 0, 0 }, { "Properties", 4, 0 } };
             popup_menu(sx, sy, m, 6, ctx_cb, w); return;
         }
-        static menu_item_t m[] = { { "Open", 1, 0 }, { "Edit with Notepad", 22, 0 }, { "-", 0, 0 }, { "Cut", 6, 0 }, { "Copy", 5, 0 }, { "-", 0, 0 }, { "Delete", 2, 0 }, { "Rename", 3, 0 }, { "-", 0, 0 }, { "Properties", 4, 0 } };
+        static menu_item_t m[] = { { "Open", 1, 0 }, { "Edit with Notepad", 22, 0 }, { "-", 0, 0 }, { "Cut", 6, 0 }, { "Copy", 5, 0 }, { "-", 0, 0 }, { "Delete", 2, 0 }, { "Rename", 3, 0 }, { "-", 0, 0 }, { "Open with...", 24, 0 }, { "Properties", 4, 0 } };
         bool ro = it->node && (it->node->readonly || (it->node->parent && it->node->parent->readonly));
         /* archives: "Extract All..." in place of "Edit with Notepad" */
         bool arc = it->node && !it->node->dir && archive_is_known(it->path);
         m[1] = arc ? (menu_item_t){ "Extract All...", 23, 0 } : (menu_item_t){ "Edit with Notepad", 22, 0 };
         m[1].flags = it->node && !it->node->dir ? 0 : MI_DISABLED;
         m[3].flags = m[6].flags = m[7].flags = ro || !it->node ? MI_DISABLED : 0;
-        popup_menu(sx, sy, m, 10, ctx_cb, w);
+        m[9].flags = it->node && !it->node->dir ? 0 : MI_DISABLED;
+        popup_menu(sx, sy, m, 11, ctx_cb, w);
     } else {
         static menu_item_t m[] = { { "View: Icons", 10, 0 }, { "View: Tiles", 12, 0 }, { "View: Details", 11, 0 }, { "-", 0, 0 }, { "Refresh", 13, 0 }, { "-", 0, 0 }, { "Paste", 7, 0 }, { "-", 0, 0 }, { "New Folder", 8, 0 }, { "New Text Document", 9, 0 }, { "-", 0, 0 }, { "Open Command Prompt Here", 17, 0 } };
         m[0].flags = e->view == 0 ? MI_CHECKED | MI_RADIO : 0; m[1].flags = e->view == 2 ? MI_CHECKED | MI_RADIO : 0; m[2].flags = e->view == 1 ? MI_CHECKED | MI_RADIO : 0;

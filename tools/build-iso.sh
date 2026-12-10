@@ -147,8 +147,17 @@ case "$NOBLE" in
 esac
 say "Building THE WRLD OS (32-bit edition) and the CD with both editions"
 make -C "$BUILD_DIR" -j"$(nproc 2>/dev/null || echo 2)" ARCH=i686 dual
+say "Building the separate Limine handoff diagnostic image"
+make -C "$BUILD_DIR" ARCH=i686 limine-test
 
 cp "$BUILD_DIR/wrldos.iso" "$SRC/wrldos.iso"
 cp "$BUILD_DIR/wrldos64.iso" "$SRC/wrldos64.iso"
-say "Done: $SRC/wrldos.iso ($(du -h "$SRC/wrldos.iso" | cut -f1), both editions: 64-bit with WebKit where the processor can run it, else 32-bit)"
-say "      $SRC/wrldos64.iso ($(du -h "$SRC/wrldos64.iso" | cut -f1), the 64-bit edition alone)"
+cp "$BUILD_DIR/wrldos-grub.iso" "$SRC/wrldos-grub.iso"
+cp "$BUILD_DIR/wrldos-limine.iso" "$SRC/wrldos-limine.iso"
+# The portable Windows build VM collects /tmp/out independently of its initramfs.
+# Newer kits also copy these files in vm-init.sh; this keeps older kits compatible.
+[ ! -d /tmp/out ] || cp "$SRC/wrldos-grub.iso" "$SRC/wrldos-limine.iso" /tmp/out/
+say "Done: $SRC/wrldos.iso ($(du -h "$SRC/wrldos.iso" | cut -f1), both editions via Limine: 64-bit with WebKit where the processor can run it, else 32-bit)"
+say "      $SRC/wrldos64.iso ($(du -h "$SRC/wrldos64.iso" | cut -f1), the 64-bit edition alone, GRUB fallback)"
+say "      $SRC/wrldos-grub.iso ($(du -h "$SRC/wrldos-grub.iso" | cut -f1), both editions, GRUB fallback)"
+say "      $SRC/wrldos-limine.iso ($(du -h "$SRC/wrldos-limine.iso" | cut -f1), alias of the main Limine image)"

@@ -94,6 +94,8 @@ void rtc_read(rtc_time_t *t);
 void rtc_now(rtc_time_t *t);          /* rtc + timezone offset applied */
 extern int tz_offset_minutes;
 void sleep_ms(uint32_t ms);
+extern bool boot_io_active;               /* early device initialization: delays/polls schedule bootanim */
+void boot_io_yield(void);                 /* no-op for shared drivers after that initialization window */
 void speaker_beep(uint32_t freq, uint32_t ms);
 
 /* ---- input ---- */

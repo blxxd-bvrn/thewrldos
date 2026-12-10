@@ -62,12 +62,12 @@ static inline void wr(volatile uint8_t *b, int off, uint32_t v) { *(volatile uin
 
 static bool wait_clear(volatile uint8_t *b, int off, uint32_t bits, uint32_t ms) {
     uint32_t t0 = timer_ticks();
-    while (rd(b, off) & bits) if (timer_ticks() - t0 > ms) return false;
+    while (rd(b, off) & bits) { if (timer_ticks() - t0 > ms) return false; boot_io_yield(); }
     return true;
 }
 static bool wait_set(volatile uint8_t *b, int off, uint32_t bits, uint32_t ms) {
     uint32_t t0 = timer_ticks();
-    while ((rd(b, off) & bits) != bits) if (timer_ticks() - t0 > ms) return false;
+    while ((rd(b, off) & bits) != bits) { if (timer_ticks() - t0 > ms) return false; boot_io_yield(); }
     return true;
 }
 static bool link_up(volatile uint8_t *p) { return (rd(p, PX_SSTS) & 0xF) == 3; }
@@ -85,7 +85,7 @@ static bool port_comreset(volatile uint8_t *p) {
     sleep_ms(2);
     wr(p, PX_SCTL, sctl | 0x300);
     uint32_t t0 = timer_ticks();
-    while (!link_up(p)) if (timer_ticks() - t0 > 1000) return false;
+    while (!link_up(p)) { if (timer_ticks() - t0 > 1000) return false; boot_io_yield(); }
     wr(p, PX_SERR, 0xFFFFFFFF);
     return true;
 }
@@ -139,6 +139,7 @@ static bool port_cmd_once(ahci_port_t *ap, uint8_t cmd, uint64_t lba, uint32_t c
         if (!(rd(p, PX_CI) & 1)) break;
         if (rd(p, PX_IS) & IS_TFES) break;
         if (timer_ticks() - t0 > 5000) { *timed_out = true; return false; }
+        boot_io_yield();
     }
     if ((rd(p, PX_IS) & IS_TFES) || (rd(p, PX_TFD) & TFD_ERR)) return false;
     return true;
@@ -205,7 +206,7 @@ static int port_packet(blkdev_t *d, const uint8_t *cdb, void *buf, uint32_t len)
             if (!(rd(p, PX_CI) & 1)) break;
             if (rd(p, PX_IS) & IS_TFES) break;
             if (timer_ticks() - t0 > 10000) { to = true; break; }   /* a disc spinning up */
-            task_yield();
+            task_yield();                   /* optical media polls also run after boot */
         }
         if (to) { port_recover(ap); continue; }
         if ((rd(p, PX_IS) & IS_TFES) || (rd(p, PX_TFD) & TFD_ERR)) { port_recover(ap); return 2; }   /* no disc, not ready */
@@ -248,18 +249,24 @@ static void port_init(volatile uint8_t *abar, int i) {
     if (sig == 0xC33C0101 || sig == 0x96690101) return;      /* enclosure, port multiplier */
     port_stop(p);
     ahci_port_t *ap = kzalloc(sizeof *ap);
+    if (!ap) return;
     ap->port = p; ap->no = i;
-    ap->clist = kmalloc_aligned(1024, 1024); memset(ap->clist, 0, 1024);
-    ap->fis = kmalloc_aligned(256, 256); memset(ap->fis, 0, 256);
-    ap->table = kmalloc_aligned(256, 128);
-    ap->buf = kmalloc_aligned(65536, 4096);
-    wr(p, PX_CLB, (uint32_t)dma_addr(ap->clist)); wr(p, PX_CLBU, 0);
-    wr(p, PX_FB, (uint32_t)dma_addr(ap->fis)); wr(p, PX_FBU, 0);
+    ap->clist = kmalloc_aligned_low(1024, 1024);
+    ap->fis = kmalloc_aligned_low(256, 256);
+    ap->table = kmalloc_aligned_low(256, 128);
+    ap->buf = kmalloc_aligned_low(65536, 4096);
+    if (!ap->clist || !ap->fis || !ap->table || !ap->buf) {
+        kfree_aligned(ap->clist); kfree_aligned(ap->fis); kfree_aligned(ap->table); kfree_aligned(ap->buf); kfree(ap);
+        return;
+    }
+    memset(ap->clist, 0, 1024); memset(ap->fis, 0, 256);
+    wr(p, PX_CLB, (uint32_t)dma_addr(ap->clist)); wr(p, PX_CLBU, (uint32_t)(dma_addr(ap->clist) >> 32));
+    wr(p, PX_FB, (uint32_t)dma_addr(ap->fis)); wr(p, PX_FBU, (uint32_t)(dma_addr(ap->fis) >> 32));
     wr(p, PX_IE, 0);
     wr(p, PX_SCTL, (rd(p, PX_SCTL) & ~0xF0Fu) | 0x300);       /* no partial/slumber power states */
     if (!port_start(p)) { klog("ahci: port %d: the device stays busy", i); snprintf(blk_failed, sizeof blk_failed, "SATA disk on port %d: the device stays busy", i); port_stop(p); return; }
     /* after an HBA reset the signature arrives with the device's first FIS, once FRE is on */
-    { uint32_t t0 = timer_ticks(); while ((sig = rd(p, PX_SIG)) == 0xFFFFFFFF && timer_ticks() - t0 < 500) {} }
+    { uint32_t t0 = timer_ticks(); while ((sig = rd(p, PX_SIG)) == 0xFFFFFFFF && timer_ticks() - t0 < 500) boot_io_yield(); }
     if (sig == 0xC33C0101 || sig == 0x96690101) { port_stop(p); return; }
     if (sig == 0xEB140101) { atapi_port(ap, i); return; }      /* a CD/DVD drive */
     if (!port_cmd(ap, 0xEC, 0, 0, 512, false)) { klog("ahci: port %d: IDENTIFY failed", i); snprintf(blk_failed, sizeof blk_failed, "SATA disk on port %d: it did not answer IDENTIFY", i); port_stop(p); return; }
@@ -286,21 +293,27 @@ static void port_init(volatile uint8_t *abar, int i) {
 static bool ahci_match(const pci_dev_t *p) { return p->cls == 0x01 && p->sub == 0x06 && p->prog == 0x01; }
 DRIVER_PCI(drv_ahci, "storahci", "SATA AHCI controllers", DC_STORAGE, ahci_match);
 static void hba_init(pci_dev_t *pd) {
-    uintptr_t base = pci_bar(pd, 5, NULL);
-    if (!base) { klog("ahci: %02x:%02x.%d has no usable ABAR", pd->bus, pd->dev, pd->fn); return; }
+    bool is_io = false;
+    uint64_t physical = pci_bar64(pd, 5, &is_io);
+    if (!physical || is_io) { klog("ahci: %02x:%02x.%d has no usable ABAR", pd->bus, pd->dev, pd->fn); return; }
+    uintptr_t base = paging_map_mmio(physical, 0x2000);
+    if (!base) { klog("ahci: ABAR at %llx cannot be mapped", (unsigned long long)physical); return; }
     pci_enable(pd, false, true);
     volatile uint8_t *abar = (volatile uint8_t *)base;
     if (rd(abar, HBA_CAP2) & 1) {                             /* take the controller from the BIOS */
         wr(abar, HBA_BOHC, rd(abar, HBA_BOHC) | 2);
         uint32_t t0 = timer_ticks();
-        while ((rd(abar, HBA_BOHC) & 1) && timer_ticks() - t0 < 100) {}
-        if (rd(abar, HBA_BOHC) & 0x10) sleep_ms(2000);        /* BIOS busy: it gets up to 2 s */
+        while ((rd(abar, HBA_BOHC) & 1) && timer_ticks() - t0 < 100) boot_io_yield();
+        if (rd(abar, HBA_BOHC) & 0x10) {
+            t0 = timer_ticks();                         /* BIOS busy: up to 2 s, but leave as soon as it clears */
+            while ((rd(abar, HBA_BOHC) & 0x10) && timer_ticks() - t0 < 2000) boot_io_yield();
+        }
     }
     uint32_t pi_before = rd(abar, HBA_PI);
     /* HBA reset: every port back to a known state, whatever the BIOS left running */
     wr(abar, HBA_GHC, rd(abar, HBA_GHC) | GHC_AE);
     wr(abar, HBA_GHC, rd(abar, HBA_GHC) | GHC_HR);
-    if (!wait_clear(abar, HBA_GHC, GHC_HR, 1000)) klog("ahci: HBA reset did not finish");
+    if (!wait_clear(abar, HBA_GHC, GHC_HR, 1000)) { klog("ahci: HBA reset did not finish; controller skipped"); return; }
     wr(abar, HBA_GHC, rd(abar, HBA_GHC) | GHC_AE);
     wr(abar, HBA_GHC, rd(abar, HBA_GHC) & ~GHC_IE);           /* we poll */
     uint32_t pi = rd(abar, HBA_PI), cap = rd(abar, HBA_CAP);
@@ -311,7 +324,7 @@ static void hba_init(pci_dev_t *pd) {
         if (pi & (1u << i)) { volatile uint8_t *p = abar + 0x100 + i * 0x80; wr(p, PX_SERR, 0xFFFFFFFF); wr(p, PX_CMD, rd(p, PX_CMD) | CMD_SUD | CMD_POD); }
     sleep_ms(100);
     wr(abar, HBA_IS, 0xFFFFFFFF);
-    klog("ahci: controller %04x:%04x at %x, %d ports (implemented %x)", pd->vendor, pd->device, (uint32_t)base, (cap & 0x1F) + 1, pi);
+    klog("ahci: controller %04x:%04x at %llx, %d ports (implemented %x)", pd->vendor, pd->device, (unsigned long long)physical, (cap & 0x1F) + 1, pi);
     { char nm[64]; snprintf(nm, sizeof nm, "Standard SATA AHCI controller (%d ports)", (int)(cap & 0x1F) + 1); dev_claim(pd, &drv_ahci, nm); }
     for (int i = 0; i < 32; i++) if (pi & (1u << i)) port_init(abar, i);
 }

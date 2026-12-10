@@ -25,7 +25,8 @@ mb2_start:
     dd 0                                            ; architecture: i386
     dd mb2_end - mb2_start                          ; header length
     dd -(0xE85250D6 + 0 + (mb2_end - mb2_start))    ; checksum
-    ; framebuffer request: 1024x768x32 (type, flags, size, then the mode)
+    ; WRLD Basic Display requires direct-RGB scanout. Make the framebuffer
+    ; request mandatory so GRUB cannot silently hand off an unusable text mode.
     dw 5, 0
     dd 20
     dd 1024, 768, 32

@@ -20,7 +20,7 @@ if tar -xf /dev/vdb -C /root/src; then
     bash tools/build-iso.sh /root/src 2>&1 | tee /tmp/out/build.log
     status=$?
     [ -f /root/src/wrldos.iso ] && [ -f /root/src/wrldos64.iso ] || status=1
-    [ $status -eq 0 ] && cp /root/src/wrldos.iso /root/src/wrldos64.iso /tmp/out/
+    [ $status -eq 0 ] && cp /root/src/wrldos.iso /root/src/wrldos64.iso /root/src/wrldos-grub.iso /root/src/wrldos-limine.iso /tmp/out/
 else
     echo "Could not read the sources from the second disk." | tee /tmp/out/build.log
 fi

@@ -126,7 +126,8 @@ int file_icon(vnode_t *n) {
     if (!strcasecmp(e, "zip") || !strcasecmp(e, "rar") || !strcasecmp(e, "cbz") || !strcasecmp(e, "cbr")) return ICON_ZIP_FOLDER;
     if (!strcasecmp(e, "wrldstyle") || !strcasecmp(e, "wrldlogon")) return ICON_CP_APPEARANCE;
     if (!strcasecmp(e, "wmm")) return ICON_MEDIA_PLAYER;
-    if (!strcasecmp(e, "wav") || !strcasecmp(e, "mp3") || !strcasecmp(e, "wma") || !strcasecmp(e, "m3u")) return ICON_MUSIC_FILE;
+    if (mdec_known_ext(e)) return ICON_MEDIA_PLAYER;
+    if (!strcasecmp(e, "m3u")) return ICON_MUSIC_FILE;
     if (!strcasecmp(e, "bmp") || !strcasecmp(e, "png") || !strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "gif")) return ICON_IMAGE_FILE;
     if (!strcasecmp(e, "html") || !strcasecmp(e, "htm") || !strcasecmp(e, "url")) return ICON_BROWSER;
     if (!strcasecmp(e, "dll") || !strcasecmp(e, "sys") || !strcasecmp(e, "reg")) return ICON_SYS_FILE;
@@ -173,6 +174,9 @@ const char *file_type_name(vnode_t *n) {
     if (!strcasecmp(e, "aif") || !strcasecmp(e, "aiff") || !strcasecmp(e, "aifc")) return "AIFF Sound";
     if (!strcasecmp(e, "au") || !strcasecmp(e, "snd")) return "AU Sound";
     if (!strcasecmp(e, "mpg") || !strcasecmp(e, "mpeg") || !strcasecmp(e, "m1v") || !strcasecmp(e, "mpe")) return "Movie File (MPEG)";
+    if (!strcasecmp(e, "avi")) return "AVI Video";
+    if (!strcasecmp(e, "mp4") || !strcasecmp(e, "m4v") || !strcasecmp(e, "mov") || !strcasecmp(e, "qt")) return "MP4 / QuickTime Video";
+    if (!strcasecmp(e, "m4a")) return "MP4 Audio";
     if (!strcasecmp(e, "plist")) return "Property List";
     if (!strcasecmp(e, "c")) return "C Source File";
     if (!strcasecmp(e, "wmm")) return "WRLD Movie Maker Project";

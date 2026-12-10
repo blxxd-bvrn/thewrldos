@@ -556,7 +556,9 @@ static int xhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     if (!d) return -1;
 
     if (type == 0x00 && req == 5) {                          /* SET_ADDRESS: the slot does it */
-        if (xhci_address(x, d, (int)value, false, d->ep0_maxpkt ? d->ep0_maxpkt : 8) < 0) return -1;
+        int ep0 = d->ep0_maxpkt;
+        if (!ep0) ep0 = d->speed >= 4 ? 512 : d->speed == 2 ? 8 : 64;
+        if (xhci_address(x, d, (int)value, false, ep0) < 0) return -1;
         d->addr = (int)value;
         d->bsr = false;
         if (x->pending == d) x->pending = NULL;
@@ -603,11 +605,11 @@ static int xhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     }
     if (!done || (code != CC_SUCCESS && code != CC_SHORT)) {
         if (done) {
-            klog("xhci: control %02x/%02x on slot %d failed (code %u)", type, req, d->slot, code);
-            usb_diag("xHCI ctl %02x/%02x dev %d%s code %u", type, req, d->addr, d->tt_port ? " hub" : "", code);
+            klog("xhci: control %02x/%02x value %04x index %04x on slot %d failed (code %u)", type, req, value, index, d->slot, code);
+            usb_diag("xHCI ctl %02x/%02x v%04x dev %d%s code %u", type, req, value, d->addr, d->tt_port ? " hub" : "", code);
         } else {
-            klog("xhci: control %02x/%02x on slot %d timed out", type, req, d->slot);
-            usb_diag("xHCI ctl %02x/%02x dev %d%s timeout", type, req, d->addr, d->tt_port ? " hub" : "");
+            klog("xhci: control %02x/%02x value %04x index %04x on slot %d timed out", type, req, value, index, d->slot);
+            usb_diag("xHCI ctl %02x/%02x v%04x dev %d%s timeout", type, req, value, d->addr, d->tt_port ? " hub" : "");
         }
         xhci_ep_restart(x, d, 1, &d->ep0, done);
         return -1;
@@ -806,7 +808,10 @@ static bool xhci_new_device(usb_hcd_t *h, int root_port, int route, bool low,
     d->root_port = root_port;
     d->route = route;
     xdev_t *hub = hub_addr ? dev_by_addr(x, hub_addr) : NULL;
-    d->tt_slot = (hub && hub->speed == 3) ? hub->slot : 0;   /* a high-speed hub's TT */
+    /* A SuperSpeed hub also contains the high-speed TT used by USB 2 children.
+     * Skipping it made control enumeration work while interrupt-IN reports from
+     * full/low-speed mice behind that hub were routed without a translator. */
+    d->tt_slot = (hub && hub->speed >= 3) ? hub->slot : 0;
     d->tt_port = hub_port;
     d->speed = speed ? speed : (route ? (low ? 2 : 1)
               : (x->port_speed[root_port - 1] ? x->port_speed[root_port - 1] : 1));

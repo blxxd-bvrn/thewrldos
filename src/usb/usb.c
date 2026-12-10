@@ -216,7 +216,20 @@ int usb_out(usb_dev_t *d, int ep, uint16_t maxpkt, uint8_t *toggle, const void *
 
 static int get_descriptor(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t index, void *buf, int len)
 {
-    return h->control(h, addr, low, 0x80, 6, (uint16_t)((type << 8) | index), 0, buf, len);
+    /* Some full-speed devices occasionally end a descriptor transfer with a
+     * USB_TRANSACTION_ERROR even though enumeration and later transfers work.
+     * Retry only a few times, with a short recovery gap, rather than rejecting
+     * the device on its first transient failure. */
+    int r = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        r = h->control(h, addr, low, 0x80, 6, (uint16_t)((type << 8) | index), 0, buf, len);
+        if (r >= 0) return r;
+        if (attempt != 2) {
+            uint32_t t0 = timer_ticks();
+            while ((int32_t)(timer_ticks() - t0) < 20) task_yield();
+        }
+    }
+    return r;
 }
 
 /* Read one whole configuration descriptor (index 0, 1, ...). Returns a fresh
@@ -793,7 +806,12 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
     int total = 0;
     uint8_t cfgval = 1;
     uint8_t *cfg = read_config(h, addr, low, 0, &total, &cfgval);
-    if (!cfg) { klog("usb: address %d: no configuration", addr); kfree(d); return false; }
+    if (!cfg) {
+        klog("usb: %04x:%04x at address %d (%s): no configuration", d->vendor, d->product, addr, where);
+        usb_diag("%s: %04x:%04x no configuration", where, d->vendor, d->product);
+        kfree(d);
+        return false;
+    }
     if (!cfgval) cfgval = 1;
     int ncfg = dev[17] ? dev[17] : 1;
     if (ncfg > 8) ncfg = 8;
@@ -825,7 +843,7 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
              d->vendor, d->product, addr, nhid);
 
     if (h->control(h, addr, low, 0x00, 9, cfgval, 0, NULL, 0) < 0) {      /* SET_CONFIGURATION */
-        klog("usb: address %d: SET_CONFIGURATION(%d) failed", addr, cfgval);
+        klog("usb: %04x:%04x at address %d (%s): SET_CONFIGURATION(%d) failed", d->vendor, d->product, addr, where, cfgval);
         kfree(cfg);
         kfree(d);
         return false;
@@ -980,7 +998,10 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
     if (speed == 1 && hub_addr == 0 && h->port_reset && (uint16_t)(dev[2] | (dev[3] << 8)) >= 0x0200) {
         for (int tries = 0; tries < 2 && speed == 1; tries++) {
             bool low2 = false;
-            if (!h->port_reset(h, root_port - 1, &low2)) break;
+            if (!h->port_reset(h, root_port - 1, &low2)) {
+                if (h->del_device) h->del_device(h, addr);
+                return;
+            }
             int sp2 = h->port_speed ? h->port_speed(h, root_port - 1) : 0;
             if (!sp2) sp2 = low2 ? 2 : 1;
             /* The reset dropped the device to address 0. It also invalidated
@@ -990,13 +1011,32 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
             if (h->del_device) h->del_device(h, addr);
             if (h->new_device && !h->new_device(h, root_port, route, low2, hub_addr, hub_port, sp2)) {
                 klog("usb: %s: could not prepare the device after re-reset", where);
-                break;
+                return;
+            }
+            /* A fresh xHCI slot has no EP0 max-packet value yet. Repeat the
+             * initial short read before Address Device programs that slot;
+             * otherwise its fallback can be 8 while the device requires 64. */
+            if (get_descriptor(h, 0, low2, 1, 0, d8, 8) < 8) {
+                klog("usb: %s: no device descriptor after re-reset", where);
+                usb_diag("%s: no descriptor after re-reset", where);
+                if (h->del_device) h->del_device(h, 0);
+                return;
             }
             /* Re-address it every time, even if it is still full speed. */
-            if (h->control(h, 0, low2, 0x00, 5, (uint16_t)addr, 0, NULL, 0) < 0) break;
+            if (h->control(h, 0, low2, 0x00, 5, (uint16_t)addr, 0, NULL, 0) < 0) {
+                klog("usb: %s: SET_ADDRESS failed after re-reset", where);
+                usb_diag("%s: SET_ADDRESS failed after re-reset", where);
+                if (h->del_device) h->del_device(h, 0);
+                return;
+            }
             t0 = timer_ticks();
             while ((int32_t)(timer_ticks() - t0) < 10) task_yield();
-            if (get_descriptor(h, addr, low2, 1, 0, dev, 18) < 18) break;
+            if (get_descriptor(h, addr, low2, 1, 0, dev, 18) < 18) {
+                klog("usb: address %d: descriptor read failed after re-reset", addr);
+                usb_diag("%s: descriptor failed after re-reset", where);
+                if (h->del_device) h->del_device(h, addr);
+                return;
+            }
             low = low2; speed = sp2;
             if (sp2 != 1) { klog("usb: %s: re-reset negotiated speed %d", where, speed); break; }
         }

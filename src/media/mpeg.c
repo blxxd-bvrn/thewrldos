@@ -58,14 +58,14 @@ int mpeg_read(mfmt_t *f, int16_t *pcm, int max) {
 void mpeg_close(mfmt_t *f) { if (f) { plm_destroy(f->p); free(f); } }
 
 /* ---------------- pictures ---------------- */
-struct mvid { plm_t *p; plm_frame_t *frame; double shown; uint8_t *bgra; int w, h; };
-mvid_t *mvid_open(const uint8_t *data, uint32_t len, int *w, int *h, float *fps) {
+struct mpegvid { plm_t *p; plm_frame_t *frame; double shown; uint8_t *bgra; int w, h; };
+mpegvid_t *mpeg_vid_open(const uint8_t *data, uint32_t len, int *w, int *h, float *fps) {
     plm_t *p = plm_create_with_memory((uint8_t *)data, len, 0);
     if (!p) return NULL;
     if (!plm_probe(p, 5000 * 1024) || plm_get_num_video_streams(p) < 1) { plm_destroy(p); return NULL; }
     plm_set_audio_enabled(p, 0);
     plm_set_loop(p, 0);
-    struct mvid *v = calloc(1, sizeof *v);
+    struct mpegvid *v = calloc(1, sizeof *v);
     if (!v) { plm_destroy(p); return NULL; }
     v->p = p; v->w = plm_get_width(p); v->h = plm_get_height(p); v->shown = -1;
     v->bgra = malloc((size_t)v->w * v->h * 4);
@@ -73,7 +73,7 @@ mvid_t *mvid_open(const uint8_t *data, uint32_t len, int *w, int *h, float *fps)
     *w = v->w; *h = v->h; *fps = (float)plm_get_framerate(p);
     return v;
 }
-int mvid_frame(mvid_t *v, double t, uint32_t *px, int stride) {
+int mpeg_vid_frame(mpegvid_t *v, double t, uint32_t *px, int stride) {
     double step = 1.0 / (plm_get_framerate(v->p) > 0 ? plm_get_framerate(v->p) : 25);
     /* far behind or a jump backwards: seek; otherwise decode forward to t */
     if (!v->frame || t < v->frame->time - step || t > v->frame->time + 2.0) {
@@ -96,4 +96,4 @@ int mvid_frame(mvid_t *v, double t, uint32_t *px, int stride) {
     }
     return 1;
 }
-void mvid_close(mvid_t *v) { if (v) { plm_destroy(v->p); free(v->bgra); free(v); } }
+void mpeg_vid_close(mpegvid_t *v) { if (v) { plm_destroy(v->p); free(v->bgra); free(v); } }

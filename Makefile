@@ -69,8 +69,30 @@ LXB_OBJ := $(patsubst $(LXB)/source/%.c,$(BUILD)/lexbor/%.o,$(LXB_SRC)) $(patsub
 LXB_CFLAGS = $(ARCHFLAGS) -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables \
            -fno-builtin -O2 -g0 -nostdinc -isystem $(shell $(CC) $(firstword $(ARCHFLAGS)) -print-file-name=include) \
            -I$(QSHIM)/include -I$(LXB)/source -DLEXBOR_STATIC -DNDEBUG
-# minimp3 (MP3 decoding for THE WRLD Media Player); src/media/mp3.c is the glue
+# Media codecs. Movie Maker uses MiniH264/MiniMP4, Shine MP3 and Xiph
+# libogg/libvorbis for real exports. Media Player additionally uses h264bsd
+# and Helix AAC for native MP4 (H.264/AAC) playback.
 MP3_OBJ := $(patsubst src/media/%.c,$(BUILD)/media/%.o,$(wildcard src/media/*.c))
+CODEC_SHIM_CFLAGS = $(filter-out -DLEXBOR_STATIC,$(LXB_CFLAGS)) -U__unix__ -U__unix -Uunix -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -DSHINE_NO_ENVIRONMENT -Ithird_party/oggvorbis/include -Ithird_party/oggvorbis/lib -Ithird_party/shine
+SHINE_SRC := $(wildcard third_party/shine/*.c)
+VORBIS_SRC := third_party/oggvorbis/lib/bitwise.c third_party/oggvorbis/lib/framing.c \
+              third_party/oggvorbis/lib/mdct.c third_party/oggvorbis/lib/smallft.c \
+              third_party/oggvorbis/lib/block.c third_party/oggvorbis/lib/envelope.c \
+              third_party/oggvorbis/lib/window.c third_party/oggvorbis/lib/lsp.c \
+              third_party/oggvorbis/lib/lpc.c third_party/oggvorbis/lib/analysis.c \
+              third_party/oggvorbis/lib/synthesis.c third_party/oggvorbis/lib/psy.c \
+              third_party/oggvorbis/lib/info.c third_party/oggvorbis/lib/floor1.c \
+              third_party/oggvorbis/lib/floor0.c third_party/oggvorbis/lib/res0.c \
+              third_party/oggvorbis/lib/mapping0.c third_party/oggvorbis/lib/registry.c \
+              third_party/oggvorbis/lib/codebook.c third_party/oggvorbis/lib/sharedbook.c \
+              third_party/oggvorbis/lib/lookup.c third_party/oggvorbis/lib/bitrate.c \
+              third_party/oggvorbis/lib/vorbisenc.c
+H264BSD_SRC := $(wildcard third_party/h264bsd/*.c)
+HELIXAAC_SRC := $(wildcard third_party/helix-aac/*.c)
+CODEC_OBJ := $(patsubst third_party/shine/%.c,$(BUILD)/shine/%.o,$(SHINE_SRC)) \
+             $(patsubst third_party/oggvorbis/lib/%.c,$(BUILD)/vorbis/%.o,$(VORBIS_SRC)) \
+             $(patsubst third_party/h264bsd/%.c,$(BUILD)/h264bsd/%.o,$(H264BSD_SRC)) \
+             $(patsubst third_party/helix-aac/%.c,$(BUILD)/helix-aac/%.o,$(HELIXAAC_SRC))
 # Decompression for Linux software packages (.deb, .rpm): XZ Embedded (xz) and the zstd
 # reference decoder, built against the same C library shim; src/pkg/*.c is the glue
 XZE     := third_party/xz-embedded
@@ -79,7 +101,7 @@ PKG_OBJ := $(patsubst src/pkg/%.c,$(BUILD)/pkg/%.o,$(wildcard src/pkg/*.c)) \
            $(patsubst $(XZE)/%.c,$(BUILD)/xz/%.o,$(wildcard $(XZE)/xz_*.c)) $(BUILD)/zstd/zstd_decompress.o
 PKG_CFLAGS = $(filter-out -DLEXBOR_STATIC,$(LXB_CFLAGS)) -I$(XZE) -I$(ZSTDD) -DXZ_USE_CRC64 -DXZ_DEC_X86 -DXZ_DEC_CONCATENATED
 ASRC    := $(wildcard src/kernel/*.asm src/arch/$(ARCH)/*.asm)
-OBJS    := $(patsubst src/%.c,$(BUILD)/%.o,$(CSRC)) $(patsubst src/%.asm,$(BUILD)/%.o,$(ASRC)) $(MBED_OBJ) $(QJS_OBJ) $(LXB_OBJ) $(MP3_OBJ) $(PKG_OBJ)
+OBJS    := $(patsubst src/%.c,$(BUILD)/%.o,$(CSRC)) $(patsubst src/%.asm,$(BUILD)/%.o,$(ASRC)) $(MBED_OBJ) $(QJS_OBJ) $(LXB_OBJ) $(MP3_OBJ) $(PKG_OBJ) $(CODEC_OBJ)
 KERNEL  := $(BUILD)/wrld.elf
 # the kernel that ships (ISO, Setup): without symbols and debug information, which GRUB would
 # otherwise load into memory too (build/wrld.elf keeps them for debugging)
@@ -139,7 +161,7 @@ QEMU_BIN := $(if $(filter x86_64,$(ARCH)),qemu-system-x86_64,qemu-system-i386)
 QEMU    := $(QEMU_BIN) -m 256 -vga $(VGA) -serial stdio -nic user,model=e1000 \
            -audiodev $(AUDIO),id=snd0 $(SOUND_DEV_$(SOUND)) -machine pcspk-audiodev=snd0
 
-.PHONY: all both classic dual iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders bench-shaders check-display bench-display shader-fixtures FORCE rust-test
+.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders bench-shaders check-display bench-display shader-fixtures FORCE rust-test
 
 # ---- toolchain check: fail early with a useful message ----
 UNAME := $(shell uname -s 2>/dev/null)
@@ -170,23 +192,60 @@ classic:
 both:
 	$(MAKE) ARCH=i686
 	$(MAKE) ARCH=x86_64
-	$(MAKE) ARCH=i686 dual
+	$(MAKE) ARCH=i686 limine-test
 
-# wrldos.iso: the CD with both editions. GRUB starts the 64-bit edition (WebKit browser)
-# when the processor can run it, and the 32-bit edition otherwise or when chosen in its
-# menu (grub/grub-dual.cfg). Builds the 32-bit edition here; the 64-bit one must be built
-# already (make ARCH=x86_64), so this also works where WebKitGTK is not installed.
+# wrldos-grub.iso: GRUB fallback with both editions. The main wrldos.iso built by
+# limine-test uses Limine, whose UEFI handoff also works on firmware where GRUB
+# 2.12 loses GOP scanout. The 32-bit edition is built here; the 64-bit one must
+# already exist (make ARCH=x86_64), so this also works without WebKitGTK.
 DUALDIR := build/dualiso
 dual:
 	$(MAKE) ARCH=i686
-	@test -f build64/wrld-ship.elf -a -f build64/initrd.tar || { echo "make dual: build the 64-bit edition first (make ARCH=x86_64)"; exit 1; }
+	@test -f build64/wrld-ship.elf -a -f build64/initrd.tar -a -f build64/initrd-core.tar || { echo "make dual: build the 64-bit edition first (make ARCH=x86_64)"; exit 1; }
 	@mkdir -p $(DUALDIR)/boot/grub
 	cp build/wrld-ship.elf $(DUALDIR)/boot/wrld.elf
 	cp build/initrd.tar $(DUALDIR)/boot/initrd.tar
 	cp build64/wrld-ship.elf $(DUALDIR)/boot/wrld64.elf
 	cp build64/initrd.tar $(DUALDIR)/boot/initrd64.tar
+	cp build/initrd-core.tar $(DUALDIR)/boot/initrd-core.tar
+	cp build64/initrd-core.tar $(DUALDIR)/boot/initrd-core64.tar
 	cp grub/grub-dual.cfg $(DUALDIR)/boot/grub/grub.cfg
-	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS) cpuid" -o wrldos.iso $(DUALDIR) -- -volid THE_WRLD_OS
+	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS) cpuid" -o wrldos-grub.iso $(DUALDIR) -- -volid THE_WRLD_OS
+
+# Main dual-edition image: the same Multiboot 2 kernels through Limine, with
+# wrldos-grub.iso retained as the fallback. Pin the release and verify the
+# official archive so the bootloader download is reproducible.
+LIMINE_VERSION := 12.11.3
+LIMINE_SHA256 := 1bd3116e73f58024abd4b288e6045aa5b2b74a3be5326820c7b06a0a9a6d30e6
+LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
+LIMINE_DIR := $(BUILD)/limine-binary
+LIMINE_READY := $(LIMINE_DIR)/.ready
+LIMINE_ISO_DIR := $(BUILD)/limineiso
+$(LIMINE_ARCHIVE):
+	@mkdir -p $(dir $@)
+	rm -f $@.tmp
+	curl -fL --retry 3 -o $@.tmp https://github.com/Limine-Bootloader/Limine/releases/download/v$(LIMINE_VERSION)/limine-binary.tar.gz
+	echo "$(LIMINE_SHA256)  $@.tmp" | sha256sum -c -
+	mv $@.tmp $@
+$(LIMINE_READY): $(LIMINE_ARCHIVE)
+	rm -rf $(LIMINE_DIR)
+	gunzip < $< | tar -xf - -C $(BUILD)
+	$(MAKE) -C $(LIMINE_DIR) CC="$(CC)"
+	touch $@
+limine-test: dual $(LIMINE_READY) limine/limine.conf
+	rm -rf $(LIMINE_ISO_DIR)
+	mkdir -p $(LIMINE_ISO_DIR)/boot/limine $(LIMINE_ISO_DIR)/EFI/BOOT
+	cp -r $(DUALDIR)/boot $(LIMINE_ISO_DIR)/
+	cp limine/limine.conf $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin \
+		$(LIMINE_DIR)/limine-uefi-cd.bin $(LIMINE_DIR)/LICENSE $(LIMINE_DIR)/3RDPARTY.md $(LIMINE_ISO_DIR)/boot/limine/
+	cp $(LIMINE_DIR)/BOOTX64.EFI $(LIMINE_DIR)/BOOTIA32.EFI $(LIMINE_ISO_DIR)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J -V THE_WRLD_OS \
+		-b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+		-hfsplus -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		-o wrldos.iso $(LIMINE_ISO_DIR)
+	$(LIMINE_DIR)/limine bios-install wrldos.iso
+	cp wrldos.iso wrldos-limine.iso
 
 $(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc src/apps/*.h src/apps/admin/*.h)
 	@mkdir -p $(dir $@)
@@ -210,9 +269,24 @@ $(foreach t,$(WOW_TUS),$(BUILD)/win32/$(t).o): $(BUILD)/win32/%.o: $(WOWSIG)/%.s
 $(BUILD)/win32/wow64.o: $(WOWSIG)/rust.sig.inc
 endif
 
+$(BUILD)/apps/moviemaker/wmm_export.o: src/apps/moviemaker/wmm_export.c src/apps/moviemaker/wmm.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CODEC_SHIM_CFLAGS) -Ithird_party/minih264 -Ithird_party/minimp4 -iquote src/include -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -c $< -o $@
+$(BUILD)/shine/%.o: third_party/shine/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(CODEC_SHIM_CFLAGS) -w -c $< -o $@
+$(BUILD)/vorbis/%.o: third_party/oggvorbis/lib/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(CODEC_SHIM_CFLAGS) -w -c $< -o $@
+$(BUILD)/h264bsd/%.o: third_party/h264bsd/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(CODEC_SHIM_CFLAGS) -Ithird_party/h264bsd -w -c $< -o $@
+$(BUILD)/helix-aac/%.o: third_party/helix-aac/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(CODEC_SHIM_CFLAGS) -Ithird_party/helix-aac -w -c $< -o $@
 $(BUILD)/media/%.o: src/media/%.c src/include/mp3glue.h src/include/mediadec.h third_party/minimp3/minimp3.h
 	@mkdir -p $(dir $@)
-	$(CC) $(filter-out -DLEXBOR_STATIC,$(LXB_CFLAGS)) -iquote src/include -Wall -Wno-unused-function -c $< -o $@
+	$(CC) $(CODEC_SHIM_CFLAGS) -Ithird_party/minimp4 -Ithird_party/h264bsd -Ithird_party/helix-aac -iquote src/include -Wall -Wno-unused-function -c $< -o $@
 $(BUILD)/pkg/%.o: src/pkg/%.c src/include/unpack.h $(wildcard $(XZE)/*.h $(ZSTDD)/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(PKG_CFLAGS) -iquote src/include -Wall -Wextra -Wno-unused-parameter -c $< -o $@
@@ -569,15 +643,21 @@ endif
 	python3 tools/gen_lx_packages.py $(LXROOT)/Linux
 	@touch $@
 
-# initrd = rootfs/ plus the boot files Setup copies to the disk
+# initrd = rootfs/ plus the boot files Setup copies to the disk. The core archive
+# omits the large Linux userland and gives low-memory/recovery boots a real root.
+$(BUILD)/initrd-core.tar: $(SYS)/boot/wrld.kpt $(SYS)/boot/grub/boot.img $(SYS)/boot/grub/BOOTX64.EFI $(EFI_IA32) $(CORES) FORCE
+	@mkdir -p $(BUILD)
+	tar --format=ustar -cf $@ -C rootfs . -C $(CURDIR)/$(SYS) boot $(if $(and $(filter x86_64,$(ARCH)),$(wildcard rootfs64)),-C $(CURDIR)/rootfs64 .)
+
 $(BUILD)/initrd.tar: $(SYS)/boot/wrld.kpt $(SYS)/boot/grub/boot.img $(SYS)/boot/grub/BOOTX64.EFI $(EFI_IA32) $(CORES) $(if $(filter x86_64,$(ARCH)),$(LXROOT)/.stamp) FORCE
 	@mkdir -p $(BUILD)
 	tar --format=ustar -cf $@ -C rootfs . -C $(CURDIR)/$(SYS) boot $(if $(and $(filter x86_64,$(ARCH)),$(wildcard rootfs64)),-C $(CURDIR)/rootfs64 .) $(if $(filter x86_64,$(ARCH)),-C $(CURDIR)/$(LXROOT) Linux)
 
-$(ISO): $(KERNEL_SHIP) $(BUILD)/initrd.tar grub/grub.cfg
+$(ISO): $(KERNEL_SHIP) $(BUILD)/initrd.tar $(BUILD)/initrd-core.tar grub/grub.cfg
 	@mkdir -p $(BUILD)/iso/boot/grub
 	cp $(KERNEL_SHIP) $(BUILD)/iso/boot/wrld.elf
 	cp $(BUILD)/initrd.tar $(BUILD)/iso/boot/initrd.tar
+	cp $(BUILD)/initrd-core.tar $(BUILD)/iso/boot/initrd-core.tar
 	cp grub/grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS)" -o $@ $(BUILD)/iso -- -volid THE_WRLD_OS
 
@@ -622,7 +702,7 @@ check-hid:
 # Movie Maker's project model and renderer have host-side tests with no OS or hardware dependency.
 check-wmm:
 	@mkdir -p build64
-	$(CC) -std=gnu11 -O1 -Wall -Wextra -DWMM_HOST_TEST -Isrc/include -o build64/wmmtest tools/wmmtest.c src/apps/moviemaker/wmm_fx.c src/apps/moviemaker/wmm_proj.c -lm
+	$(CC) -std=gnu11 -O1 -Wall -Wextra -DWMM_HOST_TEST -Isrc/apps/moviemaker -Ithird_party/oggvorbis/include -Ithird_party/shine -Ithird_party/minih264 -Ithird_party/minimp4 -o build64/wmmtest tools/wmmtest.c src/apps/moviemaker/wmm_fx.c src/apps/moviemaker/wmm_proj.c src/apps/moviemaker/wmm_export.c src/media/mp4mux.c $(SHINE_SRC) $(VORBIS_SRC) -lm
 	./build64/wmmtest
 
 # the USB audio descriptor parser touches no hardware either
@@ -693,6 +773,6 @@ shader-fixtures:
 	python3 tools/build_shader_fixtures.py $(if $(DXC),--dxc "$(DXC)")
 
 clean:
-	rm -rf build build64 wrldos.iso wrldos32.iso wrldos64.iso
+	rm -rf build build64 wrldos.iso wrldos32.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso
 
 FORCE:

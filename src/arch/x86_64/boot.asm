@@ -1,5 +1,5 @@
 ; THE WRLD OS (x64) - multiboot entry point.
-; GRUB starts us in 32-bit protected mode with paging off. Build page tables
+; A Multiboot loader starts us in 32-bit protected mode with paging off. Build page tables
 ; that identity-map the first 4 GiB with 2 MiB pages, switch to long mode,
 ; enable the FPU and SSE, then call kmain(magic, multiboot_info).
 MBALIGN  equ 1 << 0
@@ -20,7 +20,7 @@ align 4
     dd 768
     dd 32
 
-; Multiboot 2 header, used by GRUB on UEFI (and on BIOS just as happily).
+; Multiboot 2 header, used by Limine and GRUB on UEFI and BIOS.
 section .multiboot2
 align 8
 mb2_start:
@@ -28,7 +28,8 @@ mb2_start:
     dd 0                                            ; architecture: i386
     dd mb2_end - mb2_start                          ; header length
     dd -(0xE85250D6 + 0 + (mb2_end - mb2_start))    ; checksum
-    ; framebuffer request: 1024x768x32 (type, flags, size, then the mode)
+    ; WRLD Basic Display requires direct-RGB scanout. Make the framebuffer
+    ; request mandatory so the loader cannot hand off an unusable text mode.
     dw 5, 0
     dd 20
     dd 1024, 768, 32
@@ -107,9 +108,11 @@ _start:
     adc edx, 0
     add edi, 8
     loop .pd
-    ; PAE, OSFXSR, OSXMMEXCPT
-    mov eax, cr4
-    or eax, (1 << 5) | (1 << 9) | (1 << 10)
+    ; Select our own four-level paging context. Do not inherit firmware CR4:
+    ; in particular, LA57 would make the CPU interpret boot_pml4 as a PML5,
+    ; and other inherited paging/ protection features are not ours either.
+    ; PAE, OSFXSR and OSXMMEXCPT are the only bits the boot kernel needs here.
+    mov eax, (1 << 5) | (1 << 9) | (1 << 10)
     mov cr4, eax
     mov eax, boot_pml4
     mov cr3, eax

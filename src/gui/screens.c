@@ -10,16 +10,17 @@
 #include "usb.h"
 
 /* ---------------- boot screen ---------------- */
-static int boot_frame;
+static int boot_frame, boot_pct;
 static char boot_msg[96];
-static volatile bool boot_anim_on;
+static volatile bool boot_anim_on, boot_anim_done;
 static void boot_draw(int pct);
 /* The globe keeps spinning while anything loads: the boot task yields during
  * device/disk waits, and this task draws a frame on each of those gaps. The
  * scheduler is cooperative on this CPU, so it never draws over the boot task. */
 static void boot_anim_task(void *arg) {
     (void)arg;
-    while (boot_anim_on) { boot_frame++; boot_draw(0); task_sleep(30); }
+    while (boot_anim_on) { boot_frame++; boot_draw(0); task_sleep(40); }
+    boot_anim_done = true;
     task_exit(0);
 }
 static void boot_draw(int pct) {
@@ -31,18 +32,23 @@ static void boot_draw(int pct) {
     int ww = wordmark_width(WORDMARK_LARGE);
     draw_wordmark(c, cx - ww / 2, cy - 22, WORDMARK_LARGE, WHITE);
     draw_text(c, FONT_UI, cx - text_width(FONT_UI, OS_EDITION) / 2, cy + 52, OS_EDITION, HEX(0xBBBBBB));
-    /* progress well with sweeping blocks */
-    rect_t r = R(cx - 62, cy + 100, 124, 14);
+    /* Actual initialization progress, not a timer pretending to be progress. */
+    rect_t r = R(cx - 100, cy + 100, 200, 14);
     fill_round_rect(c, r.x, r.y, r.w, r.h, 4, HEX(0xB2B2B2));
     fill_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 3, BLACK);
     rect_t old = canvas_push_clip(c, R(r.x + 3, r.y + 2, r.w - 6, r.h - 4));
-    int pos = (boot_frame * 3) % (r.w + 40) - 30;
-    for (int k = 0; k < 3; k++) {
-        int bx = r.x + pos + k * 10;
-        gradient_v3(c, bx, r.y + 3, 8, r.h - 6, HEX(0x2838C8), HEX(0x6CA0FF), HEX(0x2838C8), (r.h - 6) / 2);
-    }
+    int done = CLAMP(boot_pct, 0, 100) * (r.w - 6) / 100;
+    if (done > 0) gradient_v3(c, r.x + 3, r.y + 3, done, r.h - 6, HEX(0x2838C8), HEX(0x6CA0FF), HEX(0x2838C8), (r.h - 6) / 2);
     c->clip = old;
     (void)pct;
+    if (!boot_verbose && boot_msg[0]) {
+        int bw = MIN(text_width(FONT_SMALL, boot_msg), SCREEN_W - 32);
+        draw_text_ellipsis(c, FONT_SMALL, cx - bw / 2, cy + 126, bw, boot_msg, HEX(0x909090));
+    }
+    if (boot_pct > 0) {
+        char pc[12]; snprintf(pc, sizeof pc, "%d%%", CLAMP(boot_pct, 0, 100));
+        draw_text(c, FONT_SMALL, cx + 110, cy + 100, pc, HEX(0x909090));
+    }
     if (boot_verbose) {
         /* verbose: show the kernel log */
         const char *log = klog_buffer();
@@ -51,29 +57,35 @@ static void boot_draw(int pct) {
         while (skip > 0 && *p) { if (*p == '\n') skip--; p++; }
         int y = SCREEN_H - 18 * 15 - 20;
         while (*p) { const char *e = strchr(p, '\n'); if (!e) e = p + strlen(p); draw_text_n(c, FONT_MONO, 12, y, p, e - p, HEX(0x9AE69A)); y += 15; p = *e ? e + 1 : e; }
-    } else draw_text(c, FONT_SMALL, 12, SCREEN_H - 20, boot_msg, HEX(0x707070));
-    draw_text(c, FONT_SMALL, SCREEN_W - 230, SCREEN_H - 20, "An original XP-style hobby operating system", HEX(0x707070));
+    } else draw_text_ellipsis(c, FONT_SMALL, 12, SCREEN_H - 20, MAX(0, SCREEN_W - 254), boot_msg, HEX(0x707070));
+    if (SCREEN_W >= 620) draw_text(c, FONT_SMALL, SCREEN_W - 230, SCREEN_H - 20, "An original XP-style hobby operating system", HEX(0x707070));
     gfx_present(CURSOR_BUSY, -100, -100);
 }
 void boot_screen_begin(void) {
-    boot_frame = 0;
+    boot_frame = 0; boot_pct = 0;
+    boot_anim_done = false;
     boot_anim_on = true;
-    task_create("bootanim", boot_anim_task, NULL, 16384);
+    if (!task_create("bootanim", boot_anim_task, NULL, 65536)) boot_anim_done = true;
     boot_draw(0);
 }
 void boot_screen_progress(const char *msg, int pct) {
+    boot_pct = CLAMP(pct, 0, 100);
     strlcpy(boot_msg, msg, sizeof boot_msg);
-    uint32_t until = timer_ticks() + (boot_verbose ? 60 : 260);
-    while ((int32_t)(timer_ticks() - until) < 0) { boot_frame++; boot_draw(pct); task_sleep(16); }
+    /* No cosmetic delay: the animation task presents the next frame while the
+     * boot task continues initializing hardware. */
+    if (boot_anim_done) boot_draw(pct); else task_yield();
 }
-/* one frame, no minimum display time: for progress inside long operations */
+/* Progress inside a long operation must not redraw the whole desktop for every
+ * sector or command. The animator picks the text up on its next frame. */
 void boot_screen_status(const char *msg, int pct) {
+    boot_pct = CLAMP(pct, 0, 100);
     strlcpy(boot_msg, msg, sizeof boot_msg);
-    boot_frame++; boot_draw(pct);
+    if (boot_anim_done) boot_draw(pct); else task_yield();
 }
 void boot_screen_end(void) {
-    boot_anim_on = false;                              /* the animator exits on its next tick */
-    for (int i = 0; i < 16; i++) { blend_rect(&screen, 0, 0, SCREEN_W, SCREEN_H, BLACK, 60); gfx_present(CURSOR_BUSY, -100, -100); task_sleep(15); }
+    boot_anim_on = false;
+    while (!boot_anim_done) task_sleep(1);            /* no animator can draw over Setup, logon or the GUI */
+    for (int i = 0; i < 4; i++) { blend_rect(&screen, 0, 0, SCREEN_W, SCREEN_H, BLACK, 60); gfx_present(CURSOR_BUSY, -100, -100); task_sleep(15); }
 }
 
 /* ---------------- welcome screen ---------------- */
@@ -130,7 +142,7 @@ static int dialog_loop(const char *title, int kind) {
     if (!saved) saved = canvas_new(SCREEN_W, SCREEN_H);
     if (saved) {
         memcpy(saved->px, screen.px, SCREEN_W * SCREEN_H * 4);
-        for (int k = 0; k < 6; k++) { memcpy(screen.px, saved->px, SCREEN_W * SCREEN_H * 4); for (int i = 0; i <= k; i++) {} desaturate_screen(); }
+        for (int k = 0; k < 6 && saved; k++) { memcpy(screen.px, saved->px, SCREEN_W * SCREEN_H * 4); for (int i = 0; i <= k; i++) {} desaturate_screen(); }
     } else desaturate_screen();
     canvas_t *bg = canvas_new(SCREEN_W, SCREEN_H);       /* without memory, the dialog draws over the screen as it is */
     if (bg) memcpy(bg->px, screen.px, SCREEN_W * SCREEN_H * 4);
@@ -183,7 +195,7 @@ static int dialog_loop(const char *title, int kind) {
         task_yield(); idle_hlt();          /* the USB task polls the mouse and keyboard */
     }
     canvas_free(bg);
-    memcpy(screen.px, saved->px, SCREEN_W * SCREEN_H * 4);
+    if (saved) memcpy(screen.px, saved->px, SCREEN_W * SCREEN_H * 4);
     wm_need_redraw = true;
     return result;
 }
@@ -359,12 +371,14 @@ window_t *msgbox(const char *title, const char *text, int icon, int buttons, msg
     int tx = icon >= 0 ? 62 : 16;
     int th = text_wrapped_height(FONT_UI, tw, text, 2);
     int cw = MAX(tw + tx + 16, 260), ch = MAX(th, 32) + 36 + 46;
-    window_t *w = wm_create(title, -1, -1, cw, ch, WF_NO_MAX | WF_NO_MIN);
+    /* Save the owner before creation: wm_create() makes the new box active. */
+    window_t *owner = wm_active;
+    window_t *w = wm_create(title, -1, -1, cw, ch, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);
     mbox_t *m = kzalloc(sizeof(mbox_t));
     m->text = strdup(text); m->icon = icon; m->buttons = buttons; m->cb = cb; m->ctx = ctx;
     w->data = m; w->paint = mbox_paint; w->key = mbox_key; w->close = mbox_close; w->destroy = mbox_destroy;
     w->icon = icon == MBI_ERROR ? ICON_ERROR : icon == MBI_WARNING ? ICON_WARNING : ICON_INFO;
-    if (wm_active && wm_active != w) { w->owner = wm_active; w->flags |= WF_MODAL; }
+    if (owner) { w->owner = owner; w->flags |= WF_MODAL; }
     wm_center(w);
     return w;
 }

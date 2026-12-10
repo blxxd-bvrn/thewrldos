@@ -1077,7 +1077,7 @@ void desktop_mouse(int type, int x, int y, int btn) {
     if (type == ME_DOWN) {
         dpress = (btn & MB_LEFT) && i >= 0 ? i : -1; dpress_x = x; dpress_y = y;
         if (dsel != i) { dsel = i; wm_need_redraw = true; }
-        if (wm_active) { wm_active = NULL; wm_need_redraw = true; }
+        if (wm_active) wm_focus(NULL);
         if (btn & MB_RIGHT) {
             if (i >= 0) {
                 static menu_item_t m[] = { { "Open", 1, 0 }, { "-", 0, 0 }, { "Delete", 2, 0 }, { "Rename", 3, 0 }, { "-", 0, 0 }, { "Properties", 4, 0 } };
@@ -1100,6 +1100,7 @@ void desktop_mouse(int type, int x, int y, int btn) {
 /* ---------------- taskbar ---------------- */
 #define START_W_LUNA 99
 #define START_W_CLASSIC 56
+#define TASK_BTN_W 160           /* the width a task button keeps while there is room */
 static int start_w(void) { return T.classic ? START_W_CLASSIC : T.renderer == RENDER_AERO ? T.taskbar_h + 8 : T.renderer == RENDER_METRO ? T.taskbar_h + 8 : T.renderer == RENDER_PLEX ? 70 : START_W_LUNA; }
 static void fmt_clock(char *b, int n);
 static int tray_clock_w(void) {
@@ -1117,10 +1118,12 @@ static void tray_icon_x(int *sx, int *nx) {
     *sx = *nx - 24;
 }
 static int tb_y(void) { return SCREEN_H - T.taskbar_h; }
-static int ql_x(void) { return start_w() + (T.classic ? 6 : 8); }
+static int ql_x(void) { return start_w() + (T.classic ? 4 : 6); }
 #define QL_N 4
 static const struct { int icon; const char *app; } quicklaunch[QL_N] = { { ICON_DESKTOP, "showdesktop" }, { ICON_BROWSER, "xplorer" }, { ICON_EXPLORER, "explorer" }, { ICON_TERMINAL, "cmd" } };
-static int tasks_x(void) { return ql_x() + QL_N * 24 + 10; }
+/* the quick-launch strip is 22 px wide icons on a 24 px pitch; the task area
+ * starts two pixels after its separator instead of a tenth of the bar away */
+static int tasks_x(void) { return ql_x() + QL_N * 24 + 4; }
 static int task_btns(window_t **out, int max) {
     int n = 0;
     for (int i = 0; i < wm_window_count() && n < max; i++) {
@@ -1133,9 +1136,13 @@ static int task_btns(window_t **out, int max) {
     return n;
 }
 static rect_t task_btn_rect(int i, int n) {
-    int avail = SCREEN_W - tray_w() - tasks_x() - 8;
-    int bw = n ? MIN(160, avail / n) : 160;
-    return R(tasks_x() + i * (bw + 2), tb_y() + (T.classic ? 4 : 3), bw, T.taskbar_h - (T.classic ? 6 : 5));
+    /* Windows packs its task buttons at a fixed width from the left of the
+     * task area; they only share the space, one after another, once too many
+     * are open to fit. Spreading them out leaves the bar looking empty. */
+    int avail = MAX(0, SCREEN_W - tray_w() - tasks_x() - 4);
+    int slot = n > 0 ? MIN(TASK_BTN_W, avail / n) : TASK_BTN_W;
+    if (slot < 2) slot = 2;
+    return R(tasks_x() + i * slot, tb_y() + (T.classic ? 3 : 2), MAX(0, slot - 2), T.taskbar_h - (T.classic ? 6 : 4));
 }
 rect_t shell_task_button_rect(window_t *w) {
     window_t *list[32]; int n = task_btns(list, 32);
@@ -1267,6 +1274,8 @@ void taskbar_paint(canvas_t *c) {
     window_t *list[32]; int n = task_btns(list, 32);
     for (int i = 0; i < n; i++) {
         window_t *w = list[i]; rect_t r = task_btn_rect(i, n);
+        if (r.w <= 0 || r.h <= 0) continue;
+        rect_t task_clip = canvas_push_clip(c, r);
         bool act = w == wm_active && w->state != WS_MINIMIZED;
         bool hot = tb_hot == i;
         if (T.classic) {
@@ -1305,6 +1314,7 @@ void taskbar_paint(canvas_t *c) {
             draw_icon(c, w->icon >= 0 ? w->icon : ICON_EXE, 16, r.x + 6, r.y + (r.h - 16) / 2);
             draw_text_ellipsis(c, FONT_UI, r.x + 26, r.y + (r.h - 14) / 2, r.w - 32, w->title, T.tbtn_text);
         }
+        c->clip = task_clip;
     }
     /* tray */
     int tw = tray_w(), tx = SCREEN_W - tw;

@@ -2,6 +2,7 @@
 #include "kernel.h"
 #include "devmgr.h"
 #include "bootinfo.h"
+#include "basicfb.h"
 #include "gfx.h"
 #include "theme.h"
 #include "wm.h"
@@ -16,6 +17,24 @@ extern void (*panic_hook)(const char *msg);
 extern void (*fault_hook)(task_t *t, const char *msg);
 static bool gfx_ready;
 static const char *panic_code = "KERNEL_MODE_EXCEPTION_NOT_HANDLED";
+
+/* Optional physical-handoff diagnosis, used only by video=hold entries. */
+static basicfb_t early_fb;
+static bool early_fb_ready;
+static void early_bind(void) {
+    if (early_fb_ready) return;
+    basicfb_mode_t m = { fb_info.width, fb_info.height, fb_info.pitch, fb_info.bpp,
+        fb_info.red_pos, fb_info.red_bits, fb_info.green_pos, fb_info.green_bits, fb_info.blue_pos, fb_info.blue_bits };
+    early_fb_ready = basicfb_bind(&early_fb, (void *)(uintptr_t)fb_info.addr, &m, NULL, 0, fb_info.write_combining, NULL, NULL);
+}
+static void early_hold(void) {
+    /* A full-screen result cannot be missed or cleared by later initialization. */
+    uint32_t row[2048]; for (int i = 0; i < 2048; i++) row[i] = 0xFF00FF00;
+    for (uint32_t y = 0; y < fb_info.height; y++)
+        for (uint32_t x = 0; x < fb_info.width; x += 2048)
+            basicfb_write(&early_fb, x, y, MIN(2048, fb_info.width - x), 1, row, fb_info.width - x);
+    for (;;) hlt();
+}
 
 static void text_panic(const char *msg) {
     volatile uint16_t *vga = (uint16_t *)0xB8000;
@@ -87,6 +106,17 @@ static void boot_load_progress(uint64_t done, uint64_t total) {
 
 void kmain(uint32_t magic, uint32_t mbaddr) {
     serial_init();
+    panic_hook = text_panic;
+    /* Prove firmware scanout before unrelated CPU setup can hide a handoff
+     * failure. video_boot_framebuffer only maps memory; it needs no GDT/IDT,
+     * heap, interrupts or AVX. The high x64 GOP window is installed here too. */
+    bootinfo_init(magic, mbaddr);
+    if (!bootinfo.valid) panic("Not booted by a Multiboot 1 or 2 loader (magic %08x)", magic);
+    if (!video_boot_framebuffer())
+        panic("No usable direct-RGB firmware framebuffer (flags=%d bpp=%d type=%d addr=%llx).\n"
+              "Use the normal WRLD boot menu with its firmware framebuffer.", bootinfo.have_fb, bootinfo.fb_bpp,
+              bootinfo.fb_type, (unsigned long long)bootinfo.fb_addr);
+    if (bootinfo.cmdline && strstr(bootinfo.cmdline, "video=hold")) { early_bind(); early_hold(); }
 #ifdef __x86_64__
     { extern void cpu_enable_avx(void); extern uint8_t fpu_xsave;
       cpu_enable_avx();                                /* before any interrupt saves FPU state */
@@ -98,9 +128,6 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
 #endif
     gdt_init();
     idt_init();
-    panic_hook = text_panic;
-    bootinfo_init(magic, mbaddr);
-    if (!bootinfo.valid) panic("Not booted by a Multiboot 1 or 2 loader (magic %08x)", magic);
     mm_init();
     task_init();
     timer_init();
@@ -110,10 +137,6 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     klog("boot: %s, %s", bootinfo.from_mb2 ? "Multiboot 2" : "Multiboot 1",
          bootinfo.is_efi ? "EFI firmware" : "BIOS/legacy firmware");
     { extern void rust_init(void); rust_init(); }      /* the kernel's Rust part (rust/): needs the heap */
-    if (!video_boot_framebuffer())
-        panic("No usable direct-RGB firmware framebuffer (flags=%d bpp=%d type=%d addr=%llx).\n"
-              "Boot with GRUB using the supplied grub.cfg.", bootinfo.have_fb, bootinfo.fb_bpp,
-              bootinfo.fb_type, (unsigned long long)bootinfo.fb_addr);
     klog("framebuffer %ux%ux%u at %llx pitch %u", fb_info.width, fb_info.height, fb_info.bpp, (unsigned long long)fb_info.physical, fb_info.pitch);
     klog("memory: %llu MB detected, heap %llu MB", (unsigned long long)(mm_phys_total() / (1024 * 1024)), (unsigned long long)(mm_total() / (1024 * 1024)));
     gfx_init();
@@ -124,11 +147,13 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     rtc_time_t now; rtc_read(&now);
     rand_seed(now.second * 1000 + now.minute * 60000 + timer_ticks());
 
+    boot_io_active = true;                  /* hardware delays and bounded polls schedule the animator */
     boot_screen_begin();
     uint64_t ram_mb = mm_phys_total() / (1024 * 1024);
     if (ram_mb < 64) {
         char w[96]; snprintf(w, sizeof w, "Low memory: %llu MB. Give the virtual machine 128 MB or more.", (unsigned long long)ram_mb);
-        for (int i = 0; i < 6; i++) boot_screen_progress(w, 5);
+        boot_screen_progress(w, 5);
+        task_sleep(1500);                   /* visible, but the globe keeps moving */
     }
     boot_screen_progress("Initializing devices...", 10);
     keyboard_init();
@@ -154,10 +179,14 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
         char err[256];
         if (!persist_boot_from_disk(boot_root_serial, err, sizeof err)) { panic_code = "INACCESSIBLE_BOOT_DEVICE"; panic("%s", err); }
     } else if (initrd_data) tar_extract(initrd_data, initrd_size, vfs_root('C'));
-    else klog("initrd: none supplied");
+    else {
+        panic_code = "INACCESSIBLE_BOOT_DEVICE";
+        panic("No root filesystem module was loaded. Use the normal or low-memory Live entry with its initrd.");
+    }
     { extern void mm_release_initrd(void); mm_release_initrd(); }
     vol_load_progress = NULL;
     write_system_files();
+    boot_io_active = false;                 /* shared storage/network drivers return to their normal polling rules */
     if (!system_volume) {   /* live session: offer installation */
         const char *lnk = "setup\r\n";
         vfs_write_file(USER_DESKTOP "\\Install " OS_NAME ".lnk", lnk, strlen(lnk));

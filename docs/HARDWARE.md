@@ -7,7 +7,7 @@ None of it has been verified on a physical machine by this project yet: a report
 
 ## Which edition
 
-| | `wrldos.iso` (32-bit) | `wrldos64.iso` (64-bit) |
+| | `wrldos.iso` (dual, Limine) | `wrldos64.iso` (64-bit, GRUB fallback) |
 |---|---|---|
 | CPU | Pentium (i586) or later: Pentium MMX, AMD K6, VIA C3 and newer | any x86-64 CPU (checks for long mode at boot) |
 | RAM | 64 MB minimum, 256 MB for the browser; uses at most 4 GB | 64 MB minimum, 512 MB+ for the Linux layer; WebKit wants 1-2 GB |
@@ -15,16 +15,24 @@ None of it has been verified on a physical machine by this project yet: a report
 
 ## Booting
 
-- **BIOS:** GRUB from the CD or USB stick. GRUB asks the graphics card's VBE BIOS for a linear
-  framebuffer (any VBE 2.0 card, about 1998 onward). The mode list tries the common widescreen and
-  4:3 sizes in 32-bit colour, then 1024x768 and 800x600 in 24-bit and 16-bit colour for older cards
-  that have no 32-bit modes, then whatever the card offers. The kernel draws in 15, 16, 24 or 32-bit
-  colour with any RGB layout.
+- **Main image:** `wrldos.iso` uses Limine for BIOS and UEFI, with a 1024x768x32 Multiboot 2
+  handoff. `wrldos-limine.iso` is an alias of the same image. `wrldos-grub.iso` retains the previous
+  GRUB dual-edition menu as a fallback, and `wrldos64.iso` is the 64-bit-only GRUB image.
+- **BIOS:** the bootloader asks the graphics card's VBE BIOS for a linear framebuffer (any VBE 2.0
+  card, about 1998 onward). The Multiboot framebuffer request is mandatory because the kernel cannot
+  start its display without one. The kernel draws in 15, 16, 24 or 32-bit colour with any RGB layout.
 - **UEFI:** `BOOTX64.EFI` for 64-bit firmware, `BOOTIA32.EFI` for 32-bit firmware; the firmware picks
-  the one it can run. The display is the firmware's GOP framebuffer. Secure Boot must be off (the
-  loaders are not signed).
+  the one it can run. The display is the firmware's GOP framebuffer, including x64 apertures above
+  4 GB. Limine is the default because GRUB 2.12 lost scanout after its UEFI handoff on a tested
+  X870E/4060 Ti configuration; the same Limine image booted normally there. Secure Boot must be off
+  (the loaders are not signed).
 - Without any linear framebuffer the kernel stops with a message: there is no driver for VGA text or
-  planar modes.
+  planar modes. The GRUB fallback has a forced 1024x768 entry for diagnosing firmware mode selection.
+  A normal Live entry must load its root filesystem; an empty-root desktop is not treated as a boot.
+- The normal and low-memory entries load a small core-only initrd, so the bootscreen appears without
+  waiting for a several-hundred-megabyte USB read. Choose the separate full Linux/WebKit entry for the
+  larger userland. The compatibility entries select `video=basic nosmp verbose`; `nosmp` also avoids
+  firmware that leaves x2APIC enabled.
 
 ## USB keyboards, mice and disks
 

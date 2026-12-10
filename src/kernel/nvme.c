@@ -52,6 +52,7 @@ static int submit(nvme_ctrl_t *c, int qid, uint32_t *cmd, uint32_t ms) {
             return status;
         }
         if (timer_ticks() - t0 > ms) { klog("nvme%d: command %02x timed out", c->index, cmd[0] & 0xFF); return -1; }
+        boot_io_yield();
     }
 }
 
@@ -108,10 +109,14 @@ static int nctrl;
 static bool nvme_match(const pci_dev_t *p) { return p->cls == 0x01 && p->sub == 0x08 && p->prog == 0x02; }
 DRIVER_PCI(drv_nvme, "stornvme", "NVM Express (NVMe) controllers", DC_STORAGE, nvme_match);
 static void ctrl_init(pci_dev_t *pd) {
-    uintptr_t base = pci_bar(pd, 0, NULL);
-    if (!base) { klog("nvme: %02x:%02x.%d: BAR0 unusable", pd->bus, pd->dev, pd->fn); return; }
+    bool is_io = false;
+    uint64_t physical = pci_bar64(pd, 0, &is_io);
+    if (!physical || is_io) { klog("nvme: %02x:%02x.%d: BAR0 unusable", pd->bus, pd->dev, pd->fn); return; }
+    uintptr_t base = paging_map_mmio(physical, 1024 * 1024);
+    if (!base) { klog("nvme: BAR0 at %llx cannot be mapped", (unsigned long long)physical); return; }
     pci_enable(pd, false, true);
     nvme_ctrl_t *c = kzalloc(sizeof *c);
+    if (!c) return;
     c->regs = (volatile uint8_t *)base; c->index = nctrl++;
     uint64_t cap = rd64(c, 0x00);
     c->dstrd = 4u << ((cap >> 32) & 0xF);
@@ -121,13 +126,18 @@ static void ctrl_init(pci_dev_t *pd) {
     if (rd32(c, 0x14) & 1) {
         wr32(c, 0x14, rd32(c, 0x14) & ~1u);
         uint32_t t0 = timer_ticks();
-        while ((rd32(c, 0x1C) & 1) && timer_ticks() - t0 < to) {}
+        while ((rd32(c, 0x1C) & 1) && timer_ticks() - t0 < to) boot_io_yield();
+        if (rd32(c, 0x1C) & 3) { klog("nvme%d: controller would not disable cleanly", c->index); return; }
     }
-    c->asq = kmalloc_aligned(4096, 4096); c->acq = kmalloc_aligned(4096, 4096);
-    c->iosq = kmalloc_aligned(4096, 4096); c->iocq = kmalloc_aligned(4096, 4096);
+    c->asq = kmalloc_aligned_low(4096, 4096); c->acq = kmalloc_aligned_low(4096, 4096);
+    c->iosq = kmalloc_aligned_low(4096, 4096); c->iocq = kmalloc_aligned_low(4096, 4096);
+    c->buf = kmalloc_aligned_low(65536, 4096);
+    c->prp = kmalloc_aligned_low(4096, 4096);
+    if (!c->asq || !c->acq || !c->iosq || !c->iocq || !c->buf || !c->prp) {
+        kfree_aligned(c->asq); kfree_aligned(c->acq); kfree_aligned(c->iosq); kfree_aligned(c->iocq);
+        kfree_aligned(c->buf); kfree_aligned(c->prp); kfree(c); return;
+    }
     memset(c->asq, 0, 4096); memset(c->acq, 0, 4096); memset(c->iosq, 0, 4096); memset(c->iocq, 0, 4096);
-    c->buf = kmalloc_aligned(65536, 4096);
-    c->prp = kmalloc_aligned(4096, 4096);
     c->aphase = c->iophase = 1;
     wr32(c, 0x0C, 0xFFFFFFFF);                                /* mask interrupts: we poll */
     wr32(c, 0x24, (QD - 1) | ((QD - 1) << 16));
@@ -137,6 +147,7 @@ static void ctrl_init(pci_dev_t *pd) {
     uint32_t t0 = timer_ticks();
     while (!(rd32(c, 0x1C) & 1)) {
         if ((rd32(c, 0x1C) & 2) || timer_ticks() - t0 > to) { klog("nvme%d: controller did not become ready", c->index); return; }
+        boot_io_yield();
     }
     uint8_t *id = c->buf;
     memset(id, 0, 4096);

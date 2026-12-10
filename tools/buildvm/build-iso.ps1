@@ -219,6 +219,6 @@ Copy-Item -Force (Join-Path $res 'build.log') (Join-Path $Src 'build-vm.log') -E
 $status = (Get-Content (Join-Path $res 'status') | Select-Object -First 1).Trim()
 Remove-Item -Force $srcTar, $outImg -ErrorAction SilentlyContinue
 if ($status -ne '0') { Fail "the build failed in the VM; its log is in build-vm.log next to Build to ISO.bat." }
-foreach ($f in 'wrldos.iso', 'wrldos64.iso') { Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) }
+foreach ($f in 'wrldos.iso', 'wrldos64.iso', 'wrldos-grub.iso', 'wrldos-limine.iso') { Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) }
 Remove-Item -Recurse -Force $res
 exit 0

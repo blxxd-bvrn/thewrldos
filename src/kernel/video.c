@@ -15,13 +15,29 @@
 bool video_boot_framebuffer(void) {
     basicfb_mode_t m = { bootinfo.fb_width, bootinfo.fb_height, bootinfo.fb_pitch, bootinfo.fb_bpp,
         bootinfo.fb_red_pos, bootinfo.fb_red_bits, bootinfo.fb_green_pos, bootinfo.fb_green_bits, bootinfo.fb_blue_pos, bootinfo.fb_blue_bits };
+    /* A few GRUB/VBE/GOP combinations leave the colour masks zero even though
+     * the mode is direct RGB. Infer the standard layouts instead of panicking
+     * before the first diagnostic pixel. */
+    if (bootinfo.have_fb && bootinfo.fb_type == 1 && !bootinfo.fb_rgb_valid) {
+        if (m.bpp == 24 || m.bpp == 32) {
+            m.red_pos = 16; m.red_bits = 8; m.green_pos = 8; m.green_bits = 8; m.blue_pos = 0; m.blue_bits = 8;
+        } else if (m.bpp == 16) {
+            m.red_pos = 11; m.red_bits = 5; m.green_pos = 5; m.green_bits = 6; m.blue_pos = 0; m.blue_bits = 5;
+        } else if (m.bpp == 15) {
+            m.red_pos = 10; m.red_bits = 5; m.green_pos = 5; m.green_bits = 5; m.blue_pos = 0; m.blue_bits = 5;
+        }
+        klog("basicdisplay: firmware supplied no RGB masks; using the standard %u-bit layout", m.bpp);
+    }
     const char *why = NULL;
-    if (!bootinfo.have_fb || bootinfo.fb_type != 1 || !bootinfo.fb_rgb_valid || !basicfb_mode_valid(&m, &why)) {
+    if (!bootinfo.have_fb || bootinfo.fb_type != 1 || !basicfb_mode_valid(&m, &why)) {
         klog("basicdisplay: %s", why ? why : "firmware did not supply a direct RGB framebuffer"); return false;
     }
+    bool uncached = bootinfo.cmdline && strstr(bootinfo.cmdline, "video=uncached");
     bool wc = false;
-    uintptr_t mapped = paging_map_framebuffer(bootinfo.fb_addr, m.pitch * m.height, &wc);
-    if (!mapped) { klog("basicdisplay: framebuffer address cannot be mapped (x86 requires an aperture below 4 GiB)"); return false; }
+    uintptr_t mapped = uncached && (uint64_t)m.pitch * m.height <= 16u * 1024 * 1024
+                     ? paging_map_mmio(bootinfo.fb_addr, m.pitch * m.height)
+                     : paging_map_framebuffer(bootinfo.fb_addr, m.pitch * m.height, &wc);
+    if (!mapped) { klog("basicdisplay: framebuffer cannot be mapped (address, size, or physical-address width is unsupported)"); return false; }
     fb_info = (fb_info_t){ .addr = mapped, .pitch = m.pitch, .width = m.width, .height = m.height, .bpp = m.bpp,
         .physical = bootinfo.fb_addr, .red_pos = m.red_pos, .red_bits = m.red_bits, .green_pos = m.green_pos,
         .green_bits = m.green_bits, .blue_pos = m.blue_pos, .blue_bits = m.blue_bits, .write_combining = wc };

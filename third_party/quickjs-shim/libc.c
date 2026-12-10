@@ -31,6 +31,9 @@ void abort(void) { panic("JavaScript engine: abort()"); }
 void exit(int c) { panic("JavaScript engine: exit(%d)", c); }
 void qjs_assert_fail(const char *e, const char *f, int l) { panic("JavaScript engine: assertion %s failed (%s:%d)", e, f, l); }
 int abs(int x) { return x < 0 ? -x : x; }
+long labs(long x) { return x < 0 ? -x : x; }
+long long llabs(long long x) { return x < 0 ? -x : x; }
+char *getenv(const char *name) { (void)name; return NULL; }
 
 /* stdio: everything goes to the kernel log */
 struct qjs_file { int fd; };

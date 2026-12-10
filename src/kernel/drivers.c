@@ -27,7 +27,10 @@ void timer_init(void) {
     irq_install(0, timer_irq);
 }
 uint32_t timer_ticks(void) { return ticks; }
+bool boot_io_active;
+void boot_io_yield(void) { if (boot_io_active) task_yield(); }
 void sleep_ms(uint32_t ms) {
+    if (boot_io_active) { task_sleep(ms); return; }
     uint32_t end = ticks + ms;
     while ((int32_t)(end - ticks) > 0) idle_hlt();
 }

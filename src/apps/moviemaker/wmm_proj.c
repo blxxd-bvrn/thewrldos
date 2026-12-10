@@ -23,9 +23,9 @@
 #define WMM_DEFAULT_IMAGE_MS 5000
 
 const char *const wmm_exp_names[WMM_EXP_COUNT] = {
-    "Uncompressed AVI (video + PCM audio)", "PCM WAV (audio)", "Animated GIF (not available)",
-    "Current frame as PNG", "MP4 (encoder unavailable)", "WMV (encoder unavailable)",
-    "MKV (encoder unavailable)", "MP3 (encoder unavailable)", "Ogg (encoder unavailable)"
+    "Uncompressed AVI (video + PCM audio)", "PCM WAV (audio)", "Animated GIF (256 colours)",
+    "Current frame as PNG", "MP4 (H.264 video + PCM audio)", "WMV / ASF (encoder unavailable)",
+    "MKV (uncompressed video + PCM audio)", "MP3 audio (192 kbps)", "Ogg Vorbis audio (VBR)"
 };
 const char *const wmm_exp_exts[WMM_EXP_COUNT] = {
     "avi", "wav", "gif", "png", "mp4", "wmv", "mkv", "mp3", "ogg"
@@ -430,6 +430,27 @@ bool wmm_clip_separate_audio(wmm_proj_t *p, int track_idx, int clip_idx, int *ou
     return true;
 }
 
+wmm_clip_t *wmm_clip_duplicate(wmm_proj_t *p, int track_idx, int clip_idx) {
+    wmm_track_t *t;
+    wmm_clip_t copy;
+    int64_t next_start;
+    if (!p || track_idx < 0 || track_idx >= p->ntracks || p->next_id <= 0 || p->next_id == INT_MAX) return NULL;
+    t = &p->tracks[track_idx];
+    if (clip_idx < 0 || clip_idx >= t->nclips || t->nclips == INT_MAX) return NULL;
+    next_start = (int64_t)t->clips[clip_idx].start_ms + t->clips[clip_idx].duration_ms;
+    if (next_start < 0 || next_start + t->clips[clip_idx].duration_ms > INT32_MAX) return NULL;
+    if (!wmm_clip_copy_deep(&copy, &t->clips[clip_idx])) return NULL;
+    if (!wmm_grow((void **)&t->clips, &t->cap_clips, t->nclips + 1, sizeof *t->clips)) {
+        wmm_clip_clear(&copy);
+        return NULL;
+    }
+    copy.id = p->next_id++;
+    copy.group_id = 0;
+    copy.start_ms = (int32_t)next_start;
+    t->clips[t->nclips] = copy;
+    return &t->clips[t->nclips++];
+}
+
 /* ---------------- Keyframes and effects ---------------- */
 
 bool wmm_clip_add_pc_kf(wmm_clip_t *c, int32_t time_ms, int32_t x, int32_t y, int32_t zoom, int32_t rot_deg) {
@@ -466,8 +487,7 @@ wmm_fx_inst_t *wmm_clip_add_fx(wmm_clip_t *c, int fx_kind) {
     memset(f, 0, sizeof *f);
     f->kind = fx_kind;
     f->enabled = true;
-    f->p1 = f->p2 = f->p3 = 500;
-    f->color = RGB(255, 255, 255);
+    wmm_fx_defaults(fx_kind, &f->p1, &f->p2, &f->p3, &f->color);
     return f;
 }
 
@@ -1483,12 +1503,7 @@ fail:
     return NULL;
 }
 
-uint8_t *wmm_export_gif(wmm_proj_t *p, int w, int h, int fps, uint32_t *out_size,
-                        void (*prog)(int pct, void *ctx), void *ctx) {
-    (void)p; (void)w; (void)h; (void)fps; (void)prog; (void)ctx;
-    if (out_size) *out_size = 0;
-    return NULL; /* no palette/LZW encoder; fail cleanly rather than mislabel */
-}
+/* Compressed/container exporters live in wmm_export.c. */
 
 /* ---------------- Text project serialization ---------------- */
 

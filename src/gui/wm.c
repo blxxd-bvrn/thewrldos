@@ -1069,8 +1069,8 @@ static void wd_banner(const char *a, const char *b) {
     canvas_t c; int bw = MIN((int)fb_info.width, 760), bx = ((int)fb_info.width - bw) / 2;
     canvas_init(&c, pixels, bw, 50);
     fill_rect(&c, 0, 0, bw, 50, HEX(0x9C1C1C));
-    draw_text(&c, FONT_UI_BOLD, 10, 6, a, WHITE);
-    draw_text(&c, FONT_UI, 10, 27, b, WHITE);
+    draw_text_ellipsis(&c, FONT_UI_BOLD, 10, 6, bw - 20, a, WHITE);
+    draw_text_ellipsis(&c, FONT_UI, 10, 27, bw - 20, b, WHITE);
     gfx_emergency_present(&c, bx, 0);
 }
 static void watchdog(regs_t *r, uint32_t now) {
@@ -1145,8 +1145,8 @@ static void shellwatch_entry(void *arg) {
     (void)arg;
     for (;;) {
         task_sleep(1000);
-        if (shell_pid && !task_find(shell_pid)) {
-            klog("shellmanager.exe: process exited; starting it again");
+        if (!gui_task || (shell_pid && !task_find(shell_pid))) {
+            klog("shellmanager.exe: process is not running; starting it again");
             task_t *t = task_create("shellmanager.exe", shellmanager_entry, (void *)1, 512 * 1024);
             if (t) { shell_pid = t->pid; task_set_gui_task(t); }
         }

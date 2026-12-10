@@ -32,7 +32,7 @@ static int wait_ready_ms(uint16_t ctl, bool need_drq, uint32_t ms) {
             if (s & (ST_ERR | ST_DF)) return -2;
             if (!need_drq || (s & ST_DRQ)) return 0;
         }
-        if ((i & 63) == 63 && timer_ticks() - t0 > ms) return -3;
+        if ((i & 63) == 63) { boot_io_yield(); if (timer_ticks() - t0 > ms) return -3; }
     }
 }
 static int wait_ready(uint16_t io, uint16_t ctl, bool need_drq) { (void)io; return wait_ready_ms(ctl, need_drq, 5000); }
@@ -55,7 +55,7 @@ static void add_channel(uint16_t io, uint16_t ctl, uint16_t bm) {
     if (!io || nchan >= MAXCH) return;
     for (int i = 0; i < nchan; i++) if (chans[i].io == io) return;
     chans[nchan] = (channel_t){ io, ctl, bm };
-    if (bm) { bmide = true; prdt[nchan] = kmalloc_aligned(16, 16); if (!prdt[nchan]) chans[nchan].bm = 0; }
+    if (bm) { bmide = true; prdt[nchan] = kmalloc_aligned_low(16, 16); if (!prdt[nchan]) chans[nchan].bm = 0; }
     nchan++;
 }
 static void dma_setup(void) {
@@ -85,7 +85,7 @@ static void dma_setup(void) {
     }
     /* no PCI IDE controller: try the legacy ports anyway (PIO) */
     if (!nchan) { add_channel(0x1F0, 0x3F6, 0); add_channel(0x170, 0x376, 0); }
-    if (bmide) bounce = kmalloc_aligned(65536, 65536);
+    if (bmide) bounce = kmalloc_aligned_low(65536, 65536);
     if (!bounce) { bmide = false; for (int i = 0; i < nchan; i++) chans[i].bm = 0; }
 }
 static bool dma_xfer(blkdev_t *d, uint32_t lba, uint32_t n, bool write) {
@@ -114,6 +114,7 @@ static bool dma_xfer(blkdev_t *d, uint32_t lba, uint32_t n, bool write) {
         if (bs & 0x02) break;                          /* bus master error */
         if (!(bs & 0x01) && !(st & ST_BSY)) break;     /* finished */
         if (timer_ticks() - t0 > 5000) { outb(bm, 0); klog("ata: DMA timeout at lba %u", lba); return false; }
+        boot_io_yield();
     }
     outb(bm, 0);
     uint8_t bs = inb(bm + 2), st = inb(io + 7);
@@ -133,7 +134,7 @@ static int atapi_wait(uint16_t io, uint16_t ctl, uint32_t ms) {
         uint8_t st = inb(ctl);
         if (!(st & ST_BSY)) return st;
         if (timer_ticks() - t0 > ms) return -1;
-        task_yield();
+        task_yield();                       /* ATAPI polls also run after boot */
     }
 }
 /* one packet command: 0 done, 2 the drive reported an error (no disc, not ready), -1 no answer */
@@ -189,7 +190,7 @@ static void atapi_identify(int bus, int slave) {
     for (int i = 0; i < 15; i++) inb(ctl);
     outb(io + ATA_CMD, 0xA1);                                /* IDENTIFY PACKET DEVICE */
     uint8_t st = 0;
-    { uint32_t t0 = timer_ticks(); do { st = inb(io + 7); if (!(st & ST_BSY) && (st & (ST_DRQ | ST_ERR))) break; } while (timer_ticks() - t0 < 1000); }
+    { uint32_t t0 = timer_ticks(); do { st = inb(io + 7); if (!(st & ST_BSY) && (st & (ST_DRQ | ST_ERR))) break; boot_io_yield(); } while (timer_ticks() - t0 < 1000); }
     if (st & ST_ERR || !(st & ST_DRQ)) return;
     uint16_t id[256];
     insw(io, id, 256);
@@ -216,10 +217,10 @@ static void identify(int bus, int slave) {
     outb(io + ATA_CMD, 0xEC);
     uint8_t st = inb(io + 7);
     if (!st) return;
-    { uint32_t t0 = timer_ticks(); while ((inb(io + 7) & ST_BSY) && timer_ticks() - t0 < 1000) {} }
+    { uint32_t t0 = timer_ticks(); while ((inb(io + 7) & ST_BSY) && timer_ticks() - t0 < 1000) boot_io_yield(); }
     if (inb(io + ATA_LBA1) == 0x14 && inb(io + ATA_LBA2) == 0xEB) { atapi_identify(bus, slave); return; }   /* a CD/DVD drive */
     if (inb(io + ATA_LBA1) || inb(io + ATA_LBA2)) return;   /* SATA signature: not an ATA disk */
-    { uint32_t t0 = timer_ticks(); do { st = inb(io + 7); if (st & (ST_DRQ | ST_ERR)) break; } while (timer_ticks() - t0 < 1000); }
+    { uint32_t t0 = timer_ticks(); do { st = inb(io + 7); if (st & (ST_DRQ | ST_ERR)) break; boot_io_yield(); } while (timer_ticks() - t0 < 1000); }
     if (st & ST_ERR || !(st & ST_DRQ)) return;
     uint16_t id[256];
     insw(io, id, 256);

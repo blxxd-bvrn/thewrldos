@@ -42,14 +42,18 @@ static void cpuid_(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_
 static void lapic_w(uint32_t off, uint32_t v) { lapic[off / 4] = v; }
 static uint32_t lapic_r(uint32_t off) { return lapic[off / 4]; }
 static void icr(uint32_t lo, uint32_t dest) {
-    while (lapic_r(0x300) & (1u << 12)) __asm__ volatile("pause");   /* delivery pending */
+    uint32_t t0 = timer_ticks();
+    while (lapic_r(0x300) & (1u << 12)) {
+        if (timer_ticks() - t0 > 100) { klog("smp: ICR stayed delivery-pending"); return; }
+        boot_io_yield();
+    }
     lapic_w(0x310, dest << 24);
     lapic_w(0x300, lo);
 }
 static void spin_us(uint32_t us) {
     /* a calibrated delay is not needed this early: the timer ticks every millisecond */
     uint32_t t = timer_ticks(), ms = (us + 999) / 1000;
-    while (timer_ticks() - t < ms + 1) __asm__ volatile("pause");
+    while (timer_ticks() - t < ms + 1) boot_io_yield();
 }
 
 /* the wake-up interrupt: acknowledge it and return (to after the hlt) */
@@ -99,7 +103,9 @@ void smp_init(void) {
     uint32_t logical = (d & (1u << 28)) ? (b >> 16) & 255 : 1;
     uint64_t base = rdmsr_(0x1B) & 0xFFFFF000ull;
     if (!base || base > 0xFFFFF000ull) base = 0xFEE00000;
-    wrmsr_(0x1B, rdmsr_(0x1B) | (1u << 11));
+    /* Firmware may leave the BSP in x2APIC mode. The trampoline and this driver
+     * use legacy APIC MMIO, so leave x2APIC before touching those registers. */
+    wrmsr_(0x1B, (rdmsr_(0x1B) & ~(1ull << 10)) | (1ull << 11));
     paging_set_uncached((uintptr_t)base);
     lapic = (volatile uint32_t *)(uintptr_t)base;
     smp_eoi = lapic + 0xB0 / 4;
@@ -139,9 +145,9 @@ void smp_init(void) {
     /* the processors check in within microseconds; give them 100 ms, then until 300 ms
      * for the ones that started to reach their loop */
     uint32_t t0 = timer_ticks();
-    while (timer_ticks() - t0 < 100) __asm__ volatile("pause");
+    while (timer_ticks() - t0 < 100) boot_io_yield();
     int started = (int)p->count;
-    while (timer_ticks() - t0 < 300 && online < MIN(started, SMP_MAX - 1)) __asm__ volatile("pause");
+    while (timer_ticks() - t0 < 300 && online < MIN(started, SMP_MAX - 1)) boot_io_yield();
     memcpy(t, save, n);
     smp_workers_n = 1 + online;
     klog("smp: %d other processor%s started (%d running jobs; CPUID says %u logical)", started, started == 1 ? "" : "s", online, logical);

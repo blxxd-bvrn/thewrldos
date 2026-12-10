@@ -7,8 +7,9 @@
  * of it; the Classic skin goes back to the system frame and grey 3D controls.
  *
  * Files are decoded on their own task through src/media (MP3, MP2, Ogg Vorbis,
- * FLAC, WAV in its common codecs, AIFF, .au and MPEG-1 video); the mixer in
- * audio.c plays the sound and MPEG-1 pictures are decoded in step with it.
+ * FLAC, WAV in its common codecs, AIFF, .au, uncompressed AVI, MPEG-1 video,
+ * and MP4/MOV with Baseline H.264 video and AAC/PCM/MP3 audio); the mixer in audio.c
+ * plays the sound and video pictures are decoded in step with it.
  * The visualisations are in mpviz.c. */
 #include "kernel.h"
 #include "gfx.h"

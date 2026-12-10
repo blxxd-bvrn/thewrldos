@@ -302,7 +302,11 @@ static void test_wav_avi_and_import(void) {
         wmm_proj_free(&imported);
     }
     free(wav); free(avi);
-    CHECK(wmm_export_gif(&p, 7, 5, 10, &an, NULL, NULL) == NULL && an == 0);
+    {
+        uint8_t *smallgif = wmm_export_gif(&p, 7, 5, 10, &an, NULL, NULL);
+        CHECK(smallgif != NULL && an > 0);
+        free(smallgif);
+    }
     CHECK(wmm_export_avi(&p, 0, 5, 10, &an, NULL, NULL) == NULL && an == 0);
     CHECK(wmm_import_memory(&p, "bad", "bad.xyz", (const uint8_t *)"not media", 9, err, sizeof err) == NULL);
     CHECK(err[0] != 0);
@@ -454,6 +458,166 @@ static void test_autodub_and_capture(void) {
     wmm_proj_free(&p);
 }
 
+static void test_effects_titles_and_duplicate(void) {
+    wmm_proj_t p, q;
+    const int W = 48, H = 32;
+    uint32_t *buf = (uint32_t *)malloc((W * H + 2) * sizeof *buf);
+    uint32_t *tmp = (uint32_t *)malloc((W * H + 2) * sizeof *tmp);
+    uint32_t *base = (uint32_t *)malloc((W * H) * sizeof *base);
+    int i;
+    CHECK(buf && tmp && base);
+    if (!buf || !tmp || !base) { free(buf); free(tmp); free(base); return; }
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        base[y * W + x] = RGB((x * 5 + 20) & 255, (y * 7 + 40) & 255, ((x + y) * 3 + 80) & 255);
+
+    /* Verify all 32 effects have names, sensible defaults, and run cleanly without OOB */
+    for (i = 0; i < WMM_FX_COUNT; i++) {
+        wmm_fx_inst_t fx;
+        memset(&fx, 0, sizeof fx);
+        CHECK(wmm_fx_names[i] && wmm_fx_names[i][0]);
+        CHECK(wmm_fx_p1_names[i] && wmm_fx_p1_names[i][0]);
+        CHECK(wmm_fx_p2_names[i] && wmm_fx_p2_names[i][0]);
+        CHECK(wmm_fx_p3_names[i] && wmm_fx_p3_names[i][0]);
+        fx.kind = i;
+        fx.enabled = true;
+        wmm_fx_defaults(i, &fx.p1, &fx.p2, &fx.p3, &fx.color);
+        buf[0] = 0xCAFEBABEu; buf[W * H + 1] = 0xCAFEBABEu;
+        tmp[0] = 0xDEADBEEFu; tmp[W * H + 1] = 0xDEADBEEFu;
+        memcpy(buf + 1, base, (size_t)W * H * sizeof *base);
+        wmm_fx_apply(buf + 1, tmp + 1, W, H, &fx, 500);
+        CHECK(buf[0] == 0xCAFEBABEu && buf[W * H + 1] == 0xCAFEBABEu);
+        CHECK(tmp[0] == 0xDEADBEEFu && tmp[W * H + 1] == 0xDEADBEEFu);
+    }
+
+    /* Verify all 14 title templates preserve user strings and render cleanly */
+    for (i = 0; i < WMM_TPL_COUNT; i++) {
+        wmm_text_t t;
+        int nonzero = 0;
+        memset(&t, 0, sizeof t);
+        CHECK(wmm_tpl_names[i] && wmm_tpl_names[i][0]);
+        strlcpy(t.text, "WRLD", sizeof t.text);
+        strlcpy(t.subtext, "Movie", sizeof t.subtext);
+        wmm_text_apply_template(&t, i);
+        CHECK(!strcmp(t.text, "WRLD") && !strcmp(t.subtext, "Movie"));
+        CHECK(t.anim >= 0 && t.anim < WMM_TANIM_COUNT);
+        memset(buf + 1, 0, (size_t)W * H * sizeof *buf);
+        buf[0] = 0xCAFEBABEu; buf[W * H + 1] = 0xCAFEBABEu;
+        wmm_text_render(buf + 1, tmp + 1, W, H, &t, 1500, 3000);
+        CHECK(buf[0] == 0xCAFEBABEu && buf[W * H + 1] == 0xCAFEBABEu);
+        for (int k = 1; k <= W * H; k++) if (buf[k] != 0) nonzero++;
+        CHECK(nonzero > 0);
+    }
+
+    /* Verify all 25 title animations across intro, hold, and outro timestamps */
+    for (i = 0; i < WMM_TANIM_COUNT; i++) {
+        static const int32_t times[5] = { 0, 250, 1500, 2600, 2950 };
+        wmm_text_t t;
+        CHECK(wmm_tanim_names[i] && wmm_tanim_names[i][0]);
+        memset(&t, 0, sizeof t);
+        strlcpy(t.text, "TEST", sizeof t.text);
+        strlcpy(t.subtext, "SUB", sizeof t.subtext);
+        wmm_text_apply_template(&t, WMM_TPL_XP_BLUE_CARD);
+        t.anim = i;
+        for (int ti = 0; ti < 5; ti++) {
+            memset(buf + 1, 0, (size_t)W * H * sizeof *buf);
+            buf[0] = 0xCAFEBABEu; buf[W * H + 1] = 0xCAFEBABEu;
+            wmm_text_render(buf + 1, tmp + 1, W, H, &t, times[ti], 3000);
+            CHECK(buf[0] == 0xCAFEBABEu && buf[W * H + 1] == 0xCAFEBABEu);
+        }
+    }
+
+    /* Verify clip duplication deep-copies FX/keyframes and round-trips new FX & animations */
+    wmm_proj_init(&p, 8000);
+    {
+        wmm_clip_t *c = wmm_clip_add(&p, 0, WMM_CLIP_TEXT, "News", 100, 3000);
+        wmm_clip_t *dup;
+        char *saved;
+        uint32_t sn;
+        CHECK(c != NULL);
+        if (c) {
+            strlcpy(c->text.text, "EXTRA!", sizeof c->text.text);
+            wmm_text_apply_template(&c->text, WMM_TPL_WMM_NEWSPAPER);
+            CHECK(c->text.anim == WMM_TANIM_NEWSPAPER);
+            CHECK(wmm_clip_add_fx(c, WMM_FX_WATERCOLOR) != NULL);
+            CHECK(wmm_clip_add_fx(c, WMM_FX_GLOW_DREAM) != NULL);
+            CHECK(wmm_clip_add_pc_kf(c, 500, 10, -10, 1200, 45));
+            dup = wmm_clip_duplicate(&p, 0, 0);
+            CHECK(dup != NULL);
+            if (dup) {
+                CHECK(dup->id != c->id && dup->start_ms == 3100 && dup->duration_ms == 3000);
+                CHECK(dup->nfx == 2 && dup->npc_kfs == 1);
+                CHECK(dup->fx != c->fx && dup->pc_kfs != c->pc_kfs);
+                CHECK(dup->text.anim == WMM_TANIM_NEWSPAPER);
+            }
+            saved = wmm_proj_serialize(&p, &sn);
+            CHECK(saved != NULL);
+            wmm_proj_init(&q, 8000);
+            CHECK(saved && wmm_proj_deserialize(&q, saved, sn));
+            CHECK(q.tracks[0].nclips == 2);
+            if (q.tracks[0].nclips == 2) {
+                CHECK(q.tracks[0].clips[1].text.anim == WMM_TANIM_NEWSPAPER);
+                CHECK(q.tracks[0].clips[1].nfx == 2 && q.tracks[0].clips[1].fx[0].kind == WMM_FX_WATERCOLOR);
+            }
+            free(saved);
+            wmm_proj_free(&q);
+        }
+    }
+    wmm_proj_free(&p);
+    free(buf); free(tmp); free(base);
+}
+
+static void export_artifact(const char *name, const uint8_t *data, uint32_t n) {
+    const char *dir = getenv("WMM_TEST_ARTIFACTS");
+    if (!dir || !*dir || !data || !n) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (f) { fwrite(data, 1, n, f); fclose(f); }
+}
+
+static void test_compressed_exports(void) {
+    wmm_proj_t p;
+    wmm_clip_t *c;
+    wmm_asset_t *voice;
+    uint8_t *out;
+    uint32_t n;
+    int silent = 0;
+    wmm_proj_init(&p, 44100);
+    c = wmm_clip_add(&p, 0, WMM_CLIP_GENERATOR, "three frames", 0, 120);
+    CHECK(c != NULL);
+    if (c) { c->gen_kind = WMM_GEN_PLASMA; c->gen_speed = 500; }
+    voice = wmm_record_synthetic_voice(&p, 120, "voice");
+    CHECK(voice != NULL);
+    if (voice) {
+        c = wmm_clip_add(&p, 1, WMM_CLIP_MEDIA, "voice", 0, 120);
+        CHECK(c != NULL);
+        if (c) c->asset_id = voice->id;
+    }
+    out = wmm_export_gif(&p, 16, 16, 25, &n, NULL, NULL);
+    CHECK(out && n > 800 && !memcmp(out, "GIF89a", 6) && out[n - 1] == 0x3B);
+    if (out) CHECK(find_bytes(out, n, "NETSCAPE2.0", 11) != NULL);
+    export_artifact("test.gif", out, n); free(out);
+    out = wmm_export_mp3(&p, &n, NULL, NULL);
+    CHECK(out && n > 32 && out[0] == 0xFF && (out[1] & 0xE0) == 0xE0);
+    export_artifact("test.mp3", out, n); free(out);
+    out = wmm_export_ogg(&p, &n, NULL, NULL);
+    CHECK(out && n > 100 && !memcmp(out, "OggS", 4));
+    if (out) CHECK(find_bytes(out, n, "\x01vorbis", 7) != NULL);
+    export_artifact("test.ogg", out, n); free(out);
+    out = wmm_export_mp4(&p, 16, 16, 25, &n, NULL, NULL);
+    CHECK(out && n > 100 && !memcmp(out + 4, "ftyp", 4));
+    if (out) { CHECK(find_bytes(out, n, "avc1", 4) != NULL); CHECK(find_bytes(out, n, "sowt", 4) != NULL); }
+    export_artifact("test.mp4", out, n); free(out);
+    out = wmm_export_mkv(&p, 16, 16, 25, &n, NULL, NULL);
+    CHECK(out && n > 100 && out[0] == 0x1A && out[1] == 0x45 && out[2] == 0xDF && out[3] == 0xA3);
+    if (out) { CHECK(find_bytes(out, n, "V_MS/VFW/FOURCC", 15) != NULL); CHECK(find_bytes(out, n, "A_PCM/INT/LIT", 13) != NULL); }
+    export_artifact("test.mkv", out, n); free(out);
+    out = wmm_export_wmv(&p, 16, 16, 25, &n, NULL, NULL);
+    CHECK(out == NULL && n == 0); /* ASF is deliberately not advertised while its writer is incomplete. */
+    wmm_proj_free(&p);
+    (void)silent;
+}
+
 int main(void) {
     for (int i = 0; i < WMM_EXP_COUNT; i++) {
         CHECK(wmm_exp_names[i] && wmm_exp_names[i][0]);
@@ -465,6 +629,8 @@ int main(void) {
     test_wav_avi_and_import();
     test_serialization();
     test_autodub_and_capture();
+    test_effects_titles_and_duplicate();
+    test_compressed_exports();
     printf("wmmtest: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
