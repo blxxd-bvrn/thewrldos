@@ -336,9 +336,14 @@ static int side_body_h(int t) {
     default: return 34;
     }
 }
+static int side_content_y(void) { return T.renderer == RENDER_PLEX ? 10 : 6 + SIDE_HDR + 8; }
 static void side_colors(uint32_t *top, uint32_t *bot, uint32_t *text, uint32_t *dim, uint32_t *hdr1, uint32_t *hdr2) {
     if (T.classic) { *top = *bot = T.face; *text = T.text; *dim = mix(T.text, T.face, 80); *hdr1 = T.face_light; *hdr2 = T.face; }
-    else {
+    else if (T.renderer == RENDER_PLEX) {
+        *top = HEX(0xDCEFF7); *bot = HEX(0x8FB9D2);
+        *text = HEX(0x173B5C); *dim = HEX(0x4B6B83);
+        *hdr1 = HEX(0xB9D9E9); *hdr2 = HEX(0x8FB9D2);
+    } else {
         /* the taskbar's own Luna blue, so the panel belongs to the same
          * surface rather than reading as a dark slab */
         *top = T.tb_hi; *bot = T.tb_mid;
@@ -388,6 +393,19 @@ static void side_tile_header(canvas_t *c, int x, int y, int w, int t, int bh) {
     uint32_t top, bot, text, dim, h1, h2; side_colors(&top, &bot, &text, &dim, &h1, &h2);
     int h = SIDE_TILE_HEAD + bh + 2;
     uint32_t edge = T.classic ? T.face_dark : mix(T.title_bot, BLACK, dark_mode ? 65 : 85);
+    if (T.renderer == RENDER_PLEX) {
+        /* Longhorn's sidebar is a continuous translucent panel with simple
+         * section titles, rather than a stack of framed gadget windows. */
+        blend_rect(c, x, y + SIDE_TILE_HEAD, w, bh + 1, WHITE, 12);
+        hline(c, x, y + SIDE_TILE_HEAD - 1, w, HEX(0x83ADC4));
+        hline(c, x, y + SIDE_TILE_HEAD, w, HEX(0xE6F4FA));
+        draw_icon(c, side_tile_icon[t], 12, x + 2, y + 3);
+        const char *title = t == ST_APPS ? "Pinned Programs" : t == ST_SHORTCUTS ? "Favorite Links" : side_tile_name[t];
+        draw_text_ellipsis(c, FONT_UI_BOLD, x + 18, y + 3, w - 48, title, text);
+        if (side_hot == 10 + t) fill_rect(c, x + w - 16, y + 3, 13, 13, HEX(0xA9CBDD));
+        draw_text(c, FONT_UI, x + w - 13, y + 2, "x", side_hot == 10 + t ? text : dim);
+        return;
+    }
     if (T.classic) {
         fill_rect(c, x, y, w, h, T.face); bevel(c, x, y, w, h, true);
         bevel(c, x + 2, y + SIDE_TILE_HEAD, w - 4, bh, false);
@@ -539,14 +557,15 @@ static void side_click(int h) {
     else if (h >= 200 && h < 200 + SIDE_SHORTCUTS) side_shortcut(h - 200);
     else if (h >= 300 && h < 300 + SIDE_QUICK) side_quick_launch(h - 300);
     else if (h == 500) notepad_open(SIDE_MEMO);
-    else if (h == 600) { extern void mediaplayer_open(const char *); mediaplayer_open(NULL); }
+    else if (h == 800) { extern void mediaplayer_open(const char *); mediaplayer_open(NULL); }
+    else if (h == 850) control_open("network");
     else side_search_focus = false;
     shell_anim_frame = 0;
     wm_need_redraw = true;
 }
 /* ---- the tiles' order, and dragging a tile by its title bar to a new place ---- */
-static int side_order[ST_N] = { 0, 1, 2, 3, 4, 5, 6 };
-static int side_ty[ST_N] = { -1, -1, -1, -1, -1, -1, -1 };      /* where each tile is drawn now */
+static int side_order[ST_N] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+static int side_ty[ST_N] = { -1, -1, -1, -1, -1, -1, -1, -1 };  /* where each tile is drawn now */
 static struct { bool pending, active, settling; int t, y, y0, off; } side_drag;
 static int side_x(void);
 static int tb_y(void);
@@ -576,7 +595,7 @@ static void side_order_save(void) {
 /* while dragging: the position among the other visible tiles where the tile would land */
 static int side_drop_index(void) {
     if (!side_drag.active) return -1;
-    int by = 6 + SIDE_HDR + 8, slot = 0;
+    int by = side_content_y(), slot = 0;
     int dh = SIDE_TILE_HEAD + side_body_h(side_drag.t) + 2;
     int mid = side_drag.y - side_drag.off + dh / 2;
     for (int k = 0; k < ST_N; k++) {
@@ -607,8 +626,8 @@ static void side_paint_tile(canvas_t *c, int t, int ix, int by, int iw) {
     int bh = side_body_h(t);
     side_tile_header(c, ix, by, iw, t, bh);
     int bx = ix + 2, bw = iw - 4, yy = by + SIDE_TILE_HEAD;
-    uint32_t body_text = T.renderer == RENDER_AERO ? WHITE : T.text;
-    uint32_t body_dim = T.renderer == RENDER_AERO ? HEX(0xCFDAE8) : mix(T.text, T.pane_body, 70);
+    uint32_t body_text = T.renderer == RENDER_AERO ? WHITE : T.renderer == RENDER_PLEX ? HEX(0x173B5C) : T.text;
+    uint32_t body_dim = T.renderer == RENDER_AERO ? HEX(0xCFDAE8) : T.renderer == RENDER_PLEX ? HEX(0x4B6B83) : mix(T.text, T.pane_body, 70);
     text = body_text; dim = body_dim;
     if (t == ST_CLOCK) {
         rtc_time_t now; rtc_now(&now);
@@ -678,18 +697,15 @@ static void side_paint_tile(canvas_t *c, int t, int ix, int by, int iw) {
         draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 4, bw - 12, side_memo[0] ? side_memo : "Click to write a note", side_memo[0] ? text : dim);
         draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 18, bw - 12, side_memo[0] ? "Open memo" : "", dim);
     } else if (t == ST_MEDIA) {
-        /* Media Player tile: show current track or launch button */
-        extern bool mediaplayer_is_playing(void);
-        extern const char *mediaplayer_current_track(void);
-        if (mediaplayer_is_playing()) {
-            const char *track = mediaplayer_current_track();
-            draw_text_ellipsis(c, FONT_UI, bx + 6, yy + 4, bw - 12, "Now Playing:", text);
-            draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 20, bw - 12, track ? track : "Unknown", dim);
-            draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 36, bw - 12, "Click to open", mix(dim, text, 50));
-        } else {
-            draw_icon(c, ICON_MEDIA_PLAYER, 24, bx + bw / 2 - 12, yy + 12);
-            draw_text_ellipsis(c, FONT_SMALL, bx + 6, yy + 38, bw - 12, "Click to open Media Player", dim);
-        }
+        bool playing = mediaplayer_is_playing();
+        const char *track = mediaplayer_current_track();
+        draw_icon(c, ICON_MEDIA_PLAYER, 20, bx + 5, yy + 5);
+        draw_text_ellipsis(c, FONT_UI, bx + 31, yy + 4, bw - 37,
+                           playing ? "Now Playing" : track ? "Media Player" : "Open Media Player", text);
+        if (track) draw_text_ellipsis(c, FONT_SMALL, bx + 31, yy + 21, bw - 37, track, dim);
+        else draw_text_ellipsis(c, FONT_SMALL, bx + 31, yy + 21, bw - 37, "Music and video", dim);
+        draw_text_ellipsis(c, FONT_SMALL, bx + 31, yy + 39, bw - 37,
+                           playing ? "Playing" : track ? "Paused or stopped" : "Click to start", dim);
     }
 }
 /* While a tile is held the sidebar's background (the Aero glass blur, the gradients, the user banner)
@@ -711,12 +727,13 @@ static void paint_sidebar_panel(canvas_t *c) {
             if (side_bg_cache) { blit(side_bg_cache, 0, 0, c, 0, 0, SIDE_W, h); side_bg_valid = true; }
         }
     }
-    int ix = x + 6, iw = SIDE_W - 12, by = 6;
-    uint32_t banner_bg = side_bg_at(by + SIDE_HDR, h), banner_text = theme_text_on(banner_bg);
-    draw_text(c, FONT_SMALL, ix + 6, by + SIDE_HDR - 31, "welcome", mix(banner_text, banner_bg, 50));
-    draw_text_ellipsis(c, FONT_LARGE_BOLD, ix + 6, by + SIDE_HDR - 20, iw - 12, user_name, banner_text);
-    by += SIDE_HDR + 8;
-    side_paint_tiles(c, ix, iw, by, h, top, bot, text, dim, h1, h2);
+    int ix = x + 6, iw = SIDE_W - 12;
+    if (T.renderer != RENDER_PLEX) {
+        uint32_t banner_bg = side_bg_at(6 + SIDE_HDR, h), banner_text = theme_text_on(banner_bg);
+        draw_text(c, FONT_SMALL, ix + 6, 6 + SIDE_HDR - 31, "welcome", mix(banner_text, banner_bg, 50));
+        draw_text_ellipsis(c, FONT_LARGE_BOLD, ix + 6, 6 + SIDE_HDR - 20, iw - 12, user_name, banner_text);
+    }
+    side_paint_tiles(c, ix, iw, side_content_y(), h, top, bot, text, dim, h1, h2);
 }
 static void side_paint_background(canvas_t *c, int h) {
     int x = 0;
@@ -734,16 +751,29 @@ static void side_paint_background(canvas_t *c, int h) {
         blend_rect(c, x, 0, SIDE_W, 28, WHITE, 18);
         vline(c, x, 0, h, mix(T.frame_out, WHITE, 35));
         blend_rect(c, x + 1, 0, 1, h, WHITE, 80);
+    } else if (T.renderer == RENDER_PLEX) {
+        /* Longhorn Plex: pale aqua glass over the wallpaper, brighter at the
+         * top and settling into blue at the bottom, with a fine inner edge. */
+        for (int j = 0; j < h; j++) {
+            uint32_t col = mix(top, bot, MIN(255, j * 255 / MAX(1, h)));
+            blend_rect(c, x, j, SIDE_W, 1, col, 218);
+        }
+        blend_rect(c, x, 0, SIDE_W, h / 3, WHITE, 16);
+        vline(c, x, 0, h, HEX(0x6E9AB6));
+        vline(c, x + 1, 0, h, HEX(0xE8F6FC));
+        blend_rect(c, x + 2, 0, 1, h, WHITE, 100);
     } else {
         gradient_v3(c, x, 0, SIDE_W, h, top, top, bot, h * 3 / 4);
         vline(c, x, 0, h, T.sm_accent); blend_rect(c, x + 1, 0, 1, h, WHITE, 45);
         blend_rect(c, x, 0, SIDE_W, 30, WHITE, 18);
     }
     int ix = x + 6, iw = SIDE_W - 12, by = 6;
-    draw_avatar_banner(c, user_picture, ix, by, iw, SIDE_HDR, side_bg_at(by + SIDE_HDR, h));
-    draw_rect(c, ix, by, iw, SIDE_HDR, T.classic ? T.face_dark : mix(T.sm_accent, BLACK, 40));
-    if (!T.classic) { hline(c, ix, by + SIDE_HDR - 1, iw, T.sm_accent); blend_rect(c, ix, by + SIDE_HDR, iw, 1, WHITE, 50); }
-    if (side_hot == 1 && !T.classic) fill_round_rect_blend(c, ix, by, iw, SIDE_HDR, 3, WHITE, 20);
+    if (T.renderer != RENDER_PLEX) {
+        draw_avatar_banner(c, user_picture, ix, by, iw, SIDE_HDR, side_bg_at(by + SIDE_HDR, h));
+        draw_rect(c, ix, by, iw, SIDE_HDR, T.classic ? T.face_dark : mix(T.sm_accent, BLACK, 40));
+        if (!T.classic) { hline(c, ix, by + SIDE_HDR - 1, iw, T.sm_accent); blend_rect(c, ix, by + SIDE_HDR, iw, 1, WHITE, 50); }
+        if (side_hot == 1 && !T.classic) fill_round_rect_blend(c, ix, by, iw, SIDE_HDR, 3, WHITE, 20);
+    }
 }
 /* While a tile is held the tiles' contents do not change either: each is drawn once, kept, and
  * copied to wherever it is for the rest of the drag (text and icons are the costly part). */
@@ -801,11 +831,18 @@ static void side_paint_tiles(canvas_t *c, int ix, int iw, int by, int h, uint32_
         side_paint_tile_cached(c, side_drag.t, fx, fy, iw);
     }
     /* add tile */
-    if (by + 20 <= h - 2) {
+    if (by + 20 <= h - (T.renderer == RENDER_PLEX ? 54 : 2)) {
         side_colors(&top, &bot, &text, &dim, &h1, &h2);
         int hovered = side_hot == 600;
         if (hovered && !T.classic) fill_round_rect_blend(c, ix, by, iw, 18, 3, WHITE, 30);
         draw_text(c, FONT_UI, ix + 8, by + 2, "+ Add tile", hovered ? text : dim);
+    }
+    if (T.renderer == RENDER_PLEX) {
+        int fy = h - 48;
+        hline(c, ix, fy, iw, HEX(0x83ADC4)); hline(c, ix, fy + 1, iw, HEX(0xE6F4FA));
+        draw_icon(c, ICON_CP_NETWORK, 12, ix + 3, fy + 10);
+        draw_text(c, FONT_UI, ix + 20, fy + 9, "Go Online", side_hot == 850 ? text : dim);
+        draw_text(c, FONT_SMALL, ix + 20, fy + 27, netif.link && netif.configured ? "Connected" : "Not connected", dim);
     }
 }
 static void paint_sidebar(canvas_t *c) {
@@ -823,8 +860,8 @@ static int side_hit(int x, int y) {
     side_search_run();
     int ix = side_x() + 6, iw = SIDE_W - 12, by = 6;
     if (x < ix || x >= ix + iw) return -1;
-    if (y >= by && y < by + SIDE_HDR) return 1;
-    by += SIDE_HDR + 8;
+    if (T.renderer != RENDER_PLEX && y >= by && y < by + SIDE_HDR) return 1;
+    by = side_content_y();
     side_order_load();
     for (int k = 0; k < ST_N; k++) {
         int t = side_order[k];
@@ -844,11 +881,12 @@ static int side_hit(int x, int y) {
             if (t == ST_SHORTCUTS && ry < SIDE_SHORTCUTS * 16) return 200 + ry / 16;
             if (t == ST_QUICK && ry >= 2 && ry < 28 && x >= ix + 8) { int c = (x - (ix + 8)) / 26; if (c >= 0 && c < SIDE_QUICK) return 300 + c; }
             if (t == ST_MEMO) return 500;
-            if (t == ST_MEDIA) return 600;
+            if (t == ST_MEDIA) return 800;
         }
         by += SIDE_TILE_HEAD + bh + 2 + SIDE_TILE_GAP;
     }
     if (y >= by && y < by + 18 && x >= ix && x < ix + iw) return 600;
+    if (T.renderer == RENDER_PLEX && y >= tb_y() - 48) return 850;
     return -1;
 }
 static void side_sample(void) {
@@ -859,7 +897,7 @@ static void side_sample(void) {
     if (side_last_tick) side_cpu = CLAMP(dt ? 100 - (int)(di * 100 / dt) : 0, 0, 100);
     side_last_tick = now; side_last_idle = idle;
     side_ram = mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0;
-    if (sidebar_open && (sidebar_tiles & TBIT(ST_USAGE))) wm_need_redraw = true;
+    if (sidebar_open && (sidebar_tiles & (TBIT(ST_USAGE) | TBIT(ST_MEDIA)))) wm_need_redraw = true;
 }
 
 /* ---------------- desktop icons ---------------- */
@@ -1123,10 +1161,15 @@ static int tray_clock_w(void) {
     char b[32]; fmt_clock(b, sizeof b);
     return text_width(FONT_UI, b);
 }
-/* The tray is only as wide as what it holds: two status icons, the clock and
- * the sidebar toggle, packed together at the right edge instead of being
- * spread across a fixed-width panel with empty space between them. */
-static int tray_w(void) { return 88 + tray_clock_w(); }
+/* The tray is only as wide as what it holds: application icons behind their
+ * expand chevron, two status icons, the clock and the sidebar toggle. */
+static int tray_icons_count(void);
+static bool tray_expanded = true;
+static int tray_dynamic_w(void) {
+    int n = tray_icons_count();
+    return n ? 20 + (tray_expanded ? n * 24 : 0) : 0;
+}
+static int tray_w(void) { return 88 + tray_clock_w() + tray_dynamic_w(); }
 /* ---------------- System tray icons ---------------- */
 #define MAX_TRAY_ICONS 8
 typedef void (*tray_icon_cb)(int btn, void *ctx);
@@ -1139,7 +1182,9 @@ typedef struct {
 } tray_icon_t;
 static tray_icon_t tray_icons[MAX_TRAY_ICONS] = { 0 };
 
+void tray_icon_remove(void *ctx);
 void tray_icon_add(int icon, const char *tip, tray_icon_cb cb, void *ctx) {
+    tray_icon_remove(ctx);                       /* restoring and minimizing again must not duplicate it */
     for (int i = 0; i < MAX_TRAY_ICONS; i++) {
         if (!tray_icons[i].used) {
             tray_icons[i].icon = icon;
@@ -1147,6 +1192,7 @@ void tray_icon_add(int icon, const char *tip, tray_icon_cb cb, void *ctx) {
             tray_icons[i].cb = cb;
             tray_icons[i].ctx = ctx;
             tray_icons[i].used = true;
+            tray_expanded = true;                /* a newly minimized app is visible immediately */
             wm_need_redraw = true;
             return;
         }
@@ -1169,9 +1215,14 @@ static int tray_icons_count(void) {
 
 static void tray_icon_x(int *sx, int *nx) {
     int clock_x = SCREEN_W - 30 - tray_clock_w();
-    *nx = clock_x - 26 - tray_icons_count() * 24;
+    *nx = clock_x - 26;
     *sx = *nx - 24;
 }
+static int tray_chevron_x(void) {
+    int sx, nx; tray_icon_x(&sx, &nx);
+    return sx - (tray_expanded ? tray_icons_count() * 24 : 0) - 20;
+}
+static int tray_apps_x(void) { return tray_chevron_x() + 20; }
 static int tb_y(void) { return SCREEN_H - T.taskbar_h; }
 static int ql_x(void) { return start_w() + (T.classic ? 4 : 6); }
 #define QL_N 4
@@ -1384,12 +1435,24 @@ void taskbar_paint(canvas_t *c) {
         vline(c, tx, y + 1, h - 1, T.tray_border); vline(c, tx + 1, y + 1, h - 1, lighten(T.tray_hi, 80));
     }
     int sx, nx; tray_icon_x(&sx, &nx);
-    /* dynamic tray icons first */
-    int ix = sx;
-    for (int i = 0; i < MAX_TRAY_ICONS; i++) {
-        if (!tray_icons[i].used) continue;
-        draw_icon(c, tray_icons[i].icon, 16, ix, y + (h - 16) / 2);
-        ix += 24;
+    if (tray_icons_count()) {
+        int cx = tray_chevron_x();
+        if (tb_hot == 4500) {
+            if (T.classic) bevel(c, cx + 1, y + 4, 18, h - 8, false);
+            else fill_round_rect_blend(c, cx + 1, y + 3, 18, h - 6, 3, WHITE, 45);
+        }
+        /* Expanded: << hides the application icons to the left. Collapsed: >>
+         * brings them back, like the notification-area chevron in XP. */
+        draw_arrow(c, cx + 7, y + h / 2 - 2, tray_expanded ? 2 : 3, T.tray_text);
+        draw_arrow(c, cx + 11, y + h / 2 - 2, tray_expanded ? 2 : 3, T.tray_text);
+    }
+    if (tray_expanded) {
+        int ix = tray_apps_x();
+        for (int i = 0; i < MAX_TRAY_ICONS; i++) {
+            if (!tray_icons[i].used) continue;
+            draw_icon(c, tray_icons[i].icon, 16, ix, y + (h - 16) / 2);
+            ix += 24;
+        }
     }
     draw_icon(c, ICON_CP_SOUND, 16, sx, y + (h - 16) / 2);
     {   /* network tray: a monitor icon with a link/address status dot */
@@ -2064,13 +2127,14 @@ static int tb_hit(int x, int y) {
     window_t *list[32]; int n = task_btns(list, 32);
     for (int i = 0; i < n; i++) if (pt_in(task_btn_rect(i, n), x, y)) return i;
     if (x >= SCREEN_W - tray_w()) {
-        /* Check dynamic tray icons first */
-        int sx, nx; tray_icon_x(&sx, &nx);
-        int ix = sx;
-        for (int i = 0; i < MAX_TRAY_ICONS; i++) {
-            if (!tray_icons[i].used) continue;
-            if (pt_in(R(ix, tb_y() + (T.taskbar_h - 16) / 2, 16, 16), x, y)) return 5000 + i;
-            ix += 24;
+        if (tray_icons_count() && pt_in(R(tray_chevron_x(), tb_y() + 3, 20, T.taskbar_h - 6), x, y)) return 4500;
+        if (tray_expanded) {
+            int ix = tray_apps_x();
+            for (int i = 0; i < MAX_TRAY_ICONS; i++) {
+                if (!tray_icons[i].used) continue;
+                if (pt_in(R(ix, tb_y() + (T.taskbar_h - 16) / 2, 16, 16), x, y)) return 5000 + i;
+                ix += 24;
+            }
         }
         return 3000;
     }
@@ -2182,6 +2246,7 @@ bool shell_mouse(int type, int x, int y, int btn) {
     if (h == -1) return false;
     if (type == ME_DOWN && (btn & MB_LEFT)) {
         if (h == 4000) { sidebar_open = !sidebar_open; side_search_focus = false; shell_anim_frame = 0; wm_need_redraw = true; }
+        else if (h == 4500) { tray_expanded = !tray_expanded; wm_need_redraw = true; }
         else if (h == 1000) startmenu_toggle();
         else if (h >= 2000 && h < 3000) {
             const char *a = quicklaunch[h - 2000].app;
