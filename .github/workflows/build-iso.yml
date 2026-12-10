@@ -44,7 +44,7 @@ jobs:
 
       - name: Checksums
         run: |
-          sha256sum -b wrldos.iso wrldos64.iso > SHA256SUMS
+          sha256sum -b wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso 2>/dev/null > SHA256SUMS
           printf 'Commit %s (%s)\nBuilt %s by GitHub Actions run %s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$GITHUB_RUN_ID" > built-from.txt
           cat built-from.txt SHA256SUMS
 
@@ -55,6 +55,8 @@ jobs:
           path: |
             wrldos.iso
             wrldos64.iso
+            wrldos-grub.iso
+            wrldos-limine.iso
             SHA256SUMS
             built-from.txt
           retention-days: 14
@@ -65,6 +67,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest-iso --yes --cleanup-tag 2>/dev/null || true
+          files="wrldos.iso wrldos64.iso"
+          [ -f wrldos-grub.iso ] && files="$files wrldos-grub.iso"
+          [ -f wrldos-limine.iso ] && files="$files wrldos-limine.iso"
           gh release create latest-iso --target "$GITHUB_SHA" --title "THE WRLD OS (latest build)" \
-            --notes "Built automatically from $GITHUB_SHA. wrldos.iso has both editions (64-bit with the WebKit browser where the processor can run it, else 32-bit); wrldos64.iso is the 64-bit edition alone. Boot with legacy BIOS, at least 256 MB of RAM." \
-            wrldos.iso wrldos64.iso SHA256SUMS built-from.txt
+            --notes "Built automatically from $GITHUB_SHA. wrldos.iso has both editions (64-bit with the WebKit browser where the processor can run it, else 32-bit); wrldos64.iso is the 64-bit edition alone. wrldos-grub.iso and wrldos-limine.iso are the GRUB and Limine boot variants. Boot with legacy BIOS, at least 256 MB of RAM." \
+            $files SHA256SUMS built-from.txt
