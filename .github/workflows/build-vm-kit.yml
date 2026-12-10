@@ -69,7 +69,9 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: mingw-w64-ucrt-x86_64-qemu zip
+          # ncurses is what qemu-system-x86_64.exe links for its monitor; where the
+          # qemu package does not pull it in, the packaged copy would miss it
+          install: mingw-w64-ucrt-x86_64-qemu mingw-w64-ucrt-x86_64-ncurses zip
       - name: Package QEMU
         shell: msys2 {0}
         run: |
@@ -85,6 +87,18 @@ jobs:
           for pass in 1 2 3 4; do
             find qemu -name '*.exe' -o -name '*.dll' | while read -r f; do ldd "$f" 2>/dev/null || true; done \
               | awk '$3 ~ /^\/ucrt64\// { print $3 }' | sort -u | while read -r d; do [ -f "qemu/$(basename "$d")" ] || cp "$d" qemu/; done || true
+          done
+          # what ldd cannot resolve under /ucrt64 at all (a split or renamed dependency, as
+          # MSYS2's ncurses turned out to be) is still looked up by name and brought over
+          for pass in 1 2 3; do
+            miss=$(find qemu -name '*.exe' -o -name '*.dll' | while read -r f; do ldd "$f" 2>/dev/null || true; done \
+                   | awk '/not found/ { print $1 }' | sort -u)
+            [ -z "$miss" ] && break
+            moved=0
+            for n in $miss; do
+              if [ -f "/ucrt64/bin/$n" ] && [ ! -f "qemu/$n" ]; then cp "/ucrt64/bin/$n" qemu/; moved=1; fi
+            done
+            [ "$moved" = 0 ] && break
           done
           echo "DLLs in the kit ($(ls qemu/*.dll | wc -l)):"; ls qemu/*.dll | xargs -n1 basename | sort | tr '\n' ' '; echo
           # what the packaged copy still cannot find with MSYS2's folder off the PATH (ldd prints ??? or "not found")
