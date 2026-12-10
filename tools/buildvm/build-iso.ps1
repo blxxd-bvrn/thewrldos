@@ -219,6 +219,8 @@ Copy-Item -Force (Join-Path $res 'build.log') (Join-Path $Src 'build-vm.log') -E
 $status = (Get-Content (Join-Path $res 'status') | Select-Object -First 1).Trim()
 Remove-Item -Force $srcTar, $outImg -ErrorAction SilentlyContinue
 if ($status -ne '0') { Fail "the build failed in the VM; its log is in build-vm.log next to Build to ISO.bat." }
-foreach ($f in 'wrldos.iso', 'wrldos64.iso', 'wrldos-grub.iso', 'wrldos-limine.iso') { Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) }
+foreach ($f in 'wrldos.iso', 'wrldos64.iso') { if (-not (Test-Path (Join-Path $res $f))) { Fail "the build VM returned without $f; its log is in build-vm.log." } Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) }
+# the GRUB and Limine images are extra: an older kit or a partial build may not have them
+foreach ($f in 'wrldos-grub.iso', 'wrldos-limine.iso') { if (Test-Path (Join-Path $res $f)) { Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) } }
 Remove-Item -Recurse -Force $res
 exit 0

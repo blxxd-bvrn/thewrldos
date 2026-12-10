@@ -154,9 +154,13 @@ cp "$BUILD_DIR/wrldos.iso" "$SRC/wrldos.iso"
 cp "$BUILD_DIR/wrldos64.iso" "$SRC/wrldos64.iso"
 cp "$BUILD_DIR/wrldos-grub.iso" "$SRC/wrldos-grub.iso"
 cp "$BUILD_DIR/wrldos-limine.iso" "$SRC/wrldos-limine.iso"
-# The portable Windows build VM collects /tmp/out independently of its initramfs.
-# Newer kits also copy these files in vm-init.sh; this keeps older kits compatible.
-[ ! -d /tmp/out ] || cp "$SRC/wrldos-grub.iso" "$SRC/wrldos-limine.iso" /tmp/out/
+# The portable Windows build VM collects whatever lands in /tmp/out, and its older
+# images only know the two original images; hand over everything that was built.
+if [ -d /tmp/out ]; then
+    for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
+        if [ -f "$SRC/$f" ]; then cp "$SRC/$f" /tmp/out/; fi
+    done
+fi
 say "Done: $SRC/wrldos.iso ($(du -h "$SRC/wrldos.iso" | cut -f1), both editions via Limine: 64-bit with WebKit where the processor can run it, else 32-bit)"
 say "      $SRC/wrldos64.iso ($(du -h "$SRC/wrldos64.iso" | cut -f1), the 64-bit edition alone, GRUB fallback)"
 say "      $SRC/wrldos-grub.iso ($(du -h "$SRC/wrldos-grub.iso" | cut -f1), both editions, GRUB fallback)"

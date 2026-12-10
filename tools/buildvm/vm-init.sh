@@ -20,7 +20,14 @@ if tar -xf /dev/vdb -C /root/src; then
     bash tools/build-iso.sh /root/src 2>&1 | tee /tmp/out/build.log
     status=$?
     [ -f /root/src/wrldos.iso ] && [ -f /root/src/wrldos64.iso ] || status=1
-    [ $status -eq 0 ] && cp /root/src/wrldos.iso /root/src/wrldos64.iso /root/src/wrldos-grub.iso /root/src/wrldos-limine.iso /tmp/out/
+    # build-iso.sh already drops the images in /tmp/out; this covers the ones it
+    # only leaves in the source folder, whatever number of images it built
+    if [ $status -eq 0 ]; then
+        for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
+            [ -f /root/src/$f ] && cp -f /root/src/$f /tmp/out/$f
+        done
+        true
+    fi
 else
     echo "Could not read the sources from the second disk." | tee /tmp/out/build.log
 fi
