@@ -1469,6 +1469,19 @@ void audio_init(void) {
         out_rate = usb_card_rate;
         strlcpy(devname, usb_card_name, sizeof devname);
     }
+    /* If no PCI sound card found, wait for USB audio (up to 4 seconds).
+     * USB enumeration is asynchronous and the audio device may not be ready yet. */
+    if (!dev && !card_found) {
+        klog("audio: no PCI sound card; waiting for USB audio...");
+        for (int i = 0; i < 40 && !usb_card; i++) { sleep_ms(100); }
+        if (usb_card) {
+            dev = DEV_USB;
+            out_rate = usb_card_rate;
+            strlcpy(devname, usb_card_name, sizeof devname);
+            card_found = true;
+            klog("audio: USB audio detected: %s", devname);
+        }
+    }
     /* HD Audio is the default: when one was found, it stays the output even
      * if a USB audio device is plugged in; USB remains selectable in Sound. */
     if (!dev) { klog("audio: no supported sound device (HD Audio, AC'97, VIA, C-Media, AudioPCI, VirtIO, Sound Blaster 16, Windows Sound System or USB audio)"); return; }
