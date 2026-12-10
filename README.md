@@ -1,5 +1,8 @@
 # THE WRLD OS
 
+If you wanna keep funding the project, make sure to pay me on PayPal right here. It'll totally help:
+https://www.paypal.com/paypalme/blxxdbvrn
+
 **Version: Pre-Alpha 1** (build 2600). It is shown in About THE WRLD OS (Run: `winver`), System
 Properties, `ver` and the Command Prompt banner; `uname -r` reports it as `0.1.2600`.
 
