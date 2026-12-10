@@ -328,8 +328,8 @@ void shell_logoff(bool close_apps) {
 }
 void shell_logoff_dialog(void) {
     int r = dialog_loop(T.classic ? "Log Off " OS_NAME : "Log Off " OS_NAME, 1);
-    if (r == 0) wm_defer((wm_deferred_fn)shell_logoff, (void *)0);    /* Switch User: keep apps */
-    else if (r == 1) wm_defer((wm_deferred_fn)shell_logoff, (void *)1); /* Log Off: close apps */
+    if (r == 0) wm_defer((wm_deferred_fn)shell_logoff, (void *)(uintptr_t)0);    /* Switch User: keep apps */
+    else if (r == 1) wm_defer((wm_deferred_fn)shell_logoff, (void *)(uintptr_t)1); /* Log Off: close apps */
 }
 
 /* ---------------- message boxes ---------------- */
