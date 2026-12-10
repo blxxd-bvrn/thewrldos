@@ -319,8 +319,8 @@ void shell_shutdown_tick(void) {
         shutdown_finish();
     }
 }
-void shell_logoff(void) {
-    close_all_apps();
+void shell_logoff(bool close_apps) {
+    if (close_apps) close_all_apps();
     if (startmenu_is_open()) startmenu_toggle();
     welcome_screen();
     wm_redraw_all();
@@ -328,8 +328,8 @@ void shell_logoff(void) {
 }
 void shell_logoff_dialog(void) {
     int r = dialog_loop(T.classic ? "Log Off " OS_NAME : "Log Off " OS_NAME, 1);
-    if (r == 0) { welcome_screen(); wm_redraw_all(); }
-    else if (r == 1) wm_defer((wm_deferred_fn)shell_logoff, NULL);
+    if (r == 0) wm_defer((wm_deferred_fn)shell_logoff, (void *)0);    /* Switch User: keep apps */
+    else if (r == 1) wm_defer((wm_deferred_fn)shell_logoff, (void *)1); /* Log Off: close apps */
 }
 
 /* ---------------- message boxes ---------------- */

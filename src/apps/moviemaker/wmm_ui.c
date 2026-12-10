@@ -532,7 +532,7 @@ static void open_project_cb(void *ctx, const char *path) {
     }
     kfree(txt);
     stop_playback(a);
-    a->proj.audio_hz = audio_rate();
+    /* Keep the project's saved sample rate; don't override with the current hardware rate. */
     canvas_t *preview = canvas_new(a->proj.width, a->proj.height);
     if (preview) { canvas_free(a->preview); a->preview = preview; }
     strlcpy(a->proj.path, path, sizeof a->proj.path);
@@ -1753,7 +1753,9 @@ void moviemaker_open(const char *path) {
     a->win = w; a->preview = preview; a->stream = -1; a->pixels_sec = 100; a->pane_sel = -1;
     a->drag_ti = a->drag_ci = -1; a->frame_dirty = true;
     strlcpy(a->status, "Ready. Press F1 for keyboard shortcuts or T to add a title.", sizeof a->status);
-    wmm_proj_init(&a->proj, audio_rate());
+    /* Use a fixed standard sample rate (48 kHz) for the project so exports and
+     * preview are consistent regardless of the current audio hardware rate. */
+    wmm_proj_init(&a->proj, 48000);
     wmm_proj_reset_default(&a->proj);
     a->tour = vfs_resolve(TOUR_MARK, NULL) ? -1 : 0;
     w->data = a; w->icon = ICON_MEDIA_PLAYER; w->min_w = 780; w->min_h = 520;

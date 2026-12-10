@@ -1398,6 +1398,7 @@ static const struct { const char *file, *target; } sm_seed[] = {
     { "Programs\\Accessories\\Notepad.lnk", "notepad" },
     { "Programs\\Accessories\\Paint.lnk", "paint" },
     { "Programs\\Accessories\\WordPad.lnk", "wordpad" },
+    { "Programs\\Accessories\\WRLD Movie Maker.lnk", "moviemaker" },
     { "Programs\\Accessories\\Logon Skins\\Logon Skin Maker.lnk", "logonmaker" },
     { "Programs\\Accessories\\Logon Skins\\Logon Skin Themer.lnk", "logonthemer" },
     { "Programs\\Accessories\\System Tools\\Control Panel.lnk", "control" },
@@ -1700,6 +1701,8 @@ static rect_t ap_item_rect_lv(int lv, int i);
 static rect_t ap_rect_lv(int lv) {
     ap_level_t *L = &ap_lv[lv];
     int h = 6; for (int i = 0; i < L->n; i++) h += ap_row_h(&L->e[i]);
+    /* Minimum height so "(Empty)" text fits with padding */
+    if (L->n == 0) h = MAX(h, font_height(FONT_UI) + 16);
     int aw = ap_width_lv(lv);
     int x, ytop;
     if (lv == 0) {
