@@ -140,7 +140,7 @@ void wm_focus(window_t *w) {
     set_active(w);
     wm_need_redraw = true;
 }
-static void focus_topmost(void) {
+void focus_topmost(void) {
     for (int i = nwin - 1; i >= 0; i--)
         if (wins[i]->state != WS_MINIMIZED && !(wins[i]->flags & WF_HIDDEN)) { set_active(wins[i]); return; }
     set_active(NULL);

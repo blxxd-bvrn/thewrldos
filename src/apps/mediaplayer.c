@@ -726,8 +726,15 @@ static void draw_title(window_t *w, mp_t *m, layout_t *L) {
         else if (i == 1) { draw_rect(c, cx - 4, cy - 4, 9, 8, g); hline(c, cx - 4, cy - 3, 9, g); }
         else for (int k = 0; k < 7; k++) { put_pixel(c, cx - 3 + k, cy - 3 + k, g); put_pixel(c, cx - 2 + k, cy - 3 + k, g); put_pixel(c, cx + 3 - k, cy - 3 + k, g); put_pixel(c, cx + 4 - k, cy - 3 + k, g); }
         if (ui_click_area(w, r)) {
-            if (i == 0) wm_minimize(w);
-            else if (i == 1) wm_maximize(w, w->state != WS_MAXIMIZED);
+            if (i == 0) {
+                /* Minimize to tray: add tray icon and hide window */
+                extern void tray_icon_add(int icon, const char *tip, void (*cb)(int, void *), void *ctx);
+                tray_icon_add(ICON_MEDIA_PLAYER, "THE WRLD Media Player", tray_cb, m);
+                w->flags |= WF_HIDDEN;
+                w->dirty = false;
+                if (wm_active == w) { wm_active = NULL; extern void focus_topmost(void); focus_topmost(); }
+                wm_need_redraw = true;
+            } else if (i == 1) wm_maximize(w, w->state != WS_MAXIMIZED);
             else wm_close(w);
         }
         (void)cap;
@@ -1464,6 +1471,31 @@ static void mp_key(window_t *w, key_event_t *e) {
     else return;
     w->dirty = true;
 }
+static void tray_cb(int btn, void *ctx) {
+    if (btn == 1) { /* left click: show window */
+        if (mp_win && wm_alive(mp_win)) {
+            if (mp_win->state == WS_MINIMIZED) {
+                effect_cancel_window(mp_win);
+                mp_win->state = mp_win->minimized_state;
+            }
+            wm_focus(mp_win);
+        } else {
+            mediaplayer_open(NULL);
+        }
+    } else if (btn == 2) { /* right click: show menu */
+        static const menu_item_t m[] = { { "Open", 1, 0 }, { "-", 0, 0 }, { "Exit", 2, 0 } };
+        popup_menu(wm_mouse_x, wm_mouse_y, m, 3, tray_menu_cb, NULL);
+    }
+}
+static void tray_menu_cb(void *ctx, int id) {
+    if (id == 1) {
+        if (mp_win && wm_alive(mp_win)) wm_focus(mp_win);
+        else mediaplayer_open(NULL);
+    } else if (id == 2) {
+        if (mp_win && wm_alive(mp_win)) wm_close(mp_win);
+    }
+}
+
 static void mp_destroy(window_t *w) {
     mp_t *m = w->data;
     if (m->full && wm_alive(m->full)) { window_t *f = m->full; m->full = NULL; wm_close(f); }
@@ -1473,6 +1505,9 @@ static void mp_destroy(window_t *w) {
     settings_save();
     kfree(m->lib); kfree(m->list); kfree(m);
     if (mp_win == w) mp_win = NULL;
+    /* Remove tray icon if present */
+    extern void tray_icon_remove(void *ctx);
+    tray_icon_remove(m);
 }
 static void open_cb(void *ctx, const char *text) {
     (void)ctx;

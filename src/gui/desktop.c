@@ -1127,9 +1127,49 @@ static int tray_clock_w(void) {
  * the sidebar toggle, packed together at the right edge instead of being
  * spread across a fixed-width panel with empty space between them. */
 static int tray_w(void) { return 88 + tray_clock_w(); }
+/* ---------------- System tray icons ---------------- */
+#define MAX_TRAY_ICONS 8
+typedef void (*tray_icon_cb)(int btn, void *ctx);
+typedef struct {
+    int icon;
+    char tip[64];
+    tray_icon_cb cb;
+    void *ctx;
+    bool used;
+} tray_icon_t;
+static tray_icon_t tray_icons[MAX_TRAY_ICONS] = { 0 };
+
+void tray_icon_add(int icon, const char *tip, tray_icon_cb cb, void *ctx) {
+    for (int i = 0; i < MAX_TRAY_ICONS; i++) {
+        if (!tray_icons[i].used) {
+            tray_icons[i].icon = icon;
+            strlcpy(tray_icons[i].tip, tip ? tip : "", sizeof tray_icons[i].tip);
+            tray_icons[i].cb = cb;
+            tray_icons[i].ctx = ctx;
+            tray_icons[i].used = true;
+            wm_need_redraw = true;
+            return;
+        }
+    }
+}
+void tray_icon_remove(void *ctx) {
+    for (int i = 0; i < MAX_TRAY_ICONS; i++) {
+        if (tray_icons[i].used && tray_icons[i].ctx == ctx) {
+            tray_icons[i].used = false;
+            wm_need_redraw = true;
+            return;
+        }
+    }
+}
+static int tray_icons_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_TRAY_ICONS; i++) if (tray_icons[i].used) n++;
+    return n;
+}
+
 static void tray_icon_x(int *sx, int *nx) {
     int clock_x = SCREEN_W - 30 - tray_clock_w();
-    *nx = clock_x - 26;
+    *nx = clock_x - 26 - tray_icons_count() * 24;
     *sx = *nx - 24;
 }
 static int tb_y(void) { return SCREEN_H - T.taskbar_h; }
@@ -1344,6 +1384,13 @@ void taskbar_paint(canvas_t *c) {
         vline(c, tx, y + 1, h - 1, T.tray_border); vline(c, tx + 1, y + 1, h - 1, lighten(T.tray_hi, 80));
     }
     int sx, nx; tray_icon_x(&sx, &nx);
+    /* dynamic tray icons first */
+    int ix = sx;
+    for (int i = 0; i < MAX_TRAY_ICONS; i++) {
+        if (!tray_icons[i].used) continue;
+        draw_icon(c, tray_icons[i].icon, 16, ix, y + (h - 16) / 2);
+        ix += 24;
+    }
     draw_icon(c, ICON_CP_SOUND, 16, sx, y + (h - 16) / 2);
     {   /* network tray: a monitor icon with a link/address status dot */
         draw_icon(c, ICON_CP_NETWORK, 16, nx, y + (h - 16) / 2);
@@ -2016,7 +2063,17 @@ static int tb_hit(int x, int y) {
     for (int i = 0; i < QL_N; i++) if (pt_in(R(ql_x() + i * 24, tb_y() + (T.taskbar_h - 22) / 2, 22, 22), x, y)) return 2000 + i;
     window_t *list[32]; int n = task_btns(list, 32);
     for (int i = 0; i < n; i++) if (pt_in(task_btn_rect(i, n), x, y)) return i;
-    if (x >= SCREEN_W - tray_w()) return 3000;
+    if (x >= SCREEN_W - tray_w()) {
+        /* Check dynamic tray icons first */
+        int sx, nx; tray_icon_x(&sx, &nx);
+        int ix = sx;
+        for (int i = 0; i < MAX_TRAY_ICONS; i++) {
+            if (!tray_icons[i].used) continue;
+            if (pt_in(R(ix, tb_y() + (T.taskbar_h - 16) / 2, 16, 16), x, y)) return 5000 + i;
+            ix += 24;
+        }
+        return 3000;
+    }
     return -2;
 }
 int shell_cursor(int x, int y) {
@@ -2133,6 +2190,9 @@ bool shell_mouse(int type, int x, int y, int btn) {
         } else if (h >= 0 && h < 1000) {
             window_t *list[32]; int n = task_btns(list, 32);
             if (h < n) { window_t *w = list[h]; if (w == wm_active && w->state != WS_MINIMIZED) wm_minimize(w); else wm_focus(w); }
+        } else if (h >= 5000 && h < 5000 + MAX_TRAY_ICONS) {
+            int idx = h - 5000;
+            if (tray_icons[idx].used && tray_icons[idx].cb) tray_icons[idx].cb(1, tray_icons[idx].ctx);
         } else if (h == 3000) {
             int sx, nx; tray_icon_x(&sx, &nx);
             if (x >= sx - 4 && x < nx - 2) control_open("sound");
@@ -2151,6 +2211,9 @@ bool shell_mouse(int type, int x, int y, int btn) {
         if (h >= 0 && h < 1000) {
             window_t *list[32]; int n = task_btns(list, 32);
             if (h < n) { static const menu_item_t m[] = { { "Restore", 1, 0 }, { "Minimize", 2, 0 }, { "Maximize", 3, 0 }, { "-", 0, 0 }, { "Close", 4, 0 } }; popup_menu(x, y - 120, m, 5, tb_ctx_cb, list[h]); }
+        } else if (h >= 5000 && h < 5000 + MAX_TRAY_ICONS) {
+            int idx = h - 5000;
+            if (tray_icons[idx].used && tray_icons[idx].cb) tray_icons[idx].cb(2, tray_icons[idx].ctx);
         } else {
             static const menu_item_t m[] = { { "Adjust Date/Time", 4, 0 }, { "-", 0, 0 }, { "Show the Desktop", 3, 0 }, { "Task Manager", 1, 0 }, { "-", 0, 0 }, { "Properties", 2, 0 } };
             popup_menu(x, y - 130, m, 6, tb_menu_cb, NULL);

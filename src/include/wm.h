@@ -105,6 +105,7 @@ void wm_redraw_rect(rect_t r);     /* repaint only this part of the screen (e.g.
 void wm_redraw_all(void);
 void wm_resize_client(window_t *w, int cw, int ch);
 void wm_center(window_t *w);
+void focus_topmost(void);
 rect_t wm_client_rect(window_t *w);  /* screen coords */
 window_t *wm_focused(void);
 window_t *wm_find(int id);
@@ -142,6 +143,11 @@ typedef void (*msgbox_cb)(void *ctx, int result);
 window_t *msgbox(const char *title, const char *text, int icon, int buttons, msgbox_cb cb, void *ctx);
 void input_box(const char *title, const char *prompt, const char *initial, void (*cb)(void *ctx, const char *text), void *ctx);
 void notify_balloon(const char *title, const char *text);
+
+/* System tray icons (for apps that minimize to tray like Media Player) */
+typedef void (*tray_icon_cb)(int btn, void *ctx);   /* btn: 1=left, 2=right, 3=middle */
+void tray_icon_add(int icon, const char *tip, tray_icon_cb cb, void *ctx);
+void tray_icon_remove(void *ctx);
 
 /* immediate-mode widgets (call inside paint) */
 void ui_begin(window_t *w);
