@@ -175,6 +175,10 @@ const char *mediaplayer_current_track(void) {
     return m->list[m->cur].title[0] ? m->list[m->cur].title : m->list[m->cur].path;
 }
 
+/* Tray icon support (forward declarations) */
+static void tray_cb(int btn, void *ctx);
+static void tray_menu_cb(void *ctx, int id);
+
 /* ---------------- tags and library ---------------- */
 static void tag_text(const uint8_t *p, uint32_t n, char *out, int cap) {
     if (!n) return;
@@ -1474,8 +1478,10 @@ static void mp_key(window_t *w, key_event_t *e) {
 static void tray_cb(int btn, void *ctx) {
     if (btn == 1) { /* left click: show window */
         if (mp_win && wm_alive(mp_win)) {
+            if (mp_win->flags & WF_HIDDEN) {
+                mp_win->flags &= ~WF_HIDDEN;
+            }
             if (mp_win->state == WS_MINIMIZED) {
-                effect_cancel_window(mp_win);
                 mp_win->state = mp_win->minimized_state;
             }
             wm_focus(mp_win);
