@@ -384,7 +384,7 @@ static void draw_avatar_banner(canvas_t *c, int id, int x, int y, int w, int h, 
             if (alpha) {
                 /* Aero: fade into the glass pixels already on the sidebar so the
                  * photo stays translucent instead of ending on a solid strip. */
-                uint32_t under = T.renderer == RENDER_AERO ? get_pixel(c, x + xx, y + yy) : fade;
+                uint32_t under = T.renderer == RENDER_AERO && theme_transparency ? get_pixel(c, x + xx, y + yy) : fade;
                 col = mix(col, under, alpha);
             }
             put_pixel(c, x + xx, y + yy, col);
@@ -414,10 +414,15 @@ static void side_tile_header(canvas_t *c, int x, int y, int w, int t, int bh) {
         text = T.text; dim = T.gray_text;
     }
     else if (T.renderer == RENDER_AERO) {
-        /* Distinct glazed tile bodies, not opaque cards over the Aero glass. */
-        blend_rect(c, x + 1, y + 1, w - 2, h - 2, bot, dark_mode ? 60 : 35);
-        blend_rect(c, x + 1, y + SIDE_TILE_HEAD, w - 2, bh + 1, WHITE, dark_mode ? 12 : 22);
-        blend_rect(c, x + 1, y + 1, w - 2, SIDE_TILE_HEAD - 1, bot, 180);
+        if (theme_transparency) {
+            /* Distinct glazed tile bodies, not opaque cards over the Aero glass. */
+            blend_rect(c, x + 1, y + 1, w - 2, h - 2, bot, dark_mode ? 60 : 35);
+            blend_rect(c, x + 1, y + SIDE_TILE_HEAD, w - 2, bh + 1, WHITE, dark_mode ? 12 : 22);
+            blend_rect(c, x + 1, y + 1, w - 2, SIDE_TILE_HEAD - 1, bot, 180);
+        } else {
+            fill_rect(c, x + 1, y + 1, w - 2, h - 2, mix(bot, top, 90));
+            fill_rect(c, x + 1, y + 1, w - 2, SIDE_TILE_HEAD - 1, darken(bot, 25));
+        }
         text = WHITE; dim = HEX(0xD4E0DA);
     } else {
         blend_rect(c, x + 2, y + 2, w, h, BLACK, 30);
@@ -744,11 +749,15 @@ static void side_paint_background(canvas_t *c, int h) {
         fill_rect(c, x, 0, SIDE_W, h, T.face);
         vline(c, x, 0, h, T.face_dark); vline(c, x + 1, 0, h, T.face_light);
     } else if (T.renderer == RENDER_AERO) {
-        /* Vista/7: blurred wallpaper under dark green-gray glass, with just
-         * enough light at the top to read as glass rather than a flat slab. */
-        draw_glass(c, x, 0, SIDE_W, h, HEX(0x52675F), MAX(30, T.glass_alpha - 20), T.glass_blur);
-        for (int j = 0; j < h; j++) blend_rect(c, x, j, SIDE_W, 1, mix(top, bot, MIN(255, j * 255 / MAX(1, h))), 150);
-        blend_rect(c, x, 0, SIDE_W, 28, WHITE, 12);
+        /* Vista/7: blurred wallpaper under dark green-gray glass, or a solid
+         * green-gray gradient when transparency is disabled. */
+        if (theme_transparency) {
+            draw_glass(c, x, 0, SIDE_W, h, HEX(0x52675F), MAX(30, T.glass_alpha - 20), T.glass_blur);
+            for (int j = 0; j < h; j++) blend_rect(c, x, j, SIDE_W, 1, mix(top, bot, MIN(255, j * 255 / MAX(1, h))), 150);
+            blend_rect(c, x, 0, SIDE_W, 28, WHITE, 12);
+        } else {
+            gradient_v(c, x, 0, SIDE_W, h, top, bot);
+        }
         vline(c, x, 0, h, mix(T.frame_out, WHITE, 35));
         blend_rect(c, x + 1, 0, 1, h, WHITE, 65);
     } else if (T.renderer == RENDER_PLEX) {
@@ -1316,7 +1325,7 @@ static void paint_start_button(canvas_t *c, bool hot, bool down) {
         fill_rect(c, r.x, r.y, r.w, r.h, T.face);
         bevel_deep(c, r.x, r.y, r.w, r.h, !down);
         draw_icon(c, ICON_START_LOGO, 16, r.x + 4, r.y + (r.h - 16) / 2);
-        draw_text(c, FONT_UI_BOLD, r.x + 23, r.y + (r.h - font_height(FONT_UI_BOLD)) / 2, "Start", BLACK);
+        draw_text(c, FONT_UI_BOLD, r.x + 23, r.y + (r.h - font_height(FONT_UI_BOLD)) / 2, "Start", T.start_text ? T.start_text : T.text);
         return;
     }
     int w = START_W_LUNA, h = T.taskbar_h;
@@ -1345,10 +1354,10 @@ void taskbar_paint(canvas_t *c) {
         hline(c, 0, y, SCREEN_W, T.tray_border);
     } else if (T.classic) {
         fill_rect(c, 0, y, SCREEN_W, h, T.face);
-        hline(c, 0, y, SCREEN_W, T.face); hline(c, 0, y + 1, SCREEN_W, WHITE);
+        hline(c, 0, y, SCREEN_W, T.face); hline(c, 0, y + 1, SCREEN_W, T.face_light);
     } else if (aero) {
         draw_glass(c, 0, y, SCREEN_W, h, T.tb_top, 170, 6);
-        for (int j = 0; j < h / 2; j++) blend_rect(c, 0, y + j, SCREEN_W, 1, WHITE, 36 - j * 36 / (h / 2));
+        for (int j = 0; j < h / 2; j++) blend_rect(c, 0, y + j, SCREEN_W, 1, WHITE, theme_transparency ? 36 - j * 36 / (h / 2) : 20 - j * 20 / (h / 2));
         hline(c, 0, y, SCREEN_W, HEX(0x0A1018)); blend_rect(c, 0, y + 1, SCREEN_W, 1, T.tb_hi, 140);
     } else if (plex) {
         gradient_v3(c, 0, y, SCREEN_W, h, T.tb_hi, T.tb_top, T.tb_bot, 3);
@@ -1362,7 +1371,7 @@ void taskbar_paint(canvas_t *c) {
     paint_start_button(c, tb_hot == 1000, startmenu_open);
     /* quick launch */
     int qx = ql_x();
-    if (T.classic) { vline(c, qx - 3, y + 4, h - 6, HEX(0x808080)); vline(c, qx - 2, y + 4, h - 6, WHITE); }
+    if (T.classic) { vline(c, qx - 3, y + 4, h - 6, T.face_dark); vline(c, qx - 2, y + 4, h - 6, T.face_light); }
     else if (plex) { vline(c, qx - 3, y + 5, h - 9, T.tray_border); blend_rect(c, qx - 2, y + 5, 1, h - 9, WHITE, 110); }
     else if (!aero && !metro) { vline(c, qx - 3, y + 3, h - 5, darken(T.tb_top, 50)); vline(c, qx - 2, y + 3, h - 5, lighten(T.tb_top, 60)); }
     for (int i = 0; i < QL_N; i++) {
@@ -1379,10 +1388,12 @@ void taskbar_paint(canvas_t *c) {
         bool act = w == wm_active && w->state != WS_MINIMIZED;
         bool hot = tb_hot == i;
         if (T.classic) {
-            fill_rect(c, r.x, r.y, r.w, r.h, act ? HEX(0xE6E3DD) : T.face);
+            uint32_t bg = act ? (T.high_contrast && T.tbtn_act_top ? T.tbtn_act_top : mix(T.face, T.face_light, 90)) : T.face;
+            uint32_t fg = act && T.high_contrast && T.tbtn_act_top ? T.select_text : (T.tbtn_text ? T.tbtn_text : T.text);
+            fill_rect(c, r.x, r.y, r.w, r.h, bg);
             bevel_deep(c, r.x, r.y, r.w, r.h, !act);
             draw_icon(c, w->icon >= 0 ? w->icon : ICON_EXE, 16, r.x + 4 + act, r.y + (r.h - 16) / 2 + act);
-            draw_text_ellipsis(c, act ? FONT_UI_BOLD : FONT_UI, r.x + 24 + act, r.y + (r.h - 14) / 2 + act, r.w - 30, w->title, BLACK);
+            draw_text_ellipsis(c, act ? FONT_UI_BOLD : FONT_UI, r.x + 24 + act, r.y + (r.h - 14) / 2 + act, r.w - 30, w->title, fg);
         } else if (metro) {   /* flat tiles: the active one is lighter with an accent line */
             if (act || hot) fill_rect(c, r.x, r.y, r.w, r.h, act ? T.tbtn_act_top : T.tbtn_hot);
             if (act) draw_rect(c, r.x, r.y, r.w, r.h, T.tbtn_border);
@@ -1397,9 +1408,14 @@ void taskbar_paint(canvas_t *c) {
             draw_icon(c, w->icon >= 0 ? w->icon : ICON_EXE, 16, r.x + 6, r.y + (r.h - 16) / 2);
             draw_text_ellipsis(c, act ? FONT_UI_BOLD : FONT_UI, r.x + 26, r.y + (r.h - 14) / 2, r.w - 32, w->title, T.tbtn_text);
         } else if (aero) {
-            fill_round_rect_blend(c, r.x, r.y, r.w, r.h, 3, BLACK, 90);
-            fill_round_rect_blend(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 3, act ? T.tbtn_act_top : hot ? T.tbtn_hot : T.tbtn_top, act ? 150 : hot ? 120 : 70);
-            fill_round_rect_blend(c, r.x + 2, r.y + 2, r.w - 4, (r.h - 4) / 2, 2, WHITE, act ? 60 : 35);
+            if (theme_transparency) {
+                fill_round_rect_blend(c, r.x, r.y, r.w, r.h, 3, BLACK, 90);
+                fill_round_rect_blend(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 3, act ? T.tbtn_act_top : hot ? T.tbtn_hot : T.tbtn_top, act ? 150 : hot ? 120 : 70);
+                fill_round_rect_blend(c, r.x + 2, r.y + 2, r.w - 4, (r.h - 4) / 2, 2, WHITE, act ? 60 : 35);
+            } else {
+                fill_round_rect(c, r.x, r.y, r.w, r.h, 3, T.tbtn_border);
+                gradient_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 2, act ? T.tbtn_act_top : hot ? T.tbtn_hot : T.tbtn_top, act ? T.tbtn_act_bot : T.tbtn_bot);
+            }
             if (act) blend_rect(c, r.x + 6, r.y + r.h - 3, r.w - 12, 1, WHITE, 120);
             draw_icon(c, w->icon >= 0 ? w->icon : ICON_EXE, 16, r.x + 6, r.y + (r.h - 16) / 2);
             draw_text_ellipsis(c, FONT_UI, r.x + 27, r.y + (r.h - 14) / 2 + 1, r.w - 33, w->title, BLACK);
@@ -1553,6 +1569,7 @@ static const struct { const char *file, *target; } sm_seed[] = {
     { "Programs\\Administrative Tools\\Windows Memory Diagnostic.lnk", "mdsched\nCheck the memory for problems" },
     { "Programs\\Administrative Tools\\System Restore.lnk", "rstrui\nRestore earlier settings" },
     { "Programs\\Accessories\\System Tools\\Character Map.lnk", "charmap\nCopy special characters" },
+    { "Programs\\Accessories\\Text to Speech.lnk", "speech\nRead text aloud with speech synthesis" },
 };
 /* the folders, with the shortcuts above, on first use; later additions (a newer version's
  * games) are added once each, recorded in sm_seeded, so a shortcut the user deleted stays gone */
@@ -1936,7 +1953,8 @@ static void paint_startmenu_body(canvas_t *c) {
     if (aero) {
         fill_round_rect(c, m.x + 6, by, 186, bh, 4, HEX(0x50607A));
         fill_round_rect(c, m.x + 7, by + 1, 184, bh - 2, 3, T.sm_left);
-        blend_rect(c, m.x + 196, by, m.w - 202, bh, T.sm_right, 110);
+        if (theme_transparency) blend_rect(c, m.x + 196, by, m.w - 202, bh, T.sm_right, 110);
+        else fill_rect(c, m.x + 196, by, m.w - 202, bh, T.sm_right);
     } else if (T.renderer == RENDER_PLEX) {
         gradient_v(c, m.x + 1, by, 190, bh, T.sm_left, darken(T.sm_left, 40));
         gradient_v(c, m.x + 191, by, m.w - 192, bh, lighten(T.sm_right, 60), darken(T.sm_right, 30));

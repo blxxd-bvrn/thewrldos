@@ -32,7 +32,7 @@ typedef struct {
 /* ---------------- what can be found ---------------- */
 /* Control Panel places, with the words people use for them */
 static const struct { const char *name, *page, *words; int icon; } settings_list[] = {
-    { "Personalization", "personalization", "theme style colour color look appearance hue dark mode", ICON_CP_APPEARANCE },
+    { "Personalization", "personalization", "theme style colour color look appearance hue dark mode transparency high contrast", ICON_CP_APPEARANCE },
     { "Desktop background", "personalization", "wallpaper picture background desktop", ICON_CP_APPEARANCE },
     { "Display", "display", "screen resolution monitor size", ICON_CP_DISPLAY },
     { "Visual Effects", "effects", "animations 3d acceleration transparency", ICON_CP_DISPLAY },
@@ -50,7 +50,7 @@ static const struct { const char *name, *page, *words; int icon; } settings_list
     { "Administrative Tools", "admin", "storage disks shell restart registry regedit policy gpedit msconfig startup scheduler defragment cleanup memory restore", ICON_TASKMGR },
     { "Taskbar and Start Menu", "taskbar", "start menu taskbar quick launch sidebar", ICON_CP_TASKBAR },
     { "Fonts", "fonts", "typefaces text", ICON_CP_FONTS },
-    { "Ease of Access Center", "ease", "accessibility magnify contrast", ICON_CP_EASE },
+    { "Ease of Access Center", "ease", "accessibility magnify high contrast speech narrator text to speech tts", ICON_CP_EASE },
 };
 /* a query matches when every word of it is in the text (case does not matter) */
 static bool has_ci(const char *hay, const char *needle, int nl) {

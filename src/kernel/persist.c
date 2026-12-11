@@ -10,6 +10,7 @@
 #include "theme.h"
 #include "wm.h"
 #include "audio.h"
+#include "tts.h"
 #include "net.h"
 
 void settings_apply(void);
@@ -68,6 +69,12 @@ void settings_apply(void) {
     if (rs && video_can_set_mode()) { int rw = atoi(rs); const char *xx = strchr(rs, 'x'); int rh = xx ? atoi(xx + 1) : 0; if (rw && rh) gfx_set_resolution(rw, rh); }
     const char *th = settings_get("theme");
     dark_mode = !boot_safe_mode && geti("dark", dark_mode ? 1 : 0) != 0;
+    theme_transparency = !boot_safe_mode && geti("transparency", theme_transparency ? 1 : 0) != 0;
+    tts_settings.voice = CLAMP(geti("tts_voice", tts_settings.voice), 0, TTS_VOICE_COUNT - 1);
+    tts_settings.rate = CLAMP(geti("tts_rate", tts_settings.rate), 50, 200);
+    tts_settings.pitch = CLAMP(geti("tts_pitch", tts_settings.pitch), 50, 200);
+    tts_settings.volume = CLAMP(geti("tts_volume", tts_settings.volume), 0, 100);
+    tts_narrator = geti("tts_narrator", tts_narrator ? 1 : 0) != 0;
     theme_overrides_load();
     cursor_set_load(settings_get("cursor"));
     if (!boot_safe_mode && th) {
@@ -123,6 +130,12 @@ void settings_capture(void) {
     snprintf(b, sizeof b, "%d", audio_fmt_rate); settings_set("sound_rate", b);
     snprintf(b, sizeof b, "%d", audio_fmt_bits); settings_set("sound_bits", b);
     snprintf(b, sizeof b, "%d", dark_mode ? 1 : 0); settings_set("dark", b);
+    settings_set("transparency", theme_transparency ? "1" : "0");
+    snprintf(b, sizeof b, "%d", tts_settings.voice); settings_set("tts_voice", b);
+    snprintf(b, sizeof b, "%d", tts_settings.rate); settings_set("tts_rate", b);
+    snprintf(b, sizeof b, "%d", tts_settings.pitch); settings_set("tts_pitch", b);
+    snprintf(b, sizeof b, "%d", tts_settings.volume); settings_set("tts_volume", b);
+    settings_set("tts_narrator", tts_narrator ? "1" : "0");
     settings_set("cursor", cursor_set_active());
     settings_set("password", user_password);
     { extern bool adblock_enabled; settings_set("adblock", adblock_enabled ? "1" : "0"); }

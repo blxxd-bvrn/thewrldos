@@ -56,6 +56,7 @@ void mediaplayer_open(const char *path);
 bool mediaplayer_is_playing(void);
 const char *mediaplayer_current_track(void);
 void moviemaker_open(const char *path);           /* WRLD Movie Maker: .wmm project or media to import */
+void speech_open(const char *arg);                /* Text to Speech: speak text or export WAV */
 void demo3d_open(void);                    /* WRLD 3D: the 3D engine's test */   /* NULL: My Music */
 void imageview_open(const char *path);
 /* Administrative Tools (src/apps/admin) and Character Map */

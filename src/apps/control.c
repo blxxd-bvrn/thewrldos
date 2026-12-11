@@ -9,6 +9,7 @@
 #include "disk.h"
 #include "net.h"
 #include "audio.h"
+#include "tts.h"
 
 static void cp_refresh_theme(void *arg);
 
@@ -95,12 +96,15 @@ static void cp_go(cp_t *c, const char *page, bool push) {
     c->win->dirty = true;
 }
 
+static inline bool cp_is_dark_bg(uint32_t bg) {
+    return (C_R(bg) * 299 + C_G(bg) * 587 + C_B(bg) * 114) / 1000 < 128;
+}
 #define TOP_H 40
 #define NAV_W 200
 #define W7_HEAD (T.link_head)
-#define W7_GREEN (dark_mode ? HEX(0x7CE07C) : HEX(0x1C7A1C))
+#define W7_GREEN (cp_is_dark_bg(T.window_bg) ? (T.high_contrast ? T.link_head : HEX(0x7CE07C)) : HEX(0x1C7A1C))
 #define W7_LINK (T.link)
-#define W7_TEXT (mix(T.text, T.window_bg, 55))
+#define W7_TEXT (T.high_contrast ? T.text : mix(T.text, T.window_bg, 55))
 
 /* ---------------- chrome ---------------- */
 static void round_nav_button(window_t *w, canvas_t *s, int x, int y, bool back, bool enabled, bool *clicked) {
@@ -233,32 +237,15 @@ static void heading(canvas_t *s, int x, int y, const char *t, const char *sub) {
     if (sub) draw_text_wrapped(s, FONT_UI, x, y + 30, s->w - x - 30, sub, W7_TEXT, 2);
 }
 void style_create_from(int base) {
-    char path[200], name[48];
-    for (int k = 1; k < 100; k++) {
-        snprintf(name, sizeof name, "My Style %d", k);
-        snprintf(path, sizeof path, STYLE_DIR "\\%s.wrldstyle", name);
-        if (!vfs_resolve(path, NULL)) break;
-    }
-    char body[1400];
-    snprintf(body, sizeof body,
-        "; %s - a THE WRLD OS visual style based on \"%s\".\r\n"
-        "; Every value not listed here comes from the Base style. Remove the ';' in\r\n"
-        "; front of a line and change the colour, save, then pick the style in\r\n"
-        "; Control Panel > Personalization (or double-click this file).\r\n\r\n"
-        "[Style]\r\nName=%s\r\nBase=%s\r\nDescription=My own visual style.\r\n\r\n"
-        "[Colors]\r\n; title_top=#2E82F8\r\n; title_mid=#0A5BE6\r\n; title_bot=#0049D0\r\n; tb_top=#2A66E0\r\n; tb_bot=#1C47B8\r\n"
-        "; start_top=#3C9C3C\r\n; start_bot=#2D7A2D\r\n; select=#316AC5\r\n; desktop_bg=#3A6EA5\r\n"
-        "; glass=#74B8FC\r\n; glass_alpha=105\r\n",
-        name, style_file(base), name, style_file(base));
-    vfs_mkdir_p(STYLE_DIR);
-    if (vfs_write_file(path, body, strlen(body))) { styles_load(); notepad_open(path); }
+    char path[200];
+    if (wrldstyle_create_file(base, path, sizeof path)) notepad_open(path);
 }
 /* a style's 120x80 preview (its wallpaper, a window, a taskbar). Rendering one
  * means rescaling a full-size wallpaper, so previews are kept until something
- * they show changes: the style files or colour overrides, hue, tone, dark mode
- * or how wallpapers are fitted. */
+ * they show changes: the style files or colour overrides, hue, tone, dark mode,
+ * transparency, or how wallpapers are fitted. */
 #define THUMB_CACHE 32
-typedef struct { canvas_t *c; int id, hue, sat, light, fit; bool dark; uint32_t gen; } thumb_t;
+typedef struct { canvas_t *c; int id, hue, sat, light, fit; bool dark, trans; uint32_t gen; } thumb_t;
 static thumb_t thumb_cache[THUMB_CACHE], big_cache[THUMB_CACHE];
 /* a preview of style id at w x h; 120x80 (the Personalization grid) and one
  * larger size (Setup's big preview) are cached separately */
@@ -266,15 +253,15 @@ canvas_t *cp_theme_preview(int id, int hue, int pw, int ph) {
     thumb_t *e = &(pw == 120 && ph == 80 ? thumb_cache : big_cache)[id % THUMB_CACHE];
     if (e->c && (e->c->w != pw || e->c->h != ph)) { canvas_free(e->c); e->c = NULL; }
     if (e->c && e->id == id && e->hue == hue && e->sat == theme_sat && e->light == theme_light &&
-        e->fit == wallpaper_fit && e->dark == dark_mode && e->gen == theme_generation)
+        e->fit == wallpaper_fit && e->dark == dark_mode && e->trans == theme_transparency && e->gen == theme_generation)
         return e->c;
     if (!e->c) e->c = canvas_new(pw, ph);
     canvas_t *pre = e->c;
     if (!pre) return NULL;
     theme_t save = T;
     theme_compute(id, hue, &T);
-    gfx_clear(pre, id == THEME_OLIVE ? HEX(0x6E7F48) : id == THEME_SILVER ? HEX(0x8A90A8) : HEX(0x3A6EA5));
-    int wp = id == THEME_CLASSIC ? wallpaper_count - 1 : 0;
+    gfx_clear(pre, T.desktop_bg ? T.desktop_bg : (id == THEME_OLIVE ? HEX(0x6E7F48) : id == THEME_SILVER ? HEX(0x8A90A8) : HEX(0x3A6EA5)));
+    int wp = (id == THEME_CLASSIC || T.high_contrast) ? wallpaper_count - 1 : 0;
     for (int j = 0; style_wallpaper(id)[0] && j < wallpaper_count; j++) if (!strcasecmp(wallpaper_names[j], style_wallpaper(id))) wp = j;
     wallpaper_render(pre, wp);
     /* a window and a taskbar drawn at their real size, so a big preview stays crisp */
@@ -296,7 +283,7 @@ canvas_t *cp_theme_preview(int id, int hue, int pw, int ph) {
     else { fill_rect(pre, 2, ty + 1, sw - 4, tbh - 2, T.face); bevel(pre, 2, ty + 1, sw - 4, tbh - 2, true); }
     T = save;
     e->id = id; e->hue = hue; e->sat = theme_sat; e->light = theme_light;
-    e->fit = wallpaper_fit; e->dark = dark_mode; e->gen = theme_generation;
+    e->fit = wallpaper_fit; e->dark = dark_mode; e->trans = theme_transparency; e->gen = theme_generation;
     return pre;
 }
 void cp_theme_thumb(canvas_t *s, int x, int y, int id, int hue, bool sel) {
@@ -331,15 +318,27 @@ static void page_personalization(window_t *w, cp_t *c, int ox, int oy) {
     draw_text(s, FONT_UI_BOLD, ox + 20, y, "Visual styles", T.text);
     {
         bool dm = dark_mode;
-        int dmx = ox + 20 + text_width(FONT_UI_BOLD, "Visual styles") + 24;
+        int dmx = ox + 20 + text_width(FONT_UI_BOLD, "Visual styles") + 16;
         if (ui_checkbox(w, dmx, y - 1, "Dark mode", &dm) && dm != dark_mode) {
             dark_mode = dm; theme_apply(theme_id, theme_hue);
             wm_defer(cp_refresh_theme, NULL);      /* repaint after this paint pass */
             settings_save();
         }
+        bool tr = theme_transparency;
+        int trx = dmx + 88;
+        if (ui_checkbox(w, trx, y - 1, "Transparency", &tr) && tr != theme_transparency) {
+            theme_transparency = tr; theme_generation++;
+            wm_defer(cp_refresh_theme, NULL);
+            settings_save();
+        }
     }
-    if (ui_link(w, s->w - 330, y, FONT_UI, "Create a style...", W7_LINK)) style_create_from(theme_id);
-    if (ui_link(w, s->w - 210, y, FONT_UI, "Open the Themes folder", W7_LINK)) explorer_open(STYLE_DIR);
+    {
+        const char *l1 = "Create a style...", *l2 = "Themes folder";
+        int w2 = text_width(FONT_UI, l2), w1 = text_width(FONT_UI, l1);
+        int x2 = s->w - 20 - w2, x1 = x2 - 14 - w1;
+        if (ui_link(w, x1, y, FONT_UI, l1, W7_LINK)) style_create_from(theme_id);
+        if (ui_link(w, x2, y, FONT_UI, l2, W7_LINK)) explorer_open(STYLE_DIR);
+    }
     y += 22;
     int n = THEME_COUNT, per = 8, pages = (n + per - 1) / per;
     if (c->style_page >= pages) c->style_page = 0;
@@ -699,7 +698,11 @@ static void page_effects(window_t *w, cp_t *c, int ox, int oy) {
     heading(s, ox + 20, oy + 16, "Choose your visual effects", "Animations follow your visual style and never pause mouse or keyboard handling.");
     int x = ox + 24, y = oy + 88, width = s->w - x - 28;
     if (ui_checkbox(w, x, y, "Enable visual animations", &wm_animations)) { wm_effects_changed(); settings_save(); }
-    y += 42;
+    y += 28;
+    if (ui_checkbox(w, x, y, "Enable Aero glass transparency (frames, taskbar, Start menu and sidebar)", &theme_transparency)) {
+        theme_generation++; wm_redraw_all(); settings_save();
+    }
+    y += 38;
     static const char *windows[] = { "None (instant)", "Border scale (Windows XP)", "Aero fade (Vista / 7)" };
     static const char *menus[] = { "None (instant)", "Slide", "Fade" };
     draw_text(s, FONT_UI_BOLD, x, y + 4, "Windows", T.text);
@@ -1188,6 +1191,7 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
             y += 30;
         }
         if (ui_button(w, R(s->w - 110, y, 80, 24), "Stop")) audio_stop_all();
+        if (ui_button(w, R(ox + 40, y, 148, 24), "Text to Speech...")) speech_open(NULL);
         y += 40;
     }
     y += 10;
@@ -1328,20 +1332,33 @@ static void page_fonts(window_t *w, cp_t *c, int ox, int oy) {
 static void page_ease(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
     heading(s, ox + 20, oy + 16, "Make your computer easier to use", NULL);
-    int y = oy + 70;
+    int y = oy + 68;
     draw_icon(s, ICON_CP_EASE, 48, ox + 24, y);
-    draw_text(s, FONT_UI_BOLD, ox + 84, y + 4, "Quick access to common tools", T.text);
-    if (ui_button(w, R(ox + 84, y + 26, 190, 26), "Use high-contrast Classic style")) { theme_apply(THEME_CLASSIC, 0); wm_redraw_all(); }
-    if (ui_button(w, R(ox + 284, y + 26, 160, 26), "Restore Luna (Blue)")) { theme_apply(THEME_LUNA_BLUE, 0); wm_redraw_all(); }
-    y += 80;
+    draw_text(s, FONT_UI_BOLD, ox + 84, y + 2, "High Contrast themes", T.text);
+    if (ui_button(w, R(ox + 84, y + 22, 134, 24), "High Contrast Black")) { theme_apply(THEME_HC_BLACK, 0); wallpaper_id = wallpaper_count - 1; shell_wallpaper_changed(); settings_save(); wm_redraw_all(); }
+    if (ui_button(w, R(ox + 224, y + 22, 134, 24), "High Contrast White")) { theme_apply(THEME_HC_WHITE, 0); wallpaper_id = wallpaper_count - 1; shell_wallpaper_changed(); settings_save(); wm_redraw_all(); }
+    if (ui_button(w, R(ox + 364, y + 22, 118, 24), "High Contrast #1")) { theme_apply(THEME_HC_1, 0); wallpaper_id = wallpaper_count - 1; shell_wallpaper_changed(); settings_save(); wm_redraw_all(); }
+    if (ui_button(w, R(ox + 84, y + 52, 118, 24), "High Contrast #2")) { theme_apply(THEME_HC_2, 0); wallpaper_id = wallpaper_count - 1; shell_wallpaper_changed(); settings_save(); wm_redraw_all(); }
+    if (ui_button(w, R(ox + 208, y + 52, 150, 24), "Restore Luna (Blue)")) { theme_apply(THEME_LUNA_BLUE, 0); wallpaper_id = 0; shell_wallpaper_changed(); settings_save(); wm_redraw_all(); }
+    y += 92;
+
+    draw_text(s, FONT_UI_BOLD, ox + 84, y, "Text to Speech and Narrator", T.text); y += 22;
+    if (ui_button(w, R(ox + 84, y, 166, 24), "Open Text to Speech...")) speech_open(NULL);
+    bool nar = tts_narrator;
+    if (ui_checkbox(w, ox + 262, y + 4, "Narrator (read window titles aloud)", &nar) && nar != tts_narrator) {
+        tts_narrator = nar; settings_save();
+        if (tts_narrator) tts_speak("Narrator enabled.", &tts_settings);
+    }
+    y += 38;
+
     if (ui_link(w, ox + 84, y, FONT_UI, "Make the mouse easier to use (slower pointer, slower double-click)", W7_LINK)) { mouse_speed = 3; wm_dblclick_ms = 700; }
-    y += 24;
-    if (ui_link(w, ox + 84, y, FONT_UI, "Turn off unnecessary animations", W7_LINK)) { wm_animations = false; wm_effects_changed(); settings_save(); }
-    if (ui_link(w, ox + 84, y + 24, FONT_UI, "Choose individual visual effects...", W7_LINK)) cp_go(c, "effects", true);
-    y += 24;
-    y += 24;
+    y += 22;
+    if (ui_link(w, ox + 84, y, FONT_UI, "Turn off unnecessary animations and transparency", W7_LINK)) { wm_animations = false; theme_transparency = false; theme_generation++; wm_effects_changed(); settings_save(); }
+    y += 22;
+    if (ui_link(w, ox + 84, y, FONT_UI, "Choose individual visual effects...", W7_LINK)) cp_go(c, "effects", true);
+    y += 22;
     if (ui_link(w, ox + 84, y, FONT_UI, "Show seconds and 24-hour time in the taskbar", W7_LINK)) { show_seconds = true; clock_24h = true; wm_need_redraw = true; }
-    y += 40;
+    y += 32;
     draw_text(s, FONT_UI_BOLD, ox + 84, y, "Use the computer without a mouse", T.text); y += 22;
     {   extern bool mouse_keys_on; extern void mousekeys_set(bool on);
         bool mk = mouse_keys_on;

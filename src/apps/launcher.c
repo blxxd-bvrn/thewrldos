@@ -26,6 +26,7 @@ const app_info_t app_table[] = {
     { "sentinel", "WRLD Sentinel", "A first-person maze shooter", ICON_FPS },
     { "wmplayer", "THE WRLD Media Player", "Play music and sounds", ICON_MEDIA_PLAYER },
     { "moviemaker", "WRLD Movie Maker", "Edit videos, audio, titles and effects", ICON_MEDIA_PLAYER },
+    { "speech", "Text to Speech", "Read text aloud with speech synthesis", ICON_CP_SOUND },
     { "wrld3d", "WRLD 3D", "Test the 3D engine", ICON_CP_DISPLAY },
     { "logonthemer", "Logon Skin Themer", "Choose the look of the welcome screen", ICON_CP_APPEARANCE },
     { "logonmaker", "Logon Skin Maker", "Make your own welcome screen skin", ICON_CP_APPEARANCE },
@@ -52,6 +53,7 @@ static const struct { const char *alias, *id; } app_aliases[] = {
     { "regedt32", "regedit" }, { "dfrgui", "defrag" }, { "dfrg", "defrag" }, { "schtasks", "taskschd" }, { "tasksched", "taskschd" },
     { "memdiag", "mdsched" }, { "sysrestore", "rstrui" }, { "restore", "rstrui" }, { "systemconfig", "msconfig" },
     { "cleanup", "cleanmgr" }, { "diskpart", "diskmgmt" }, { "policy", "gpedit" },
+    { "tts", "speech" }, { "narrator", "speech" }, { "say", "speech" },
 };
 static const char *app_canon(const char *name, char *buf, int cap) {
     strlcpy(buf, name, cap);
@@ -96,6 +98,7 @@ void app_launch(const char *name, const char *arg) {
     else if (!strcasecmp(name, "sentinel")) sentinel_open();
     else if (!strcasecmp(name, "wmplayer") || !strcasecmp(name, "mediaplayer") || !strcasecmp(name, "wmplayer.exe")) mediaplayer_open(arg);
     else if (!strcasecmp(name, "moviemaker") || !strcasecmp(name, "wmm") || !strcasecmp(name, "moviemk")) moviemaker_open(arg);
+    else if (!strcasecmp(name, "speech") || !strcasecmp(name, "tts") || !strcasecmp(name, "narrator")) speech_open(arg);
     else if (!strcasecmp(name, "wrld3d") || !strcasecmp(name, "3d")) demo3d_open();
     else if (!strcasecmp(name, "logonthemer") || !strcasecmp(name, "logonskins")) logonthemer_open();
     else if (!strcasecmp(name, "logonmaker")) logonmaker_open(arg);

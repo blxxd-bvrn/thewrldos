@@ -12,6 +12,7 @@
 #include "disk.h"
 #include "net.h"
 #include "audio.h"
+#include "tts.h"
 
 typedef struct { console_t *in, *out, *err; } io_t;
 
@@ -396,13 +397,63 @@ static int b_guiprof(const char *cwd, int argc, char **argv, io_t *io) {
     out_s(io, gui_profile ? "Painting times are logged every 2 seconds (serial port and the boot log).\n" : "Painting times are not logged.\n");
     return 0;
 }
+static int b_say(const char *cwd, int argc, char **argv, io_t *io) {
+    (void)cwd;
+    if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
+        out_s(io, "usage: say [-v 0..3] [-r 50..200] [-p 50..200] [-o file.wav] <text...>\n"
+                  "       say --voices    list available voices\n"
+                  "       say --stop      stop speaking\n");
+        return 0;
+    }
+    if (!strcmp(argv[1], "--voices")) {
+        for (int i = 0; i < tts_voice_count(); i++)
+            out_f(io, "  %d  %s%s\n", i, tts_voice_name(i), i == tts_settings.voice ? " (default)" : "");
+        return 0;
+    }
+    if (!strcmp(argv[1], "--stop")) { tts_stop(); return 0; }
+    tts_opts_t o = tts_settings;
+    const char *wav_out = NULL;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-') {
+        if (!strcmp(argv[i], "-v") && i + 1 < argc) { o.voice = atoi(argv[++i]); i++; }
+        else if (!strcmp(argv[i], "-r") && i + 1 < argc) { o.rate = atoi(argv[++i]); i++; }
+        else if (!strcmp(argv[i], "-p") && i + 1 < argc) { o.pitch = atoi(argv[++i]); i++; }
+        else if (!strcmp(argv[i], "-o") && i + 1 < argc) { wav_out = argv[++i]; i++; }
+        else break;
+    }
+    char msg[512]; int pos = 0; msg[0] = 0;
+    for (; i < argc && pos < (int)sizeof msg - 2; i++) {
+        if (pos) msg[pos++] = ' ';
+        int n = snprintf(msg + pos, sizeof msg - pos, "%s", argv[i]);
+        if (n > 0) pos += MIN(n, (int)sizeof msg - pos - 1);
+    }
+    if (!msg[0]) { err_f(io, "say: no text given\n"); return 1; }
+    if (wav_out) {
+        char full[256];
+        if (isalpha((unsigned char)wav_out[0]) && wav_out[1] == ':') strlcpy(full, wav_out, sizeof full);
+        else path_join(full, sizeof full, cwd, wav_out);
+        if (!tts_save_wav(full, msg, &o)) { err_f(io, "say: could not write %s\n", full); return 1; }
+        out_f(io, "Saved spoken audio to %s\n", full);
+        return 0;
+    }
+    if (!audio_present()) { err_f(io, "say: no sound device (use -o file.wav to export)\n"); return 1; }
+    if (!tts_speak(msg, &o)) { err_f(io, "say: synthesis failed\n"); return 1; }
+    return 0;
+}
 static int b_theme(const char *cwd, int argc, char **argv, io_t *io) {
     if (argc < 2 || !strcmp(argv[1], "list")) {
         styles_load();
-        out_f(io, "Current style: %s, hue %d, saturation %d, lightness %d\n\nVisual styles (" STYLE_DIR "\\*.wrldstyle):\n", style_name(theme_id), theme_hue, theme_sat, theme_light);
-        for (int i = 0; i < THEME_COUNT; i++) out_f(io, "  %c %-18s %s\n", i == theme_id ? '*' : ' ', style_file(i), style_desc(i));
-        out_s(io, "\nusage: theme STYLE [HUE 0-359]   e.g. theme aero, theme plex 200, theme \"Luna Blue\"\n"
-                  "       theme saturation -100..100   theme lightness -60..60\n");
+        out_f(io, "Current style: %s, hue %d, saturation %d, lightness %d, transparency %s\n\nVisual styles (" STYLE_DIR "\\*.wrldstyle):\n",
+              style_name(theme_id), theme_hue, theme_sat, theme_light, theme_transparency ? "on" : "off");
+        for (int i = 0; i < THEME_COUNT; i++) out_f(io, "  %c %-20s %s\n", i == theme_id ? '*' : ' ', style_file(i), style_desc(i));
+        out_s(io, "\nusage: theme STYLE [HUE 0-359]   e.g. theme aero, theme \"High Contrast Black\"\n"
+                  "       theme saturation -100..100   theme lightness -60..60   theme transparency on|off\n");
+        return 0;
+    }
+    if (argc > 2 && !strcasecmp(argv[1], "transparency")) {
+        theme_transparency = !strcasecmp(argv[2], "on") || !strcmp(argv[2], "1");
+        theme_generation++; wm_redraw_all(); settings_save();
+        out_f(io, "Transparency %s\n", theme_transparency ? "on" : "off");
         return 0;
     }
     if (argc > 2 && (!strcasecmp(argv[1], "saturation") || !strcasecmp(argv[1], "lightness"))) {
@@ -520,7 +571,7 @@ static const struct { const char *name; shcmd_fn fn; } cmds[] = {
     { "uname", b_uname }, { "ver", b_ver }, { "whoami", b_whoami }, { "hostname", b_hostname },
     { "ipconfig", b_ipconfig }, { "ifconfig", b_ipconfig }, { "ping", b_ping }, { "nslookup", b_nslookup },
     { "wget", b_wget }, { "curl", b_wget }, { "sha256sum", b_sha256sum }, { "js", b_js }, { "display", b_display },
-    { "play", b_play }, { "volume", b_volume }, { "sndinfo", b_sndinfo }, { "ps", b_ps }, { "tasklist", b_ps }, { "lxthreads", b_lxthreads },
+    { "play", b_play }, { "say", b_say }, { "volume", b_volume }, { "sndinfo", b_sndinfo }, { "ps", b_ps }, { "tasklist", b_ps }, { "lxthreads", b_lxthreads },
     { "kill", b_kill }, { "taskkill", b_kill }, { "free", b_free }, { "mem", b_free }, { "sync", b_sync },
     { "uptime", b_uptime }, { "dmesg", b_dmesg }, { "beep", b_beep }, { "mount", b_mount }, { "hdiutil", b_hdiutil },
     { "open", b_open }, { "start", b_open },

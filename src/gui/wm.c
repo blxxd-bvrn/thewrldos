@@ -5,6 +5,7 @@
 #include "wm.h"
 #include "animation.h"
 #include "usb.h"
+#include "tts.h"
 
 #define MAX_WIN 64
 static window_t *wins[MAX_WIN];
@@ -119,6 +120,7 @@ static void set_active(window_t *w) {
     wm_active = w;
     if (old && wm_alive(old)) { old->ui.focus = old->ui.focus; if (old->activate) old->activate(old, false); old->dirty = true; }
     if (w && w->activate) w->activate(w, true);
+    if (w && tts_narrator && !(w->flags & WF_POPUP) && w->title[0]) tts_narrate(w->title);
     wm_need_redraw = true;
 }
 static window_t *modal_child(window_t *w) {

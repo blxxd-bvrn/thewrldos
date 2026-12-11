@@ -8,6 +8,7 @@ theme_t T;
 int theme_id = THEME_LUNA_BLUE, theme_hue = 0;
 int theme_sat, theme_light;
 bool dark_mode;
+bool theme_transparency = true;
 
 /* ---------- advanced colour overrides ----------
  * A small binary file in the system config directory holds the user's
@@ -135,174 +136,20 @@ static void apply_dark(theme_t *t) {
     if (t->renderer == RENDER_AERO) { t->glass_alpha = MAX(t->glass_alpha, 135); t->iglass_alpha = MAX(t->iglass_alpha, 105); }
 }
 
-/* built-in fallback (safe mode, or when the style files are missing) */
-static void make_classic(theme_t *t) {
-    memset(t, 0, sizeof *t);
-    t->classic = true; t->renderer = RENDER_CLASSIC;
-    t->title_h = 22; t->border = 4; t->cap_btn = 16; t->menubar_h = 19; t->taskbar_h = 28;
-    t->face = HEX(0xD4D0C8); t->face_dark = HEX(0x808080); t->face_light = WHITE;
-    t->window_bg = WHITE; t->text = BLACK; t->gray_text = HEX(0x808080);
-    t->title_top = HEX(0x0A246A); t->title_bot = HEX(0xA6CAF0);
-    t->ititle_top = HEX(0x808080); t->ititle_bot = HEX(0xC0C0C0);
-    t->title_text = WHITE; t->ititle_text = HEX(0xD4D0C8);
-    t->select = HEX(0x0A246A); t->select_text = WHITE; t->hot = HEX(0x0A246A); t->hot_text = WHITE;
-    t->tb_text = BLACK; t->tray_text = BLACK; t->tbtn_text = BLACK; t->start_text = BLACK;
-    t->sm_head_top = HEX(0x000080); t->sm_head_bot = HEX(0x1084D0); t->sm_head_text = WHITE;
-    t->sm_left = HEX(0xD4D0C8); t->sm_right = HEX(0xD4D0C8);
-    t->pane_top = HEX(0xD4D0C8); t->pane_bot = HEX(0xD4D0C8); t->pane_head_top = HEX(0x0A246A); t->pane_head_bot = HEX(0x0A246A);
-    t->pane_head_text = WHITE; t->pane_body = HEX(0xFFFFFF); t->pane_link = HEX(0x0000CC);
-    t->link = HEX(0x0000CC); t->link_head = HEX(0x006000);
-    t->desktop_bg = HEX(0x3A6EA5);
-    t->menu_bg = HEX(0xD4D0C8); t->menu_border = HEX(0x808080);
-    t->btn_focus = BLACK;
-}
-
-
-/* ---------------- .wrldstyle files ---------------- */
-#define F(n, k, sh) { #n, offsetof(theme_t, n), k, sh }
-static const struct { const char *name; uint16_t off; char kind; bool shift; } fields[] = {
-    F(title_h, 'i', 0), F(border, 'i', 0), F(cap_btn, 'i', 0), F(menubar_h, 'i', 0), F(taskbar_h, 'i', 0),
-    F(glass_alpha, 'i', 0), F(iglass_alpha, 'i', 0), F(glass_blur, 'i', 0), F(glass, 'c', 1), F(iglass, 'c', 1),
-    F(face, 'c', 0), F(face_dark, 'c', 0), F(face_light, 'c', 0), F(window_bg, 'c', 0), F(text, 'c', 0), F(gray_text, 'c', 0),
-    F(select, 'c', 1), F(select_text, 'c', 0), F(hot, 'c', 1), F(hot_text, 'c', 0),
-    F(title_hi, 'c', 1), F(title_top, 'c', 1), F(title_mid, 'c', 1), F(title_bot, 'c', 1),
-    F(ititle_hi, 'c', 1), F(ititle_top, 'c', 1), F(ititle_mid, 'c', 1), F(ititle_bot, 'c', 1),
-    F(title_text, 'c', 0), F(title_shadow, 'c', 1), F(ititle_text, 'c', 1),
-    F(frame_out, 'c', 1), F(frame_mid, 'c', 1), F(frame_in, 'c', 1), F(iframe_out, 'c', 1), F(iframe_mid, 'c', 1), F(iframe_in, 'c', 1),
-    F(cap_top, 'c', 1), F(cap_bot, 'c', 1), F(cap_border, 'c', 0), F(cap_glyph, 'c', 0), F(close_top, 'c', 0), F(close_bot, 'c', 0),
-    F(tb_hi, 'c', 1), F(tb_top, 'c', 1), F(tb_mid, 'c', 1), F(tb_bot, 'c', 1), F(tb_text, 'c', 0),
-    F(tray_hi, 'c', 1), F(tray_top, 'c', 1), F(tray_bot, 'c', 1), F(tray_border, 'c', 1), F(tray_text, 'c', 0),
-    F(start_hi, 'c', 0), F(start_top, 'c', 0), F(start_bot, 'c', 0), F(start_text, 'c', 0), F(start_shadow, 'c', 0),
-    F(tbtn_top, 'c', 1), F(tbtn_bot, 'c', 1), F(tbtn_border, 'c', 1), F(tbtn_act_top, 'c', 1), F(tbtn_act_bot, 'c', 1), F(tbtn_text, 'c', 0), F(tbtn_hot, 'c', 1),
-    F(sm_head_top, 'c', 1), F(sm_head_bot, 'c', 1), F(sm_head_text, 'c', 0), F(sm_border, 'c', 1), F(sm_left, 'c', 0), F(sm_left_text, 'c', 0),
-    F(sm_right, 'c', 1), F(sm_right_line, 'c', 1), F(sm_right_text, 'c', 0), F(sm_foot_top, 'c', 1), F(sm_foot_bot, 'c', 1), F(sm_accent, 'c', 0), F(sm_foot_text, 'c', 0),
-    F(btn_border, 'c', 1), F(btn_top, 'c', 0), F(btn_bot, 'c', 0), F(btn_hot_a, 'c', 0), F(btn_hot_b, 'c', 0), F(btn_focus, 'c', 1),
-    F(sb_track, 'c', 0), F(sb_thumb_top, 'c', 1), F(sb_thumb_bot, 'c', 1), F(sb_border, 'c', 1), F(check, 'c', 1),
-    F(pane_top, 'c', 1), F(pane_bot, 'c', 1), F(pane_head_top, 'c', 0), F(pane_head_bot, 'c', 1), F(pane_head_text, 'c', 1), F(pane_body, 'c', 1), F(pane_link, 'c', 1),
-    F(link, 'c', 0), F(link_head, 'c', 0), F(desktop_bg, 'c', 1), F(menu_bg, 'c', 0), F(menu_border, 'c', 0),
-};
-typedef struct { char file[64], name[48], desc[160], wallpaper[24]; theme_t base; } style_t;
-static style_t styles[24];
-static int nstyles;
-static const char *builtin_files[THEME_BUILTIN] = { "Luna Blue", "Olive Green", "Silver", "WRLD Classic", "Aero", "Plex", "Vista Aero", "Royale", "Metro" };
-
-static uint32_t parse_color(const char *v) {
-    while (*v == ' ') v++;
-    if (!strncasecmp(v, "none", 4)) return 0;
-    if (*v == '#') v++;
-    uint32_t c = strtoul(v, NULL, 16);
-    return strlen(v) > 6 && isxdigit(v[6]) ? c : (0xFF000000u | c);
-}
-static bool parse_style(const char *file, theme_t *t, style_t *meta, int depth) {
-    char path[160]; snprintf(path, sizeof path, STYLE_DIR "\\%s.wrldstyle", file);
-    uint32_t len;
-    char *txt = (char *)vfs_read_file(path, &len);
-    if (!txt) return false;
-    /* "Base=" is applied first, wherever it appears, so the file's own values win */
-    for (char *bl = txt; (bl = strstr(bl, "Base")); bl++) {
-        if (bl != txt && bl[-1] != '\n') continue;
-        char *q = bl + 4; while (*q == ' ') q++;
-        if (*q != '=') continue;
-        q++; while (*q == ' ') q++;
-        char base[64]; int k = 0; while (*q && *q != '\r' && *q != '\n' && *q != ';' && k < 63) base[k++] = *q++;
-        while (k && base[k - 1] == ' ') k--;
-        base[k] = 0;
-        if (depth < 4 && base[0] && strcasecmp(base, file)) parse_style(base, t, NULL, depth + 1);
-        break;
-    }
-    for (char *line = txt; *line;) {
-        char *e = line; while (*e && *e != '\n') e++;
-        char save = *e; *e = 0;
-        char *cr = strchr(line, '\r'); if (cr) *cr = 0;
-        while (*line == ' ' || *line == '\t') line++;
-        char *eq = strchr(line, '=');
-        if (eq && *line != ';' && *line != '[') {
-            *eq = 0; char *k = line, *v = eq + 1;
-            for (char *q = eq - 1; q >= k && (*q == ' ' || *q == '\t'); q--) *q = 0;
-            while (*v == ' ' || *v == '\t') v++;
-            char *sc = strchr(v, ';'); if (sc && v[0] != '#') *sc = 0;
-            if (!strcasecmp(k, "Base")) {}
-            else if (!strcasecmp(k, "Name")) { if (meta) strlcpy(meta->name, v, sizeof meta->name); }
-            else if (!strcasecmp(k, "Description")) { if (meta) strlcpy(meta->desc, v, sizeof meta->desc); }
-            else if (!strcasecmp(k, "Wallpaper")) { if (meta) strlcpy(meta->wallpaper, v, sizeof meta->wallpaper); }
-            else if (!strcasecmp(k, "Renderer"))
-                t->renderer = !strcasecmp(v, "classic") ? RENDER_CLASSIC : !strcasecmp(v, "aero") ? RENDER_AERO : !strcasecmp(v, "plex") ? RENDER_PLEX : !strcasecmp(v, "metro") ? RENDER_METRO : RENDER_LUNA;
-            else for (unsigned i = 0; i < ARRAY_LEN(fields); i++) if (!strcasecmp(k, fields[i].name)) {
-                if (fields[i].kind == 'i') *(int *)((uint8_t *)t + fields[i].off) = atoi(v);
-                else *(uint32_t *)((uint8_t *)t + fields[i].off) = parse_color(v);
-                break;
-            }
-        }
-        *e = save; line = *e ? e + 1 : e;
-    }
-    kfree(txt);
-    return true;
-}
-static void sanitize(theme_t *t) {
-    t->classic = t->renderer == RENDER_CLASSIC;
-    t->title_h = CLAMP(t->title_h, 16, 48); t->border = CLAMP(t->border, 1, 12); t->cap_btn = CLAMP(t->cap_btn, 12, t->title_h);
-    t->menubar_h = CLAMP(t->menubar_h, 16, 30); t->taskbar_h = CLAMP(t->taskbar_h, 24, 48);
-    t->glass_alpha = CLAMP(t->glass_alpha, 0, 255); t->iglass_alpha = CLAMP(t->iglass_alpha, 0, 255); t->glass_blur = CLAMP(t->glass_blur, 0, 16);
-    if (!t->sm_right_text) t->sm_right_text = t->classic ? BLACK : HEX(0x00136B);
-    if (!t->sm_left_text) t->sm_left_text = BLACK;
-    if (!t->sb_track) t->sb_track = t->classic ? t->face : HEX(0xF4F3EE);
-    if (!t->sb_thumb_top) t->sb_thumb_top = t->classic ? t->face_light : HEX(0xD8E4FC);
-    if (!t->sb_thumb_bot) t->sb_thumb_bot = t->classic ? t->face : HEX(0xB9CDF5);
-    if (!t->sb_border) t->sb_border = t->classic ? t->face_dark : HEX(0xA9BCE8);
-    if (!t->check) t->check = t->classic ? BLACK : HEX(0x21A121);
-}
-static void add_style(const char *file) {
-    if (nstyles >= (int)ARRAY_LEN(styles)) return;
-    style_t *st = &styles[nstyles];
-    memset(st, 0, sizeof *st);
-    strlcpy(st->file, file, sizeof st->file);
-    strlcpy(st->name, file, sizeof st->name);
-    if (!parse_style(file, &st->base, st, 0)) { make_classic(&st->base); klog("theme: %s.wrldstyle missing, using Classic", file); }
-    sanitize(&st->base);
-    nstyles++;
-}
-void styles_load(void) {
-    nstyles = 0;
-    theme_generation++;
-    for (int i = 0; i < THEME_BUILTIN; i++) add_style(builtin_files[i]);
-    vnode_t *d = vfs_resolve(STYLE_DIR, NULL);
-    if (d) {
-        vfs_sort_children(d);
-        for (vnode_t *n = d->child; n; n = n->next) {
-            if (n->dir || strcasecmp(vfs_ext(n->name), "wrldstyle")) continue;
-            char f[64]; strlcpy(f, n->name, sizeof f); char *dot = strrchr(f, '.'); if (dot) *dot = 0;
-            bool dup = false; for (int i = 0; i < nstyles; i++) if (!strcasecmp(styles[i].file, f)) dup = true;
-            if (!dup) add_style(f);
-        }
-    }
-    if (theme_id >= nstyles) theme_id = THEME_LUNA_BLUE;
-}
-int style_count(void) { if (!nstyles) styles_load(); return nstyles; }
-static style_t *st_get(int i) { if (!nstyles) styles_load(); return &styles[CLAMP(i, 0, nstyles - 1)]; }
-const char *style_name(int i) { return st_get(i)->name; }
-const char *style_file(int i) { return st_get(i)->file; }
-const char *style_desc(int i) { return st_get(i)->desc; }
-const char *style_wallpaper(int i) { return st_get(i)->wallpaper; }
-int style_find(const char *n) {
-    if (!n || !*n) return -1;
-    char f[160]; strlcpy(f, path_basename(n), sizeof f);
-    char *dot = strrchr(f, '.'); if (dot && !strcasecmp(dot, ".wrldstyle")) *dot = 0;
-    if (!strcasecmp(f, "Windows Classic")) strlcpy(f, "WRLD Classic", sizeof f);   /* old name */
-    int cnt = style_count();
-    for (int i = 0; i < cnt; i++) if (!strcasecmp(styles[i].file, f) || !strcasecmp(styles[i].name, f)) return i;
-    for (int i = 0; i < cnt; i++) if (!strncasecmp(styles[i].file, f, strlen(f)) || !strncasecmp(styles[i].name, f, strlen(f))) return i;
-    return -1;
-}
-
+/* Style files (.wrldstyle) are parsed and cataloged in src/wrldstyle/wrldstyle.c. */
 void theme_compute(int id, int hue, theme_t *t) {
     id = CLAMP(id, 0, style_count() - 1);
     hue = ((hue % 360) + 360) % 360;
-    *t = styles[id].base;
+    *t = *wrldstyle_base(id);
     t->id = id;
-    if (dark_mode) apply_dark(t);
-    if (hue || theme_sat || theme_light) for (unsigned i = 0; i < ARRAY_LEN(fields); i++) if (fields[i].shift) {
-        uint32_t *c = (uint32_t *)((uint8_t *)t + fields[i].off);
-        if (*c) *c = color_adjust(hue_shift(*c, hue), theme_sat, theme_light);
+    if (dark_mode && !t->high_contrast) apply_dark(t);
+    if (!t->high_contrast && (hue || theme_sat || theme_light)) {
+        int nf = 0;
+        const wrldstyle_field_t *fields = wrldstyle_fields(&nf);
+        for (int i = 0; i < nf; i++) if (fields[i].shift) {
+            uint32_t *c = (uint32_t *)((uint8_t *)t + fields[i].off);
+            if (*c) *c = color_adjust(hue_shift(*c, hue), theme_sat, theme_light);
+        }
     }
     for (int i = 0; i < NROLES; i++)
         if (role_override[i]) *(uint32_t *)((uint8_t *)t + roles[i].off) = role_override[i];
@@ -361,6 +208,10 @@ rect_t caption_button_rect(rect_t win, int flags, int kind) {
 }
 void draw_glass(canvas_t *c, int x, int y, int w, int h, uint32_t tint, int alpha, int blur) {
     if (w <= 0 || h <= 0) return;
+    if (!theme_transparency) {
+        fill_rect(c, x, y, w, h, tint);
+        return;
+    }
     if (blur > 0) blur_rect(c, x, y, w, h, blur);
     blend_rect(c, x, y, w, h, tint, alpha);
 }
