@@ -542,16 +542,17 @@ static void side_add_cb(void *ctx, int id) {
     if (id >= 1 && id <= ST_N) {
         for (int t = 0, n = 1; t < ST_N; t++) {
             if (sidebar_tiles & TBIT(t)) continue;
-            if (n == id) { sidebar_tiles |= TBIT(t); shell_anim_frame = 0; wm_need_redraw = true; return; }
+            if (n == id) { sidebar_tiles |= TBIT(t); shell_anim_frame = 0; wm_need_redraw = true; settings_save(); return; }
             n++;
         }
     }
 }
 static void side_open_add(int x, int y, int missing) {
+    (void)missing;
     menu_item_t m[ST_N];
     int n = 0;
     for (int t = 0; t < ST_N; t++) if (!(sidebar_tiles & TBIT(t))) { m[n].label = side_tile_name[t]; m[n].id = n + 1; m[n].flags = 0; n++; }
-    if (!n) return;
+    if (!n) { notify_balloon("Sidebar", "Every tile is already shown. Close a tile with the x on its title bar to add it back here."); return; }
     int h = n * 18;
     popup_menu(x, MAX(0, y - h), m, n, side_add_cb, NULL);
 }
@@ -564,6 +565,7 @@ static void side_click(int h) {
     else if (h >= 200 && h < 200 + SIDE_SHORTCUTS) side_shortcut(h - 200);
     else if (h >= 300 && h < 300 + SIDE_QUICK) side_quick_launch(h - 300);
     else if (h == 500) notepad_open(SIDE_MEMO);
+    else if (h == 600) side_open_add(wm_mouse_x, wm_mouse_y, 0);
     else if (h == 800) { extern void mediaplayer_open(const char *); mediaplayer_open(NULL); }
     else if (h == 850) control_open("network");
     else side_search_focus = false;
