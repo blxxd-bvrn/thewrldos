@@ -339,10 +339,13 @@ static int side_body_h(int t) {
 static int side_content_y(void) { return T.renderer == RENDER_PLEX ? 10 : 6 + SIDE_HDR + 8; }
 static void side_colors(uint32_t *top, uint32_t *bot, uint32_t *text, uint32_t *dim, uint32_t *hdr1, uint32_t *hdr2) {
     if (T.classic) { *top = *bot = T.face; *text = T.text; *dim = mix(T.text, T.face, 80); *hdr1 = T.face_light; *hdr2 = T.face; }
-    else if (T.renderer == RENDER_PLEX) {
-        *top = HEX(0xDCEFF7); *bot = HEX(0x8FB9D2);
-        *text = HEX(0x173B5C); *dim = HEX(0x4B6B83);
-        *hdr1 = HEX(0xB9D9E9); *hdr2 = HEX(0x8FB9D2);
+    else if (T.renderer == RENDER_PLEX || T.renderer == RENDER_AERO) {
+        /* Plex matches its taskbar. Aero has the Vista/7 sidebar's darker,
+         * slightly green-gray glass instead of a pale blue panel. */
+        *top = T.renderer == RENDER_AERO ? HEX(0x43554F) : T.tb_hi;
+        *bot = T.renderer == RENDER_AERO ? HEX(0x1D2C28) : T.tb_mid;
+        *text = WHITE; *dim = T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : HEX(0xD2E3F2);
+        *hdr1 = T.title_top; *hdr2 = T.title_bot;
     } else {
         /* the taskbar's own Luna blue, so the panel belongs to the same
          * surface rather than reading as a dark slab */
@@ -352,7 +355,6 @@ static void side_colors(uint32_t *top, uint32_t *bot, uint32_t *text, uint32_t *
     }
 }
 static uint32_t side_bg_at(int y, int h) {
-    if (T.renderer == RENDER_AERO) return mix(T.tb_mid, T.glass, 100);
     uint32_t top, bot, text, dim, h1, h2; side_colors(&top, &bot, &text, &dim, &h1, &h2);
     return mix(top, bot, MIN(255, y * 255 / MAX(1, h)));
 }
@@ -396,13 +398,13 @@ static void side_tile_header(canvas_t *c, int x, int y, int w, int t, int bh) {
     if (T.renderer == RENDER_PLEX) {
         /* Longhorn's sidebar is a continuous translucent panel with simple
          * section titles, rather than a stack of framed gadget windows. */
-        blend_rect(c, x, y + SIDE_TILE_HEAD, w, bh + 1, WHITE, 12);
-        hline(c, x, y + SIDE_TILE_HEAD - 1, w, HEX(0x83ADC4));
-        hline(c, x, y + SIDE_TILE_HEAD, w, HEX(0xE6F4FA));
+        blend_rect(c, x, y + SIDE_TILE_HEAD, w, bh + 1, WHITE, 8);
+        hline(c, x, y + SIDE_TILE_HEAD - 1, w, mix(bot, WHITE, 55));
+        hline(c, x, y + SIDE_TILE_HEAD, w, mix(bot, WHITE, 100));
         draw_icon(c, side_tile_icon[t], 12, x + 2, y + 3);
         const char *title = t == ST_APPS ? "Pinned Programs" : t == ST_SHORTCUTS ? "Favorite Links" : side_tile_name[t];
         draw_text_ellipsis(c, FONT_UI_BOLD, x + 18, y + 3, w - 48, title, text);
-        if (side_hot == 10 + t) fill_rect(c, x + w - 16, y + 3, 13, 13, HEX(0xA9CBDD));
+        if (side_hot == 10 + t) fill_rect(c, x + w - 16, y + 3, 13, 13, mix(bot, WHITE, 60));
         draw_text(c, FONT_UI, x + w - 13, y + 2, "x", side_hot == 10 + t ? text : dim);
         return;
     }
@@ -413,10 +415,10 @@ static void side_tile_header(canvas_t *c, int x, int y, int w, int t, int bh) {
     }
     else if (T.renderer == RENDER_AERO) {
         /* Distinct glazed tile bodies, not opaque cards over the Aero glass. */
-        blend_rect(c, x + 1, y + 1, w - 2, h - 2, T.glass, dark_mode ? 60 : 35);
-        blend_rect(c, x + 1, y + SIDE_TILE_HEAD, w - 2, bh + 1, WHITE, dark_mode ? 12 : 30);
-        blend_rect(c, x + 1, y + 1, w - 2, SIDE_TILE_HEAD - 1, T.tb_mid, 180);
-        text = WHITE; dim = HEX(0xCFDAE8);
+        blend_rect(c, x + 1, y + 1, w - 2, h - 2, bot, dark_mode ? 60 : 35);
+        blend_rect(c, x + 1, y + SIDE_TILE_HEAD, w - 2, bh + 1, WHITE, dark_mode ? 12 : 22);
+        blend_rect(c, x + 1, y + 1, w - 2, SIDE_TILE_HEAD - 1, bot, 180);
+        text = WHITE; dim = HEX(0xD4E0DA);
     } else {
         blend_rect(c, x + 2, y + 2, w, h, BLACK, 30);
         fill_rect(c, x, y, w, h, T.pane_body);
@@ -435,7 +437,7 @@ static void side_tile_header(canvas_t *c, int x, int y, int w, int t, int bh) {
 }
 static void side_bar(canvas_t *c, int x, int y, int w, int pct, uint32_t col, const char *label) {
     uint32_t top, bot, text, dim, h1, h2; side_colors(&top, &bot, &text, &dim, &h1, &h2);
-    dim = T.renderer == RENDER_AERO ? HEX(0xCFDAE8) : mix(T.text, T.pane_body, 70);
+    dim = T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : T.renderer == RENDER_PLEX ? HEX(0xD2E3F2) : mix(T.text, T.pane_body, 70);
     draw_text(c, FONT_SMALL, x, y, label, dim);
     int by = y + 12;
     fill_round_rect(c, x, by, w, 5, 2, T.renderer == RENDER_AERO ? mix(bot, BLACK, 60) : T.face_dark);
@@ -626,8 +628,8 @@ static void side_paint_tile(canvas_t *c, int t, int ix, int by, int iw) {
     int bh = side_body_h(t);
     side_tile_header(c, ix, by, iw, t, bh);
     int bx = ix + 2, bw = iw - 4, yy = by + SIDE_TILE_HEAD;
-    uint32_t body_text = T.renderer == RENDER_AERO ? WHITE : T.renderer == RENDER_PLEX ? HEX(0x173B5C) : T.text;
-    uint32_t body_dim = T.renderer == RENDER_AERO ? HEX(0xCFDAE8) : T.renderer == RENDER_PLEX ? HEX(0x4B6B83) : mix(T.text, T.pane_body, 70);
+    uint32_t body_text = T.renderer == RENDER_AERO || T.renderer == RENDER_PLEX ? WHITE : T.text;
+    uint32_t body_dim = T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : T.renderer == RENDER_PLEX ? HEX(0xD2E3F2) : mix(T.text, T.pane_body, 70);
     text = body_text; dim = body_dim;
     if (t == ST_CLOCK) {
         rtc_time_t now; rtc_now(&now);
@@ -659,9 +661,11 @@ static void side_paint_tile(canvas_t *c, int t, int ix, int by, int iw) {
         }
     } else if (t == ST_SEARCH) {
         int fw = bw - 8, fy = yy + 3;
-        fill_round_rect(c, bx + 4, fy, fw, 20, 3, T.window_bg);
-        draw_rect(c, bx + 4, fy, fw, 20, side_search_focus ? T.btn_focus : T.face_dark);
-        draw_text_ellipsis(c, FONT_UI, bx + 9, fy + 3, fw - 12, side_query[0] ? side_query : "Search everything...", side_query[0] ? T.text : T.gray_text);
+        bool dark_panel = T.renderer == RENDER_PLEX || T.renderer == RENDER_AERO;
+        fill_round_rect(c, bx + 4, fy, fw, 20, 3, dark_panel ? mix(bot, BLACK, 55) : T.window_bg);
+        draw_rect(c, bx + 4, fy, fw, 20, side_search_focus ? T.btn_focus : dark_panel ? mix(bot, WHITE, 55) : T.face_dark);
+        draw_text_ellipsis(c, FONT_UI, bx + 9, fy + 3, fw - 12, side_query[0] ? side_query : "Search everything...",
+                           side_query[0] ? (dark_panel ? text : T.text) : (dark_panel ? dim : T.gray_text));
         for (int i = 0; i < SIDE_RESULTS; i++) {
             int ry = yy + 27 + i * 16;
             if (side_query[0]) {
@@ -742,26 +746,20 @@ static void side_paint_background(canvas_t *c, int h) {
         fill_rect(c, x, 0, SIDE_W, h, T.face);
         vline(c, x, 0, h, T.face_dark); vline(c, x + 1, 0, h, T.face_light);
     } else if (T.renderer == RENDER_AERO) {
-        /* Aero: blurred wallpaper under a blue glass tint, like the window
-         * frames, then a light darkening so the tile text keeps its contrast. */
-        int gl = (C_R(T.glass) * 30 + C_G(T.glass) * 59 + C_B(T.glass) * 11) / 100;
-        int extra = gl < 100 ? 20 : 65;
-        draw_glass(c, x, 0, SIDE_W, h, T.glass, MAX(30, T.glass_alpha - 20), T.glass_blur);
-        for (int j = 0; j < h; j++) blend_rect(c, x, j, SIDE_W, 1, T.tb_mid, extra + (gl < 100 ? 15 : 35) * j / MAX(1, h));
-        blend_rect(c, x, 0, SIDE_W, 28, WHITE, 18);
+        /* Vista/7: blurred wallpaper under dark green-gray glass, with just
+         * enough light at the top to read as glass rather than a flat slab. */
+        draw_glass(c, x, 0, SIDE_W, h, HEX(0x52675F), MAX(30, T.glass_alpha - 20), T.glass_blur);
+        for (int j = 0; j < h; j++) blend_rect(c, x, j, SIDE_W, 1, mix(top, bot, MIN(255, j * 255 / MAX(1, h))), 150);
+        blend_rect(c, x, 0, SIDE_W, 28, WHITE, 12);
         vline(c, x, 0, h, mix(T.frame_out, WHITE, 35));
-        blend_rect(c, x + 1, 0, 1, h, WHITE, 80);
+        blend_rect(c, x + 1, 0, 1, h, WHITE, 65);
     } else if (T.renderer == RENDER_PLEX) {
-        /* Longhorn Plex: pale aqua glass over the wallpaper, brighter at the
-         * top and settling into blue at the bottom, with a fine inner edge. */
-        for (int j = 0; j < h; j++) {
-            uint32_t col = mix(top, bot, MIN(255, j * 255 / MAX(1, h)));
-            blend_rect(c, x, j, SIDE_W, 1, col, 218);
-        }
-        blend_rect(c, x, 0, SIDE_W, h / 3, WHITE, 16);
-        vline(c, x, 0, h, HEX(0x6E9AB6));
-        vline(c, x + 1, 0, h, HEX(0xE8F6FC));
-        blend_rect(c, x + 2, 0, 1, h, WHITE, 100);
+        /* Plex's sidebar belongs to the same blue surface as its taskbar. */
+        gradient_v3(c, x, 0, SIDE_W, h, top, top, bot, h * 3 / 4);
+        blend_rect(c, x, 0, SIDE_W, h / 3, WHITE, 8);
+        vline(c, x, 0, h, mix(bot, BLACK, 45));
+        vline(c, x + 1, 0, h, mix(top, WHITE, 80));
+        blend_rect(c, x + 2, 0, 1, h, WHITE, 60);
     } else {
         gradient_v3(c, x, 0, SIDE_W, h, top, top, bot, h * 3 / 4);
         vline(c, x, 0, h, T.sm_accent); blend_rect(c, x + 1, 0, 1, h, WHITE, 45);
@@ -839,7 +837,7 @@ static void side_paint_tiles(canvas_t *c, int ix, int iw, int by, int h, uint32_
     }
     if (T.renderer == RENDER_PLEX) {
         int fy = h - 48;
-        hline(c, ix, fy, iw, HEX(0x83ADC4)); hline(c, ix, fy + 1, iw, HEX(0xE6F4FA));
+        hline(c, ix, fy, iw, mix(bot, WHITE, 55)); hline(c, ix, fy + 1, iw, mix(bot, WHITE, 100));
         draw_icon(c, ICON_CP_NETWORK, 12, ix + 3, fy + 10);
         draw_text(c, FONT_UI, ix + 20, fy + 9, "Go Online", side_hot == 850 ? text : dim);
         draw_text(c, FONT_SMALL, ix + 20, fy + 27, netif.link && netif.configured ? "Connected" : "Not connected", dim);
