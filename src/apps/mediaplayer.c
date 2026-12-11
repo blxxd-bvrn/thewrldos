@@ -39,7 +39,7 @@ typedef struct {
  * `abandoned` after every yield before touching the sound again. */
 typedef struct {
     volatile int state;                 /* 0 opening, 1 playable and decoding, 2 finished, 3 failed */
-    volatile bool abandoned, taken;
+    volatile bool abandoned, taken, paused;
     volatile uint32_t ready;
     char path[200];
     sound_t *snd;
@@ -144,6 +144,7 @@ typedef struct {
     float bass_avg; uint32_t last_beat;
     /* video */
     mvid_t *vid; canvas_t *vframe; int vid_track;
+    uint32_t vid_pos;                       /* source frame currently on screen */
     bool seek_drag;
     int lib_sel, lib_scroll, list_sel, list_scroll, lib_view, lib_tree_scroll;
     char lib_filter[64];
@@ -332,6 +333,9 @@ static void decode_task(void *arg) {
         if (++count % 2 == 0) {
             task_yield();
             if (j->abandoned) { job_quit(j, d); return; }
+            /* Pausing must not leave a full-file decode spinning at 100% CPU. */
+            while (j->paused && !j->abandoned) task_sleep(25);
+            if (j->abandoned) { job_quit(j, d); return; }
         }
     }
     mdec_close(d);
@@ -349,6 +353,7 @@ static void close_video(mp_t *m) {
     if (m->vid) { mvid_close(m->vid); m->vid = NULL; }
     if (m->vframe) { canvas_free(m->vframe); m->vframe = NULL; }
     m->vid_track = -1;
+    m->vid_pos = UINT32_MAX;
 }
 static void unload(mp_t *m) {
     drop_job(m);
@@ -397,6 +402,7 @@ static void toggle_play(mp_t *m) {
         if (m->snd) { m->voice = audio_play(m->snd); m->state = m->voice >= 0 ? ST_PLAY : ST_STOP; }
         else if (m->nlist) play_index(m, m->cur < m->nlist ? m->cur : 0);
     }
+    if (m->job) m->job->paused = m->state == ST_PAUSE;
 }
 static void stop(mp_t *m) {
     if (m->state == ST_LOAD) { drop_job(m); m->state = ST_STOP; return; }
@@ -1388,8 +1394,18 @@ static void mp_tick(window_t *w) {
         else if (n == m->cur && m->repeat) { m->voice = audio_play(m->snd); if (m->voice < 0) m->state = ST_STOP; }
         else m->state = ST_STOP;
     }
-    if (m->vid && m->vframe && m->vid_track == m->cur && (m->state == ST_PLAY || m->state == ST_PAUSE))
-        mvid_frame(m->vid, (double)pos_frames(m) / audio_rate(), m->vframe->px, m->vframe->stride);
+    if (m->vid && m->vframe && m->vid_track == m->cur && (m->state == ST_PLAY || m->state == ST_PAUSE)) {
+        uint32_t pf = pos_frames(m);
+        if (pf != m->vid_pos) {
+            mvid_frame(m->vid, (double)pf / audio_rate(), m->vframe->px, m->vframe->stride);
+            m->vid_pos = pf;
+            w->dirty = true;
+            if (m->full && wm_alive(m->full)) m->full->dirty = true;
+        }
+    }
+    /* A paused player is event-driven: no repeated frame decode, spectrum
+     * analysis or repaint until input, resume, or the decode job completes. */
+    if (m->state == ST_PAUSE) return;
     /* repaint while something moves: playing, loading, or the visualizer settling
      * for a second after a stop; a stopped player costs nothing */
     if (m->state == ST_PLAY || m->state == ST_LOAD || m->job) m->quiet = 0; else if (m->quiet < 1000) m->quiet++;
