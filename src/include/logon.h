@@ -67,6 +67,7 @@ typedef struct {
 } logon_state_t;
 void logon_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st);
 void logon_background(canvas_t *c, const logon_skin_t *s);   /* just the background */
+void logon_backgrounds_release(void);                        /* free the full-screen background cache */
 /* render a skin at a virtual size and shrink it into r of dst (area-averaged) */
 void logon_preview(canvas_t *dst, rect_t r, const logon_skin_t *s, int vw, int vh);
 void logon_fullscreen_preview(const logon_skin_t *s);         /* until a click or key */
