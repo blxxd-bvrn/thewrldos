@@ -92,7 +92,7 @@ static void mix_resampled(wmm_proj_t *p, int16_t *dst, int out_frames, int out_r
     uint32_t count = src_end - src_start;
     int16_t *src = (int16_t *)kmalloc((size_t)count * 4);
     if (!src) { memset(dst, 0, (size_t)out_frames * 4); return; }
-    wmm_mix_audio(p, src, (int)count, (int32_t)src_start);
+    wmm_mix_audio_frames(p, src, (int)count, src_start);
     for (int i = 0; i < out_frames; i++) {
         uint64_t pos = (uint64_t)(out_start + i) * p->audio_hz;
         uint32_t whole = (uint32_t)(pos / out_rate), frac = (uint32_t)(pos % out_rate);
@@ -106,6 +106,11 @@ static void mix_resampled(wmm_proj_t *p, int16_t *dst, int out_frames, int out_r
     }
     kfree(src);
 }
+#ifdef WMM_HOST_TEST
+void wmm_test_mix_resampled(wmm_proj_t *p, int16_t *dst, int frames, int rate, uint32_t start) {
+    mix_resampled(p, dst, frames, rate, start);
+}
+#endif
 
 /* ---------------- Animated GIF ---------------- */
 static uint8_t gif_palette[256][3];

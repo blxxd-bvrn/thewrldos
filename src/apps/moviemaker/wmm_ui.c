@@ -142,7 +142,8 @@ struct wmm_app {
     int selected_clip, selected_asset;
     int playhead_ms, playing;
     uint32_t play_tick;
-    int play_from_ms, audio_ms, stream;
+    int play_from_ms, stream;
+    int64_t audio_frame;
     int scroll_ms, track_scroll, pixels_sec;
     int drag_ti, drag_ci, drag_mode, grab_ms;
     bool modified, frame_dirty, closing;
@@ -411,7 +412,7 @@ static void start_playback(wmm_app_t *a) {
     a->playing = true;
     a->play_from_ms = a->playhead_ms;
     a->play_tick = timer_ticks();
-    a->audio_ms = a->playhead_ms;
+    a->audio_frame = (int64_t)a->playhead_ms * audio_rate() / 1000;
     a->stream = audio_stream_open();
     a->frame_dirty = true;
 }
@@ -419,7 +420,7 @@ static void seek_to(wmm_app_t *a, int ms) {
     bool resume = a->playing;
     stop_playback(a);
     a->playhead_ms = CLAMP(ms, 0, wmm_proj_duration_ms(&a->proj));
-    a->audio_ms = a->play_from_ms = a->playhead_ms;
+    a->play_from_ms = a->playhead_ms;
     a->play_tick = timer_ticks();
     a->frame_dirty = true;
     a->win->dirty = true;
@@ -1690,14 +1691,15 @@ static void app_timer(window_t *w) {
     if (a->playhead_ms >= dur) { a->playhead_ms = dur; stop_playback(a); }
     if (a->stream >= 0) {
         int room = audio_stream_room(a->stream), rate = audio_rate();
-        int frames = (int)((int64_t)(a->playhead_ms - a->audio_ms) * rate / 1000);
+        int64_t target_frame = (int64_t)a->playhead_ms * rate / 1000;
+        int frames = (int)(target_frame - a->audio_frame);
         if (frames > room) frames = room;
         if (frames > 2048) frames = 2048;
         if (frames > 0) {
             int16_t pcm[2048 * 2];
-            wmm_mix_audio(&a->proj, pcm, frames, a->audio_ms);
+            wmm_mix_audio_frames(&a->proj, pcm, frames, a->audio_frame);
             int wrote = audio_stream_write(a->stream, pcm, frames);
-            a->audio_ms += (int)((int64_t)MAX(0, wrote) * 1000 / rate);
+            a->audio_frame += MAX(0, wrote);
         }
     }
     a->frame_dirty = true;

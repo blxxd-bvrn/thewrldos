@@ -468,6 +468,7 @@ int32_t wmm_proj_duration_ms(const wmm_proj_t *p);
 /* Compositor & Audio Mixer */
 void wmm_render_frame(wmm_proj_t *p, uint32_t *out, int w, int h, int32_t time_ms);
 void wmm_mix_audio(wmm_proj_t *p, int16_t *out_stereo, int frames, int32_t start_ms);
+void wmm_mix_audio_frames(wmm_proj_t *p, int16_t *out_stereo, int frames, int64_t start_frame);
 
 /* Autodubbing / Auto-Subtitles */
 int wmm_autodub_run(wmm_proj_t *p, const char *transcript, int sensitivity, char *status, int scap);

@@ -1103,7 +1103,11 @@ void wmm_render_frame(wmm_proj_t *p, uint32_t *out, int w, int h, int32_t time_m
 
 /* ---------------- Stereo audio mixer ---------------- */
 
-void wmm_mix_audio(wmm_proj_t *p, int16_t *out_stereo, int frames, int32_t start_ms) {
+/* Mix from an exact project-frame position. Keeping the fractional millisecond
+ * between samples is essential: the old whole-millisecond timeline reused one
+ * sample for up to `audio_hz / 1000` output frames, which sounded muffled and
+ * made block-based export drift. */
+void wmm_mix_audio_frames(wmm_proj_t *p, int16_t *out_stereo, int frames, int64_t start_frame) {
     int f, ti, ci;
     int hz;
     bool video_solo, audio_solo;
@@ -1129,15 +1133,22 @@ void wmm_mix_audio(wmm_proj_t *p, int16_t *out_stereo, int frames, int32_t start
             lg = pan > 0 ? 100 - pan : 100;
             rg = pan < 0 ? 100 + pan : 100;
             for (f = 0; f < frames; f++) {
-                int64_t timeline = (int64_t)start_ms + (int64_t)f * 1000 / hz;
-                int64_t source_ms, src_frame_num;
+                /* tnum is the timeline in 1/1000 project-frame units. */
+                int64_t tnum = start_frame * 1000 + (int64_t)f * 1000;
+                int64_t clip_start = (int64_t)c->start_ms * hz;
+                int64_t clip_end = (int64_t)(c->start_ms + c->duration_ms) * hz;
+                int64_t source_num, source_ms, ms_frac, src_frame_num;
                 uint32_t sf, sf2;
                 int64_t rem, l, r;
-                if (timeline < c->start_ms || timeline >= (int64_t)c->start_ms + c->duration_ms) continue;
-                source_ms = (int64_t)c->trim_in_ms + timeline - c->start_ms;
-                if (source_ms < 0) continue;
-                src_frame_num = source_ms * a->snd_rate;
-                if ((uint64_t)(src_frame_num / 1000) >= a->snd->frames) continue;
+                if (tnum < clip_start || tnum >= clip_end) continue;
+                source_num = (int64_t)c->trim_in_ms * hz + (tnum - clip_start);
+                if (source_num < 0) continue;
+                source_ms = source_num / hz;
+                ms_frac = source_num % hz;
+                /* src_frame_num remains in 1/1000 source-sample units, with
+                 * the fractional source frame preserved for interpolation. */
+                src_frame_num = source_ms * a->snd_rate + ms_frac * a->snd_rate / hz;
+                if (src_frame_num < 0 || (uint64_t)(src_frame_num / 1000) >= a->snd->frames) continue;
                 sf = (uint32_t)(src_frame_num / 1000);
                 sf2 = sf + 1 < a->snd->frames ? sf + 1 : sf;
                 rem = src_frame_num % 1000;
@@ -1154,6 +1165,11 @@ void wmm_mix_audio(wmm_proj_t *p, int16_t *out_stereo, int frames, int32_t start
             }
         }
     }
+}
+
+void wmm_mix_audio(wmm_proj_t *p, int16_t *out_stereo, int frames, int32_t start_ms) {
+    int hz = p && p->audio_hz >= 4000 && p->audio_hz <= 192000 ? p->audio_hz : 44100;
+    wmm_mix_audio_frames(p, out_stereo, frames, (int64_t)start_ms * hz / 1000);
 }
 
 /* ---------------- Transcript to subtitle clips ---------------- */

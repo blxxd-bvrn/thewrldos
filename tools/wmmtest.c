@@ -618,6 +618,44 @@ static void test_compressed_exports(void) {
     (void)silent;
 }
 
+static void test_audio_frame_accuracy(void) {
+    wmm_proj_t p;
+    sound_t *snd = (sound_t *)calloc(1, sizeof *snd);
+    wmm_asset_t *a;
+    wmm_clip_t *c;
+    int16_t first[64 * 2], second[64 * 2], exported[32 * 2];
+    int i;
+    CHECK(snd != NULL);
+    if (!snd) return;
+    snd->frames = 48000;
+    snd->pcm = (int16_t *)malloc((size_t)snd->frames * 4);
+    CHECK(snd->pcm != NULL);
+    if (!snd->pcm) { free(snd); return; }
+    for (i = 0; i < (int)snd->frames; i++) {
+        int16_t v = (int16_t)((i % 20000) - 10000);
+        snd->pcm[i * 2] = snd->pcm[i * 2 + 1] = v;
+    }
+    wmm_proj_init(&p, 48000);
+    a = wmm_asset_add_sound(&p, "ramp", snd, 48000);
+    CHECK(a != NULL);
+    c = wmm_clip_add(&p, 1, WMM_CLIP_MEDIA, "ramp", 0, 1000);
+    CHECK(c != NULL);
+    c->asset_id = a->id;
+    /* Every output frame must advance one source frame, not hold it for 48 ms. */
+    wmm_mix_audio_frames(&p, first, 64, 0);
+    wmm_mix_audio_frames(&p, second, 64, 64);
+    for (i = 0; i < 64; i++) {
+        CHECK(first[i * 2] == (i % 20000) - 10000);
+        CHECK(second[i * 2] == ((i + 64) % 20000) - 10000);
+    }
+    /* Export starts at the exact frame too, not at src_start interpreted as ms. */
+    extern void wmm_test_mix_resampled(wmm_proj_t *, int16_t *, int, int, uint32_t);
+    wmm_test_mix_resampled(&p, exported, 32, 48000, 1024);
+    for (i = 0; i < 32; i++)
+        CHECK(exported[i * 2] == ((i + 1024) % 20000) - 10000);
+    wmm_proj_free(&p);
+}
+
 int main(void) {
     for (int i = 0; i < WMM_EXP_COUNT; i++) {
         CHECK(wmm_exp_names[i] && wmm_exp_names[i][0]);
@@ -626,6 +664,7 @@ int main(void) {
     test_dynamic_model();
     test_edit_operations();
     test_render_and_mix();
+    test_audio_frame_accuracy();
     test_wav_avi_and_import();
     test_serialization();
     test_autodub_and_capture();

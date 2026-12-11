@@ -702,7 +702,7 @@ check-hid:
 # Movie Maker's project model and renderer have host-side tests with no OS or hardware dependency.
 check-wmm:
 	@mkdir -p build64
-	$(CC) -std=gnu11 -O1 -Wall -Wextra -DWMM_HOST_TEST -Isrc/apps/moviemaker -Ithird_party/oggvorbis/include -Ithird_party/shine -Ithird_party/minih264 -Ithird_party/minimp4 -o build64/wmmtest tools/wmmtest.c src/apps/moviemaker/wmm_fx.c src/apps/moviemaker/wmm_proj.c src/apps/moviemaker/wmm_export.c src/media/mp4mux.c $(SHINE_SRC) $(VORBIS_SRC) -lm
+	$(CC) -std=gnu11 -O1 -Wall -Wextra -DWMM_HOST_TEST -Isrc/apps/moviemaker -Ithird_party/oggvorbis/include -Ithird_party/oggvorbis/lib -Ithird_party/shine -Ithird_party/minih264 -Ithird_party/minimp4 -o build64/wmmtest tools/wmmtest.c src/apps/moviemaker/wmm_fx.c src/apps/moviemaker/wmm_proj.c src/apps/moviemaker/wmm_export.c src/media/mp4mux.c $(SHINE_SRC) $(VORBIS_SRC) -lm
 	./build64/wmmtest
 
 # the USB audio descriptor parser touches no hardware either
