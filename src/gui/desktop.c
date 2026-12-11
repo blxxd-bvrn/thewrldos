@@ -336,7 +336,7 @@ static int side_body_h(int t) {
     default: return 34;
     }
 }
-static int side_content_y(void) { return T.renderer == RENDER_PLEX ? 10 : 6 + SIDE_HDR + 8; }
+static int side_content_y(void) { return 6 + SIDE_HDR + 8; }
 static void side_colors(uint32_t *top, uint32_t *bot, uint32_t *text, uint32_t *dim, uint32_t *hdr1, uint32_t *hdr2) {
     if (T.classic) { *top = *bot = T.face; *text = T.text; *dim = mix(T.text, T.face, 80); *hdr1 = T.face_light; *hdr2 = T.face; }
     else if (T.renderer == RENDER_PLEX || T.renderer == RENDER_AERO) {
@@ -732,11 +732,9 @@ static void paint_sidebar_panel(canvas_t *c) {
         }
     }
     int ix = x + 6, iw = SIDE_W - 12;
-    if (T.renderer != RENDER_PLEX) {
-        uint32_t banner_bg = side_bg_at(6 + SIDE_HDR, h), banner_text = theme_text_on(banner_bg);
-        draw_text(c, FONT_SMALL, ix + 6, 6 + SIDE_HDR - 31, "welcome", mix(banner_text, banner_bg, 50));
-        draw_text_ellipsis(c, FONT_LARGE_BOLD, ix + 6, 6 + SIDE_HDR - 20, iw - 12, user_name, banner_text);
-    }
+    uint32_t banner_bg = side_bg_at(6 + SIDE_HDR, h), banner_text = theme_text_on(banner_bg);
+    draw_text(c, FONT_SMALL, ix + 6, 6 + SIDE_HDR - 31, "welcome", mix(banner_text, banner_bg, 50));
+    draw_text_ellipsis(c, FONT_LARGE_BOLD, ix + 6, 6 + SIDE_HDR - 20, iw - 12, user_name, banner_text);
     side_paint_tiles(c, ix, iw, side_content_y(), h, top, bot, text, dim, h1, h2);
 }
 static void side_paint_background(canvas_t *c, int h) {
@@ -766,12 +764,10 @@ static void side_paint_background(canvas_t *c, int h) {
         blend_rect(c, x, 0, SIDE_W, 30, WHITE, 18);
     }
     int ix = x + 6, iw = SIDE_W - 12, by = 6;
-    if (T.renderer != RENDER_PLEX) {
-        draw_avatar_banner(c, user_picture, ix, by, iw, SIDE_HDR, side_bg_at(by + SIDE_HDR, h));
-        draw_rect(c, ix, by, iw, SIDE_HDR, T.classic ? T.face_dark : mix(T.sm_accent, BLACK, 40));
-        if (!T.classic) { hline(c, ix, by + SIDE_HDR - 1, iw, T.sm_accent); blend_rect(c, ix, by + SIDE_HDR, iw, 1, WHITE, 50); }
-        if (side_hot == 1 && !T.classic) fill_round_rect_blend(c, ix, by, iw, SIDE_HDR, 3, WHITE, 20);
-    }
+    draw_avatar_banner(c, user_picture, ix, by, iw, SIDE_HDR, side_bg_at(by + SIDE_HDR, h));
+    draw_rect(c, ix, by, iw, SIDE_HDR, T.classic ? T.face_dark : mix(T.sm_accent, BLACK, 40));
+    if (!T.classic) { hline(c, ix, by + SIDE_HDR - 1, iw, T.sm_accent); blend_rect(c, ix, by + SIDE_HDR, iw, 1, WHITE, 50); }
+    if (side_hot == 1 && !T.classic) fill_round_rect_blend(c, ix, by, iw, SIDE_HDR, 3, WHITE, 20);
 }
 /* While a tile is held the tiles' contents do not change either: each is drawn once, kept, and
  * copied to wherever it is for the rest of the drag (text and icons are the costly part). */
@@ -858,7 +854,7 @@ static int side_hit(int x, int y) {
     side_search_run();
     int ix = side_x() + 6, iw = SIDE_W - 12, by = 6;
     if (x < ix || x >= ix + iw) return -1;
-    if (T.renderer != RENDER_PLEX && y >= by && y < by + SIDE_HDR) return 1;
+    if (y >= by && y < by + SIDE_HDR) return 1;
     by = side_content_y();
     side_order_load();
     for (int k = 0; k < ST_N; k++) {
