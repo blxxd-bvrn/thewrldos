@@ -454,7 +454,7 @@ Run box (Windows' names work too: `regedit`, `msconfig`, `taskschd.msc`, `diskmg
   browser cookies and site data, the recent documents list, log files and older restore points.
 - **Computer Management** (`compmgmt.msc`): Task Scheduler, Event Viewer (the kernel log),
   Performance, Device Manager, Disk Management and Services in one window.
-- **Windows Memory Diagnostic** (`mdsched`): address, solid-bit, checkerboard and random
+- **WRLD Memory Diagnostic** (`mdsched`): address, solid-bit, checkerboard and random
   pattern tests on free memory (Basic, Standard or Extended); the result goes to
   `C:\WRLD\Logs\MemoryDiagnostic.txt`.
 - **System Restore** (`rstrui`): restore points of the system's settings (wrld.ini, the

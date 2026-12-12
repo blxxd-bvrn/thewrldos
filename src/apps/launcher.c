@@ -40,7 +40,7 @@ const app_info_t app_table[] = {
     { "gpedit", "Local Group Policy Editor", "Restrict what can be done on this computer", ICON_LOCK },
     { "cleanmgr", "Disk Cleanup", "Free space on the disk", ICON_RECYCLE_FULL },
     { "compmgmt", "Computer Management", "Events, devices, storage and services", ICON_COMPUTER },
-    { "mdsched", "Windows Memory Diagnostic", "Check the memory for problems", ICON_CP_DEVICES },
+    { "mdsched", "WRLD Memory Diagnostic", "Check the memory for problems", ICON_CP_DEVICES },
     { "rstrui", "System Restore", "Restore the computer's settings to an earlier time", ICON_RESTART },
     { "charmap", "Character Map", "Copy special characters", ICON_CP_FONTS },
     { "about", "About " OS_NAME, "Version information", ICON_ABOUT },

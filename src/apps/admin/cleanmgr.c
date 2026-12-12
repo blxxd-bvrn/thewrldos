@@ -12,7 +12,7 @@ static const struct { const char *name, *desc; int icon; bool def; } cats[CL_N] 
     { "Linux temporary files", "Files Linux programs left in /tmp and /var/tmp (C:\\Linux\\tmp, C:\\Linux\\var\\tmp).", ICON_FOLDER, true },
     { "Browser cookies and site data", "Cookies and data that web sites saved in The WRLD Browser, and its lists of pages visited. You will be signed out of web sites.", ICON_BROWSER, false },
     { "Recent documents list", "The list of files you opened lately, which The WRLD Search shows. The files themselves are not deleted.", ICON_TEXT_FILE, false },
-    { "Log files", "Reports written by the system tools, such as the Windows Memory Diagnostic's results and saved kernel logs.", ICON_TEXT_FILE, true },
+    { "Log files", "Reports written by the system tools, such as the WRLD Memory Diagnostic's results and saved kernel logs.", ICON_TEXT_FILE, true },
     { "Older System Restore points", "Every restore point except the most recent one. You can still undo your most recent change with System Restore.", ICON_RESTART, false },
 };
 typedef struct { bool on[CL_N]; uint64_t size[CL_N]; bool present[CL_N]; int sel; window_t *win; } cl_t;

@@ -1,4 +1,4 @@
-/* Windows Memory Diagnostic (mdsched): writes test patterns into memory borrowed from the
+/* WRLD Memory Diagnostic (mdsched): writes test patterns into memory borrowed from the
  * kernel heap and reads them back (address, solid bits, checkerboard and random patterns),
  * a little at a time so the desktop keeps working. Memory already in use is not tested.
  * The result goes to C:\WRLD\Logs\MemoryDiagnostic.txt. */
@@ -40,7 +40,7 @@ static uint32_t pattern(int test, uint32_t *p, uint32_t *rnd) {
 static void md_free(md_t *m) { for (int i = 0; i < m->nchunks; i++) kfree(m->chunks[i]); m->nchunks = 0; }
 static void md_log(md_t *m) {
     char b[700], when[20]; adm_now(when, sizeof when);
-    int n = snprintf(b, sizeof b, "Windows Memory Diagnostic - %s\r\nTest mix: %s (%s)\r\nMemory tested: %d MB of %u MB installed\r\nResult: %s\r\n",
+    int n = snprintf(b, sizeof b, "WRLD Memory Diagnostic - %s\r\nTest mix: %s (%s)\r\nMemory tested: %d MB of %u MB installed\r\nResult: %s\r\n",
                      when, levels[m->level].name, levels[m->level].desc, m->nchunks, (unsigned)(mm_phys_total() >> 20), m->result);
     vfs_mkdir_p("C:\\WRLD\\Logs");
     vfs_write_file("C:\\WRLD\\Logs\\MemoryDiagnostic.txt", b, n);
@@ -54,7 +54,7 @@ static void md_end(window_t *w, md_t *m) {
     else snprintf(m->result, sizeof m->result, "No memory errors were detected in %d MB (%u:%02u).", m->nchunks, s / 60, s % 60);
     md_log(m);
     md_free(m);
-    notify_balloon("Windows Memory Diagnostic", m->result);
+    notify_balloon("WRLD Memory Diagnostic", m->result);
     w->dirty = true;
 }
 static void md_tick(window_t *w) {
@@ -96,7 +96,7 @@ static void md_start(window_t *w, md_t *m) {
     int want = MIN(levels[m->level].mb, (int)(freeb / 2 / CHUNK));
     want = MIN(want, MAXCHUNKS);
     for (int i = 0; i < want; i++) { void *p = kmalloc(CHUNK); if (!p) break; m->chunks[m->nchunks++] = p; }
-    if (!m->nchunks) { msgbox("Windows Memory Diagnostic", "There is not enough free memory to run the test now. Close some programs and try again.", MBI_WARNING, MBX_OK, NULL, NULL); return; }
+    if (!m->nchunks) { msgbox("WRLD Memory Diagnostic", "There is not enough free memory to run the test now. Close some programs and try again.", MBI_WARNING, MBX_OK, NULL, NULL); return; }
     m->pass = m->ti = m->chunk = 0; m->off = 0; m->verify = false;
     m->work = 0; m->total = (uint64_t)m->nchunks * CHUNK * 2 * levels[m->level].ntests * levels[m->level].passes;
     m->errors = 0; m->first_bad = 0; m->seed = 0x12345678u;
@@ -109,7 +109,7 @@ static void md_paint(window_t *w) {
     gfx_clear(c, m->running ? HEX(0x00187A) : T.face);
     if (m->running) {
         /* the blue screen Windows shows while it tests */
-        draw_text_centered(c, FONT_LARGE_BOLD, R(0, 16, c->w, 24), "Windows Memory Diagnostic", WHITE);
+        draw_text_centered(c, FONT_LARGE_BOLD, R(0, 16, c->w, 24), "WRLD Memory Diagnostic", WHITE);
         char b[160];
         int pct = m->total ? (int)(m->work * 100 / m->total) : 0;
         snprintf(b, sizeof b, "Testing %d MB of memory (%s). This will take a few moments.", m->nchunks, levels[m->level].name);
@@ -123,7 +123,7 @@ static void md_paint(window_t *w) {
         if (ui_button(w, R(c->w / 2 - 45, c->h - 40, 90, 26), "Cancel")) { m->cancelled = true; md_end(w, m); }
         return;
     }
-    adm_header(c, R(0, 0, c->w, 52), ICON_CP_DEVICES, "Windows Memory Diagnostic", "Check your computer for memory problems");
+    adm_header(c, R(0, 0, c->w, 52), ICON_CP_DEVICES, "WRLD Memory Diagnostic", "Check your computer for memory problems");
     int y = 64;
     draw_text_wrapped(c, FONT_UI, 14, y, c->w - 28, "Memory problems can cause your computer to lose information or stop working. The test writes patterns into free memory and reads them back; memory that programs are using is not tested.", T.text, 2);
     y += 52;
@@ -153,7 +153,7 @@ void mdsched_open(void) {
     md_t *m = kzalloc(sizeof *m);
     if (!m) return;
     m->level = 1;
-    window_t *w = wm_create("Windows Memory Diagnostic", -1, -1, 560, 400, WF_NO_MAX);
+    window_t *w = wm_create("WRLD Memory Diagnostic", -1, -1, 560, 400, WF_NO_MAX);
     w->data = m; w->paint = md_paint; w->close = md_close; w->destroy = md_destroy; w->icon = ICON_CP_DEVICES;
     wm_center(w);
     md_win = w;

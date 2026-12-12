@@ -804,7 +804,7 @@ static void page_admin(window_t *w, cp_t *c, int ox, int oy) {
         { "Disk Defragmenter", "Put the pieces of files together", ICON_CP_HARDWARE, 15 },
         { "Disk Cleanup", "Free space on the disk", ICON_RECYCLE_FULL, 16 },
         { "Local Group Policy Editor", "Restrict what can be done", ICON_LOCK, 17 },
-        { "Windows Memory Diagnostic", "Check the memory for problems", ICON_CP_DEVICES, 18 },
+        { "WRLD Memory Diagnostic", "Check the memory for problems", ICON_CP_DEVICES, 18 },
         { "System Restore", "Restore earlier settings", ICON_RESTART, 19 },
         { "Character Map", "Copy special characters", ICON_CP_FONTS, 20 },
     };

@@ -1568,7 +1568,7 @@ static const struct { const char *file, *target; } sm_seed[] = {
     { "Programs\\Administrative Tools\\Local Group Policy Editor.lnk", "gpedit\nRestrict what can be done on this computer" },
     { "Programs\\Administrative Tools\\Disk Cleanup.lnk", "cleanmgr\nFree space on the disk" },
     { "Programs\\Administrative Tools\\Computer Management.lnk", "compmgmt\nEvents, devices, storage and services" },
-    { "Programs\\Administrative Tools\\Windows Memory Diagnostic.lnk", "mdsched\nCheck the memory for problems" },
+    { "Programs\\Administrative Tools\\WRLD Memory Diagnostic.lnk", "mdsched\nCheck the memory for problems" },
     { "Programs\\Administrative Tools\\System Restore.lnk", "rstrui\nRestore earlier settings" },
     { "Programs\\Accessories\\System Tools\\Character Map.lnk", "charmap\nCopy special characters" },
     { "Programs\\Accessories\\Text to Speech.lnk", "speech\nRead text aloud with speech synthesis" },

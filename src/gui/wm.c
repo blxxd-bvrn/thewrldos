@@ -281,6 +281,12 @@ static struct {
 #define PM_SEP_H 8
 static int pm_item_y(int i) { int y = 3; for (int k = 0; k < i; k++) y += pm.items[k].label[0] == '-' ? PM_SEP_H : PM_ITEM_H; return y; }
 void popup_menu(int x, int y, const menu_item_t *items, int n, popup_cb cb, void *ctx) {
+    /* A context menu is opened by the same button-down that captured its owner.
+     * The popup consumes that button's release, so keeping the capture would
+     * route every later click to the owner until the same button was clicked
+     * again. The popup owns mouse input now. */
+    if (capture) { capture->ui.down = false; capture = NULL; }
+    if (drag.mode == DRAG_CLIENT) drag.mode = DRAG_NONE;
     pm.n = MIN(n, 32);
     memcpy(pm.items, items, pm.n * sizeof(menu_item_t));
     int w = 120, h = 6;
