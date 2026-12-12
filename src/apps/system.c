@@ -185,7 +185,11 @@ static void prop_paint(window_t *w) {
     hline(c, 16, 84, body.w - 20, T.face_dark);
     char path[256], b[160];
     int y = 96;
-    #define ROW(label, val) do { draw_text(c, FONT_UI, 20, y, label, T.text); draw_text_wrapped(c, FONT_UI, 110, y, body.w - 110, val, T.text, 1); y += 20; } while (0)
+    #define ROW(label, val) do { \
+        draw_text(c, FONT_UI, 20, y, label, T.text); \
+        int row_h = draw_text_wrapped(c, FONT_UI, 110, y, body.w - 110, val, T.text, 1); \
+        y += MAX(20, row_h + 6); \
+    } while (0)
     ROW("Type:", file_type_name(n));
     if (n->parent) { vfs_path(n->parent, path, sizeof path); ROW("Location:", path); }
     uint32_t sz = vfs_tree_size(n); format_size(b, sizeof b, sz);
@@ -212,7 +216,9 @@ void properties_open(vnode_t *n) {
     else if (!n->dir) macho_probe(n->data, n->size, p->info, sizeof p->info);
     if (!n->parent) snprintf(p->info, sizeof p->info, "%s volume %c:", vfs_drive_kind(n->drive) == 2 ? "Read-only disk image" : "RAM-backed", n->drive);
     char t[160]; snprintf(t, sizeof t, "%s Properties", n->parent ? n->name : vfs_drive_label(n->drive));
-    window_t *w = wm_create(t, -1, -1, 360, 420, WF_NO_MAX | WF_NO_MIN);
+    window_t *owner = wm_active;
+    window_t *w = wm_create(t, -1, -1, 360, 420, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);
+    if (owner && wm_alive(owner)) w->owner = owner;
     w->data = p; w->paint = prop_paint; w->icon = file_icon(n);
     w->destroy = free_data;
     wm_center(w);
