@@ -8,14 +8,22 @@ static gboolean got_frame;
 static gboolean timeout(gpointer data) { (void)data; g_main_loop_quit(loop); return G_SOURCE_REMOVE; }
 static void rendered(WPEView *view, WPEBuffer *buffer, gpointer data) {
     (void)view; (void)data;
-    GError *error = NULL;
-    GBytes *bytes = wpe_buffer_import_to_pixels(buffer, &error);
-    gsize size = 0;
-    const guint8 *pixels = bytes ? g_bytes_get_data(bytes, &size) : NULL;
-    if (pixels && wpe_buffer_get_width(buffer) == 64 && wpe_buffer_get_height(buffer) == 64 && size >= 64 * 64 * 4)
+    const guint8 *pixels = NULL;
+    gsize size = 0, stride = 0;
+    if (WPE_IS_BUFFER_SHM(buffer)) {
+        GBytes *bytes = wpe_buffer_shm_get_data(buffer);
+        if (bytes) pixels = g_bytes_get_data(bytes, &size);
+        stride = wpe_buffer_shm_get_stride(buffer);
+    } else {
+        GError *error = NULL;
+        GBytes *bytes = wpe_buffer_import_to_pixels(buffer, &error);
+        if (bytes) pixels = g_bytes_get_data(bytes, &size);
+        stride = (gsize)wpe_buffer_get_width(buffer) * 4;
+        g_clear_error(&error);
+    }
+    if (pixels && wpe_buffer_get_width(buffer) == 64 && wpe_buffer_get_height(buffer) == 64 && stride >= 64 * 4 && size >= stride * 64)
         got_frame = TRUE;
-    else g_printerr("invalid WPE frame: %s\n", error ? error->message : "wrong size or pixel data");
-    g_clear_error(&error);
+    else g_printerr("invalid WPE frame: wrong dimensions, stride or pixel data\n");
     g_main_loop_quit(loop);
 }
 int main(void) {
