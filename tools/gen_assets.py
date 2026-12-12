@@ -727,7 +727,7 @@ AERO_FILES = {
     "help": "help.png", "question": "help.png", "about": "info.png", "info": "info.png",
     "run": "run.png", "search": "search.png", "power": "power.png", "logoff": "logoff.png", "restart": "restart.png",
     "warning": "warning.png", "error": "error.png", "stop": "stop.png", "refresh": "refresh.png",
-    "browser": "browser.png", "logo": "browser.png", "start_logo": "browser.png",
+    "browser": "browser.png",
     "back": "back.png", "forward": "forward.png", "up": "up.png", "go": "go.png", "home": "home.png", "lock": "lock.png",
     "cp_system": "cp-system.png", "cp_network": "cp-network.png", "cp_hardware": "cp-hardware.png",
     "cp_programs": "cp-programs.png", "cp_users": "cp-users.png", "cp_appearance": "cp-appearance.png",
