@@ -70,7 +70,10 @@ cmake --install "$SRC/build"
 # pkg-config files are as relocatable as the binaries: two levels up from
 # lib/pkgconfig is whichever prefix the SDK was unpacked into.
 for pc in "$PREFIX"/lib/pkgconfig/*.pc; do
-  sed -i '1s|^prefix=.*|prefix=${pcfiledir}/../..|' "$pc"
+  sed -i \
+    -e '1s|^prefix=.*|prefix=${pcfiledir}/../..|' \
+    -e 's|^libdir=.*|libdir=${prefix}/lib|' \
+    -e 's|^moduledir=.*|moduledir=${libdir}/wpe-platform-2.0/modules|' "$pc"
 done
 helpers="$PREFIX/lib/wpe/wpe-webkit-2.0"
 for so in "$PREFIX"/lib/*.so*; do
@@ -80,6 +83,13 @@ done
 for exe in "$helpers"/WPE*Process; do patchelf --set-rpath '$ORIGIN/../..' "$exe"; done
 bundle="$PREFIX/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
 [ ! -f "$bundle" ] || patchelf --set-rpath '$ORIGIN/../..' "$bundle"
+# Prove that this SDK really produces pixels before publishing it.
+gcc -O2 -Wall -o "$WORK/wpe-smoke" "$HERE/smoke.c" \
+  $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0) \
+  -Wl,-rpath,"$PREFIX/lib"
+WPE_PLATFORM=headless WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 \
+  WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_EXEC_PATH="$helpers" \
+  "$WORK/wpe-smoke"
 find "$PREFIX/lib" -type f \( -name '*.so*' -o -name 'WPE*Process' \) -exec strip --strip-unneeded {} +
 # Keep the engine and bundled third-party license notices with the SDK.
 mkdir -p "$PREFIX/share/doc/wpe-webkit"

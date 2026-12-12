@@ -1,0 +1,43 @@
+/* Minimal SDK gate: WPE must render HTML into a real shared-memory frame. */
+#include <wpe/webkit.h>
+#include <wpe/wpe-platform.h>
+#include <wpe/headless/wpe-headless.h>
+
+static GMainLoop *loop;
+static gboolean got_frame;
+static gboolean timeout(gpointer data) { (void)data; g_main_loop_quit(loop); return G_SOURCE_REMOVE; }
+static void rendered(WPEView *view, WPEBuffer *buffer, gpointer data) {
+    (void)view; (void)data;
+    GError *error = NULL;
+    GBytes *bytes = wpe_buffer_import_to_pixels(buffer, &error);
+    gsize size = 0;
+    const guint8 *pixels = bytes ? g_bytes_get_data(bytes, &size) : NULL;
+    if (pixels && wpe_buffer_get_width(buffer) == 64 && wpe_buffer_get_height(buffer) == 64 && size >= 64 * 64 * 4)
+        got_frame = TRUE;
+    else g_printerr("invalid WPE frame: %s\n", error ? error->message : "wrong size or pixel data");
+    g_clear_error(&error);
+    g_main_loop_quit(loop);
+}
+int main(void) {
+    GError *error = NULL;
+    WPEDisplay *display = wpe_display_headless_new();
+    if (!display || !wpe_display_connect(display, &error)) {
+        g_printerr("WPE display failed: %s\n", error ? error->message : "unavailable");
+        return 1;
+    }
+    WebKitWebView *web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, NULL));
+    WPEView *view = webkit_web_view_get_wpe_view(web);
+    wpe_view_resized(view, 64, 64);
+    wpe_view_map(view);
+    g_signal_connect(view, "buffer-rendered", G_CALLBACK(rendered), NULL);
+    loop = g_main_loop_new(NULL, FALSE);
+    g_timeout_add_seconds(40, timeout, NULL);
+    webkit_web_view_load_html(web, "<!doctype html><body style='background:#24a0ed'><h1>WPE smoke test</h1>", "about:blank");
+    g_main_loop_run(loop);
+    g_main_loop_unref(loop);
+    g_object_unref(web);
+    g_object_unref(display);
+    if (!got_frame) { g_printerr("WPE smoke test failed: no valid shared-memory frame\n"); return 2; }
+    g_print("WPE smoke test passed: 64x64 shared-memory frame rendered\n");
+    return 0;
+}
