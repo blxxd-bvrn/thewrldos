@@ -6,8 +6,8 @@
 # tools/wpe/install-deps-ubuntu.sh (root or sudo).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-WPE_VERSION=2.54.4
-WPE_SHA256=1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+WPE_VERSION=2.54.2
+WPE_SHA256=f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56
 PREFIX=${PREFIX:-$PWD/wpe-sdk}
 OUT=${OUT:-$PWD/dist}
 WORK=${WORK:-$PWD/work}

@@ -27,10 +27,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          name=wpe-webkit-2.54.4-ubuntu24.04-x86_64-wrld
+          name=wpe-webkit-2.54.2-ubuntu24.04-x86_64-wrld
           gh release delete wpe-sdk --yes --cleanup-tag 2>/dev/null || true
           gh release create wpe-sdk \
             --target "$GITHUB_SHA" \
-            --title "WPE WebKit 2.54.4 SDK for THE WRLD OS" \
-            --notes "Upstream WPE WebKit 2.54.4 built on Ubuntu 24.04. Native WPEPlatform headless/shared-memory frontend; GStreamer media enabled. No GTK, legacy libwpe API, Wayland/DRM, WebGL, AVIF/JXL or WebRTC. Built from $GITHUB_SHA; see the manifest and tools/wpe/build-wpe.sh for the exact configuration." \
+            --title "WPE WebKit 2.54.2 SDK for THE WRLD OS" \
+            --notes "Upstream WPE WebKit 2.54.2 built on Ubuntu 24.04. Native WPEPlatform headless/shared-memory frontend; GStreamer media enabled. No GTK, legacy libwpe API, Wayland/DRM, WebGL, AVIF/JXL or WebRTC. Built from $GITHUB_SHA; see the manifest and tools/wpe/build-wpe.sh for the exact configuration." \
             "dist/$name.tar.xz" "dist/$name.tar.xz.sha256" "dist/$name.manifest.txt"
