@@ -1,0 +1,61 @@
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+@@ -33,6 +33,7 @@
+ #include <WebCore/DMABufBuffer.h>
+ #include <WebCore/Damage.h>
+ #include <WebCore/IntSize.h>
++#include <WebCore/ProcessCapabilities.h>
+ #include <atomic>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkSurface.h>
+@@ -119,7 +120,7 @@
+     bool shouldPaintMirrored() const;
+ 
+ #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
+-    bool usesGL() const { return m_renderingPurpose == RenderingPurpose::Composited || m_hardwareAccelerationEnabled; }
++    bool usesGL() const { return WebCore::ProcessCapabilities::canUseAcceleratedBuffers() && (m_renderingPurpose == RenderingPurpose::Composited || m_hardwareAccelerationEnabled); }
+ #elif PLATFORM(WPE)
+     constexpr bool usesGL() const { return true; }
+ #endif
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -38,6 +38,7 @@
+ #include <WebCore/FontCache.h>
+ #include <WebCore/Page.h>
+ #include <WebCore/PlatformDisplay.h>
++#include <WebCore/ProcessCapabilities.h>
+ #include <WebCore/Settings.h>
+ #include <WebCore/SkiaCompositingLayer.h>
+ #include <WebCore/SkiaDamageRegion.h>
+@@ -107,6 +108,14 @@
+ 
+     m_surface->didCreateCompositingRunLoop(m_workQueue->runLoop());
+ 
++    // WEBKIT_SKIA_ENABLE_CPU_RENDERING also works without an EGL driver: paint
++    // Skia directly into the shared-memory target instead of invalidating the
++    // compositor when no GL context can be created.
++    if (!ProcessCapabilities::canUseAcceleratedBuffers()) {
++        m_maxTextureSize = 8192;
++        return;
++    }
++
+     m_workQueue->dispatchSync([this] {
+         // GLNativeWindowType depends on the EGL implementation: reinterpret_cast works
+         // for pointers (only if they are 64-bit wide and not for other cases), and static_cast for
+@@ -603,10 +612,12 @@
+ 
+     WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", reasonsToString(reasons).ascii().data());
+ 
+-    if (m_context)
+-        m_context->swapBuffers();
+-    else
+-        PlatformDisplay::sharedDisplay().skiaGLContext()->swapBuffers();
++    if (ProcessCapabilities::canUseAcceleratedBuffers()) {
++        if (m_context)
++            m_context->swapBuffers();
++        else
++            PlatformDisplay::sharedDisplay().skiaGLContext()->swapBuffers();
++    }
+ 
+     m_surface->didRenderFrame(targetContents);
+     m_surface->sendFrame();

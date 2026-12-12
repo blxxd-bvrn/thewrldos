@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a relocatable WPE WebKit SDK for THE WRLD OS on Ubuntu 24.04 x86_64.
-# Upstream WPE WebKit 2.54.4, WPEPlatform headless + shared-memory rendering.
+# WPE WebKit 2.54.2, WPEPlatform headless + shared-memory rendering.
 # No GTK, libwpe legacy API, Wayland/DRM, WebGL, AVIF/JXL or WebRTC. Video and
 # audio stay enabled through GStreamer. Run as a normal user after installing
 # tools/wpe/install-deps-ubuntu.sh (root or sudo).
@@ -23,6 +23,7 @@ SRC="$WORK/wpewebkit-$WPE_VERSION"
 if [ ! -d "$SRC" ]; then
   tar -C "$WORK" -xf "$TAR"
   patch -d "$SRC" -p1 --forward <"$HERE/0001-webkit-exec-path-in-release-builds.patch"
+  patch -d "$SRC" -p1 --forward <"$HERE/0002-cpu-shm-compositing.patch"
 fi
 cmake -S "$SRC" -B "$SRC/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -89,7 +90,7 @@ gcc -O2 -Wall -o "$WORK/wpe-smoke" "$HERE/smoke.c" \
   "$PREFIX/lib/libWPEWebKit-2.0.so" \
   $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --libs-only-l wpe-webkit-2.0 wpe-platform-headless-2.0 | sed 's/-lWPEWebKit-2.0//') \
   -Wl,-rpath,"$PREFIX/lib"
-WPE_PLATFORM=headless WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 \
+WPE_PLATFORM=headless WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 JSC_useJIT=false \
   WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_EXEC_PATH="$helpers" \
   "$WORK/wpe-smoke"
 find "$PREFIX/lib" -type f \( -name '*.so*' -o -name 'WPE*Process' \) -exec strip --strip-unneeded {} +
