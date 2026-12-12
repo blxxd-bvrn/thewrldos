@@ -85,7 +85,9 @@ bundle="$PREFIX/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
 [ ! -f "$bundle" ] || patchelf --set-rpath '$ORIGIN/../..' "$bundle"
 # Prove that this SDK really produces pixels before publishing it.
 gcc -O2 -Wall -o "$WORK/wpe-smoke" "$HERE/smoke.c" \
-  $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0) \
+  $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --cflags --libs-only-other wpe-webkit-2.0 wpe-platform-headless-2.0) \
+  "$PREFIX/lib/libWPEWebKit-2.0.so" \
+  $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --libs-only-l wpe-webkit-2.0 wpe-platform-headless-2.0 | sed 's/-lWPEWebKit-2.0//') \
   -Wl,-rpath,"$PREFIX/lib"
 WPE_PLATFORM=headless WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 \
   WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_EXEC_PATH="$helpers" \
