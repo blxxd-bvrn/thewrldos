@@ -171,7 +171,33 @@ void about_open(void) {
 }
 
 /* ======================= Properties ======================= */
-typedef struct { vnode_t *n; bool ro; char info[200]; } prop_t;
+typedef struct {
+    vnode_t *n;
+    bool ro;
+    char info[200];
+    vnode_t *cursor;            /* incremental folder-size walk */
+    uint32_t total;
+    bool size_done;
+} prop_t;
+
+/* A folder's size used to be computed with one synchronous vfs_tree_size()
+ * call during painting, which could make the entire shell look frozen. Walk a
+ * small number of nodes per timer tick instead; no recursion or allocation. */
+static void prop_size_step(window_t *w) {
+    prop_t *p = w->data;
+    if (p->size_done) return;
+    for (int i = 0; i < 64; i++) {
+        vnode_t *v = p->cursor;
+        p->total += v->size;
+        if (v->dir && v->child) p->cursor = v->child;
+        else {
+            while (p->cursor != p->n && !p->cursor->next) p->cursor = p->cursor->parent;
+            if (p->cursor == p->n) { p->size_done = true; break; }
+            p->cursor = p->cursor->next;
+        }
+    }
+    w->dirty = true;
+}
 static void prop_paint(window_t *w) {
     prop_t *p = w->data; canvas_t *c = w->surf; vnode_t *n = p->n;
     gfx_clear(c, T.face);
@@ -192,8 +218,11 @@ static void prop_paint(window_t *w) {
     } while (0)
     ROW("Type:", file_type_name(n));
     if (n->parent) { vfs_path(n->parent, path, sizeof path); ROW("Location:", path); }
-    uint32_t sz = vfs_tree_size(n); format_size(b, sizeof b, sz);
-    char b2[200]; snprintf(b2, sizeof b2, "%s (%u bytes)", b, sz); ROW("Size:", b2);
+    uint32_t sz = p->total;
+    char b2[200];
+    if (!p->size_done) snprintf(b2, sizeof b2, "Calculating... (%u bytes so far)", sz);
+    else { format_size(b, sizeof b, sz); snprintf(b2, sizeof b2, "%s (%u bytes)", b, sz); }
+    ROW("Size:", b2);
     if (n->dir) { snprintf(b, sizeof b, "%d items", vfs_count_children(n)); ROW("Contains:", b); }
     hline(c, 16, y + 2, body.w - 20, T.face_dark); y += 10;
     snprintf(b, sizeof b, "%02d/%02d/%04d %02d:%02d:%02d", n->mtime.month, n->mtime.day, n->mtime.year, n->mtime.hour, n->mtime.minute, n->mtime.second); ROW("Modified:", b);
@@ -209,7 +238,7 @@ static void prop_paint(window_t *w) {
 }
 void properties_open(vnode_t *n) {
     if (!n) return;
-    prop_t *p = kzalloc(sizeof *p); p->n = n; p->ro = n->readonly;
+    prop_t *p = kzalloc(sizeof *p); p->n = n; p->ro = n->readonly; p->cursor = n;
     const char *e = vfs_ext(n->name);
     if (!n->dir && !strcasecmp(e, "exe")) pe_probe(n, p->info, sizeof p->info);
     else if (!n->dir && !strcasecmp(e, "dmg")) { uint32_t sz; uint8_t *d = dmg_extract(n->data, n->size, &sz, p->info, sizeof p->info); kfree(d); }
@@ -221,5 +250,6 @@ void properties_open(vnode_t *n) {
     if (owner && wm_alive(owner)) w->owner = owner;
     w->data = p; w->paint = prop_paint; w->icon = file_icon(n);
     w->destroy = free_data;
+    wm_set_timer(w, 8, prop_size_step);
     wm_center(w);
 }
