@@ -1,0 +1,36 @@
+name: WPE WebKit SDK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/wpe/**'
+      - '.github/workflows/build-wpe.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the upstream WPE build dependencies
+        run: sudo tools/wpe/install-deps-ubuntu.sh
+      - name: Build the relocatable WPE SDK
+        run: bash tools/wpe/build-wpe.sh
+        env:
+          JOBS: 2
+      - name: Publish the pinned SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          name=wpe-webkit-2.54.4-ubuntu24.04-x86_64-wrld
+          gh release delete wpe-sdk --yes --cleanup-tag 2>/dev/null || true
+          gh release create wpe-sdk \
+            --target "$GITHUB_SHA" \
+            --title "WPE WebKit 2.54.4 SDK for THE WRLD OS" \
+            --notes "Upstream WPE WebKit 2.54.4 built on Ubuntu 24.04. Native WPEPlatform headless/shared-memory frontend; GStreamer media enabled. No GTK, legacy libwpe API, Wayland/DRM, WebGL, AVIF/JXL or WebRTC. Built from $GITHUB_SHA; see the manifest and tools/wpe/build-wpe.sh for the exact configuration." \
+            "dist/$name.tar.xz" "dist/$name.tar.xz.sha256" "dist/$name.manifest.txt"

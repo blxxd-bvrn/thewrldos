@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Build a relocatable WPE WebKit SDK for THE WRLD OS on Ubuntu 24.04 x86_64.
+# Upstream WPE WebKit 2.54.4, WPEPlatform headless + shared-memory rendering.
+# No GTK, libwpe legacy API, Wayland/DRM, WebGL, AVIF/JXL or WebRTC. Video and
+# audio stay enabled through GStreamer. Run as a normal user after installing
+# tools/wpe/install-deps-ubuntu.sh (root or sudo).
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+WPE_VERSION=2.54.4
+WPE_SHA256=1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+PREFIX=${PREFIX:-$PWD/wpe-sdk}
+OUT=${OUT:-$PWD/dist}
+WORK=${WORK:-$PWD/work}
+JOBS=${JOBS:-2}
+mkdir -p "$PREFIX" "$OUT" "$WORK"
+TAR="$WORK/wpewebkit-$WPE_VERSION.tar.xz"
+if [ ! -f "$TAR" ]; then
+  curl --fail --location --retry 5 --retry-delay 5 -o "$TAR.part" "https://wpewebkit.org/releases/wpewebkit-$WPE_VERSION.tar.xz"
+  mv "$TAR.part" "$TAR"
+fi
+echo "$WPE_SHA256  $TAR" | sha256sum -c -
+SRC="$WORK/wpewebkit-$WPE_VERSION"
+if [ ! -d "$SRC" ]; then
+  tar -C "$WORK" -xf "$TAR"
+  patch -d "$SRC" -p1 --forward <"$HERE/0001-webkit-exec-path-in-release-builds.patch"
+fi
+cmake -S "$SRC" -B "$SRC/build" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+  -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_INSTALL_LIBEXECDIR=lib/wpe \
+  -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DUSE_LD_LLD=ON \
+  -DPORT=WPE \
+  -DENABLE_WPE_PLATFORM=ON \
+  -DENABLE_WPE_PLATFORM_HEADLESS=ON \
+  -DENABLE_WPE_PLATFORM_DRM=OFF \
+  -DENABLE_WPE_PLATFORM_WAYLAND=OFF \
+  -DENABLE_WPE_LEGACY_API=OFF \
+  -DENABLE_WPE_QT_API=OFF \
+  -DENABLE_MINIBROWSER=OFF \
+  -DENABLE_WEBDRIVER=OFF \
+  -DENABLE_SPELLCHECK=OFF \
+  -DENABLE_INTROSPECTION=OFF \
+  -DENABLE_DOCUMENTATION=OFF \
+  -DENABLE_JOURNALD_LOG=OFF \
+  -DUSE_LIBBACKTRACE=OFF \
+  -DUSE_SYSPROF_CAPTURE=OFF \
+  -DUSE_ATK=OFF \
+  -DUSE_GBM=OFF \
+  -DENABLE_WEBGL=OFF \
+  -DUSE_AVIF=OFF \
+  -DUSE_JPEGXL=OFF \
+  -DUSE_LCMS=OFF \
+  -DUSE_GSTREAMER=ON \
+  -DENABLE_VIDEO=ON \
+  -DENABLE_WEB_AUDIO=ON \
+  -DENABLE_MEDIA_SOURCE=ON \
+  -DENABLE_MEDIA_STREAM=OFF \
+  -DENABLE_WEB_RTC=OFF \
+  -DUSE_GSTREAMER_WEBRTC=OFF \
+  -DENABLE_ENCRYPTED_MEDIA=OFF \
+  -DENABLE_SPEECH_SYNTHESIS=OFF \
+  -DENABLE_GAMEPAD=OFF \
+  -DENABLE_WEBXR=OFF \
+  -DENABLE_BUBBLEWRAP_SANDBOX=OFF
+ninja -C "$SRC/build" -j"$JOBS"
+cmake --install "$SRC/build"
+# pkg-config files are as relocatable as the binaries: two levels up from
+# lib/pkgconfig is whichever prefix the SDK was unpacked into.
+for pc in "$PREFIX"/lib/pkgconfig/*.pc; do
+  sed -i '1s|^prefix=.*|prefix=${pcfiledir}/../..|' "$pc"
+done
+helpers="$PREFIX/lib/wpe/wpe-webkit-2.0"
+for so in "$PREFIX"/lib/*.so*; do
+  [ -L "$so" ] && continue
+  patchelf --set-rpath '$ORIGIN' "$so"
+done
+for exe in "$helpers"/WPE*Process; do patchelf --set-rpath '$ORIGIN/../..' "$exe"; done
+bundle="$PREFIX/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
+[ ! -f "$bundle" ] || patchelf --set-rpath '$ORIGIN/../..' "$bundle"
+find "$PREFIX/lib" -type f \( -name '*.so*' -o -name 'WPE*Process' \) -exec strip --strip-unneeded {} +
+# Keep the engine and bundled third-party license notices with the SDK.
+mkdir -p "$PREFIX/share/doc/wpe-webkit"
+(cd "$SRC" && find Source -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'copyright*' \) -print0 | tar --null -cf - --files-from=-) | tar -xf - -C "$PREFIX/share/doc/wpe-webkit"
+cp "$HERE/LICENSE" "$PREFIX/share/doc/wpe-webkit/BUILD-RECIPE-LICENSE"
+name="wpe-webkit-$WPE_VERSION-ubuntu24.04-x86_64-wrld"
+{
+  echo "wpewebkit=$WPE_VERSION"
+  echo "source=https://wpewebkit.org/releases/wpewebkit-$WPE_VERSION.tar.xz"
+  echo "source_sha256=$WPE_SHA256"
+  echo "frontend=WPEPlatform headless, shared memory, native Cairo"
+  echo "media=GStreamer video, audio and Media Source Extensions enabled"
+  echo "legacy_api=off"
+  echo "gtk=off"
+  echo "wayland=off"
+  echo "drm=off"
+  echo "webgl=off"
+  echo "avif=off"
+  echo "jpegxl=off"
+  echo
+  echo "# host dependencies of libWPEWebKit-2.0.so"
+  ldd "$PREFIX/lib/libWPEWebKit-2.0.so.1" | awk '/=> \//{print $1, $3}' | grep -v "$PREFIX" | sort || true
+} >"$PREFIX/MANIFEST.txt"
+tar -C "$PREFIX" -cJf "$OUT/$name.tar.xz" .
+(cd "$OUT" && sha256sum "$name.tar.xz" >"$name.tar.xz.sha256")
+cp "$PREFIX/MANIFEST.txt" "$OUT/$name.manifest.txt"
+echo "Built $OUT/$name.tar.xz"
