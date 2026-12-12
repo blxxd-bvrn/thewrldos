@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the upstream WPE build dependencies
-        run: sudo tools/wpe/install-deps-ubuntu.sh
+        run: sudo bash tools/wpe/install-deps-ubuntu.sh
       - name: Build the relocatable WPE SDK
         run: bash tools/wpe/build-wpe.sh
         env:
