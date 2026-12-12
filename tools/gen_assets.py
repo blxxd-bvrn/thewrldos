@@ -707,15 +707,53 @@ ICONS = [
     ("browser", ic_browser), ("stop", ic_stop), ("refresh", ic_refresh), ("home", ic_home), ("lock", ic_lock),
     ("media_player", ic_media_player), ("music_file", ic_music_file), ("package", ic_package), ("wordpad", ic_wordpad),
     ("drive_cd", ic_drive_cd), ("drive_usb", ic_drive_usb), ("cards", ic_cards), ("pinball", ic_pinball), ("fps", ic_fps),
-    ("zip_folder", ic_zip_folder),
+    ("zip_folder", ic_zip_folder), ("movie_maker", ic_media_player),
+    ("my_music", ic_music_file), ("my_videos", ic_media_player), ("my_pictures", ic_image_file),
 ]
 SIZES = [48, 32, 16]
+
+# Frutiger Aero artwork overrides. These transparent PNGs replace selected
+# procedural icons while retaining the existing three-resolution atlas format.
+AERO_FILES = {
+    "computer": "computer.png", "desktop": "computer.png",
+    "folder": "folder.png", "folder_open": "folder.png", "my_documents": "my-documents.png",
+    "my_music": "my-music.png", "my_videos": "my-videos.png", "my_pictures": "my-pictures.png",
+    "recycle_bin": "recycle-bin.png", "recycle_full": "recycle-bin.png",
+    "text_file": "text-file.png", "file": "text-file.png", "notepad": "notepad.png", "wordpad": "wordpad.png",
+    "terminal": "terminal.png", "script": "script.png", "exe": "exe.png",
+    "control_panel": "control-panel.png", "calculator": "calculator.png", "paint": "paint.png", "taskmgr": "taskmgr.png",
+    "dmg": "package.png", "app_bundle": "package.png", "drive_dmg": "package.png", "package": "package.png",
+    "drive": "drive.png", "drive_usb": "drive-usb.png", "drive_cd": "drive-cd.png",
+    "help": "help.png", "question": "help.png", "about": "info.png", "info": "info.png",
+    "run": "run.png", "search": "search.png", "power": "power.png", "logoff": "logoff.png", "restart": "restart.png",
+    "warning": "warning.png", "error": "error.png", "stop": "stop.png", "refresh": "refresh.png",
+    "browser": "browser.png", "logo": "browser.png", "start_logo": "browser.png",
+    "back": "back.png", "forward": "forward.png", "up": "up.png", "go": "go.png", "home": "home.png", "lock": "lock.png",
+    "cp_system": "cp-system.png", "cp_network": "cp-network.png", "cp_hardware": "cp-hardware.png",
+    "cp_programs": "cp-programs.png", "cp_users": "cp-users.png", "cp_appearance": "cp-appearance.png",
+    "cp_clock": "cp-clock.png", "cp_ease": "cp-ease.png", "cp_display": "cp-display.png",
+    "cp_mouse": "cp-mouse.png", "cp_keyboard": "cp-keyboard.png", "cp_sound": "cp-sound.png",
+    "cp_devices": "cp-devices.png", "cp_datetime": "cp-datetime.png", "cp_taskbar": "cp-taskbar.png", "cp_fonts": "cp-fonts.png",
+    "sys_file": "sys-file.png", "image_file": "image-file.png",
+    "user_flower": "user-flower.jpg", "user_planet": "user-planet.jpg", "user_fish": "user-fish.jpg", "user_mountain": "user-mountain.jpg",
+    "explorer": "explorer.png", "shell_folder": "shell-folder.png", "setup": "setup.png",
+    "game": "game.png", "cards": "cards.png", "pinball": "pinball.png", "fps": "fps.png", "zip_folder": "zip-folder.png",
+    "media_player": "media-player.png", "movie_maker": "movie-maker.png", "music_file": "music-file.png",
+}
+
+def icon_art(name, fn):
+    override = AERO_FILES.get(name)
+    if override:
+        path = os.path.join(ROOT, "assets", "aero-icons", override)
+        if os.path.isfile(path):
+            return Image.open(path).convert("RGBA").resize((SS, SS), Image.LANCZOS), True
+    return fn(), False
 
 def gen_icons():
     out = bytearray(struct.pack("<II", len(ICONS), len(SIZES)))
     for name, fn in ICONS:
-        img = fn()
-        if not name.startswith("user_") and name not in ("start_logo",):
+        img, generated = icon_art(name, fn)
+        if not generated and not name.startswith("user_") and name not in ("start_logo",):
             img = shadow(img, 70)
         for s in SIZES:
             small = img.resize((s, s), Image.LANCZOS)
@@ -729,9 +767,9 @@ def gen_icons():
     # preview sheet
     sheet = Image.new("RGBA", (len(ICONS) * 52, 104), (236, 233, 216, 255))
     for k, (name, fn) in enumerate(ICONS):
-        img = fn().resize((48, 48), Image.LANCZOS)
-        sheet.alpha_composite(img, (k * 52, 2))
-        sheet.alpha_composite(fn().resize((32, 32), Image.LANCZOS), (k * 52 + 8, 54))
+        img, _ = icon_art(name, fn)
+        sheet.alpha_composite(img.resize((48, 48), Image.LANCZOS), (k * 52, 2))
+        sheet.alpha_composite(img.resize((32, 32), Image.LANCZOS), (k * 52 + 8, 54))
     sheet.save(os.path.join(ROOT, "assets/icons_preview.png"))
     return [n for n, _ in ICONS]
 

@@ -103,6 +103,10 @@ enum {
     ICON_PINBALL = 76,
     ICON_FPS = 77,
     ICON_ZIP_FOLDER = 78,
-    ICON_COUNT = 79
+    ICON_MOVIE_MAKER = 79,
+    ICON_MY_MUSIC = 80,
+    ICON_MY_VIDEOS = 81,
+    ICON_MY_PICTURES = 82,
+    ICON_COUNT = 83
 };
 #endif

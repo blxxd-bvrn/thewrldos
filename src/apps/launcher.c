@@ -25,7 +25,7 @@ const app_info_t app_table[] = {
     { "pinball", "Orbit Pinball", "A pinball table among the moons", ICON_PINBALL },
     { "sentinel", "WRLD Sentinel", "A first-person maze shooter", ICON_FPS },
     { "wmplayer", "THE WRLD Media Player", "Play music and sounds", ICON_MEDIA_PLAYER },
-    { "moviemaker", "WRLD Movie Maker", "Edit videos, audio, titles and effects", ICON_MEDIA_PLAYER },
+    { "moviemaker", "WRLD Movie Maker", "Edit videos, audio, titles and effects", ICON_MOVIE_MAKER },
     { "speech", "Text to Speech", "Read text aloud with speech synthesis", ICON_CP_SOUND },
     { "wrld3d", "WRLD 3D", "Test the 3D engine", ICON_CP_DISPLAY },
     { "logonthemer", "Logon Skin Themer", "Choose the look of the welcome screen", ICON_CP_APPEARANCE },
@@ -116,6 +116,9 @@ int file_icon(vnode_t *n) {
         if (str_ends_with_ci(n->name, ".app")) return ICON_APP_BUNDLE;
         if (!n->parent) { int k = vfs_drive_kind(n->drive); return k == 2 ? ICON_DRIVE_DMG : k == 3 ? ICON_DRIVE_CD : k == 4 ? ICON_DRIVE_USB : ICON_DRIVE; }
         if (!strcasecmp(n->name, "My Documents")) return ICON_MY_DOCUMENTS;
+        if (!strcasecmp(n->name, "My Music")) return ICON_MY_MUSIC;
+        if (!strcasecmp(n->name, "My Videos")) return ICON_MY_VIDEOS;
+        if (!strcasecmp(n->name, "My Pictures")) return ICON_MY_PICTURES;
         return ICON_FOLDER;
     }
     const char *e = vfs_ext(n->name);

@@ -1002,7 +1002,7 @@ static void dialog_paint(window_t *w) {
 static void dialog_destroy(window_t *w) { dialog_close(w); }
 static void finish_open_dialog(wmm_app_t *a, int kind) {
     open_dialog(a, kind);
-    if (a->dialog) { a->dialog->paint = dialog_paint; a->dialog->destroy = dialog_destroy; a->dialog->icon = ICON_MEDIA_PLAYER; wm_center(a->dialog); }
+    if (a->dialog) { a->dialog->paint = dialog_paint; a->dialog->destroy = dialog_destroy; a->dialog->icon = ICON_MOVIE_MAKER; wm_center(a->dialog); }
 }
 
 /* ---------------- commands ---------------- */
@@ -1760,7 +1760,7 @@ void moviemaker_open(const char *path) {
     wmm_proj_init(&a->proj, 48000);
     wmm_proj_reset_default(&a->proj);
     a->tour = vfs_resolve(TOUR_MARK, NULL) ? -1 : 0;
-    w->data = a; w->icon = ICON_MEDIA_PLAYER; w->min_w = 780; w->min_h = 520;
+    w->data = a; w->icon = ICON_MOVIE_MAKER; w->min_w = 780; w->min_h = 520;
     w->paint = app_paint; w->mouse = app_mouse; w->key = app_key; w->timer = app_timer;
     w->menu_cmd = app_cmd; w->close = app_close; w->destroy = app_destroy; w->drop = app_drop;
     w->menus = kmalloc(sizeof app_menus); memcpy(w->menus, app_menus, sizeof app_menus); w->nmenus = ARRAY_LEN(app_menus);
