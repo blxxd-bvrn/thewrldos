@@ -72,3 +72,50 @@
  
      m_surface->didRenderFrame(targetContents);
      m_surface->sendFrame();
+--- a/Source/WebCore/platform/graphics/skia/SkiaBackingStore.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaBackingStore.cpp
+@@ -31,6 +31,7 @@
+ #include "CoordinatedTileBuffer.h"
+ #include "FontRenderOptions.h"
+ #include "PlatformDisplay.h"
++#include "ProcessCapabilities.h"
+ #include "SkiaDamageRegion.h"
+ #include "SkiaPaintingEngine.h"
+ #include "SkiaUtilities.h"
+@@ -308,8 +309,24 @@
+         }
+     } else {
+         auto& unacceleratedBuffer = static_cast<CoordinatedUnacceleratedTileBuffer&>(buffer);
+-        ensureTexture(tileRect.size(), buffer);
+-        m_texture->updateContents(unacceleratedBuffer.data(), dirtyRect, { }, unacceleratedBuffer.stride(), buffer.pixelFormat());
++        if (!ProcessCapabilities::canUseAcceleratedBuffers()) {
++            // Keep CPU tiles as raster images. A BitmapTexture would require a
++            // current GL context even when the final target is shared memory.
++            m_texture = nullptr;
++            m_surface = nullptr;
++            m_cachedImage = nullptr;
++            auto colorType = buffer.pixelFormat() == PixelFormat::BGRA8 ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
++            auto alphaType = buffer.supportsAlpha() ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
++            auto info = SkImageInfo::Make(tileRect.width(), tileRect.height(), colorType, alphaType, SkColorSpace::MakeSRGB());
++            SkPixmap pixmap(info, unacceleratedBuffer.data(), unacceleratedBuffer.stride());
++            unacceleratedBuffer.ref();
++            m_cachedImage = SkImages::RasterFromPixmap(pixmap, [](const void*, void* context) {
++                static_cast<CoordinatedTileBuffer*>(context)->deref();
++            }, &unacceleratedBuffer);
++        } else {
++            ensureTexture(tileRect.size(), buffer);
++            m_texture->updateContents(unacceleratedBuffer.data(), dirtyRect, { }, unacceleratedBuffer.stride(), buffer.pixelFormat());
++        }
+     }
+ 
+     WTFEndSignpost(this, SkiaBackingStoreTileUpdate);
+@@ -350,6 +367,9 @@
+     if (m_surface)
+         return SkRect::MakeWH(m_surface->width(), m_surface->height());
+ 
++    if (m_cachedImage)
++        return SkRect::MakeWH(m_cachedImage->width(), m_cachedImage->height());
++
+     // The texture image spans allocatedSize() - only the top-left size() region is real content.
+     if (m_texture) {
+         auto size = m_texture->size();
