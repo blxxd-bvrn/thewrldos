@@ -94,9 +94,20 @@ gcc -O2 -Wall -o "$WORK/wpe-smoke" "$HERE/smoke.c" \
   "$PREFIX/lib/libWPEWebKit-2.0.so" \
   $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --libs-only-l wpe-webkit-2.0 wpe-platform-headless-2.0 | sed 's/-lWPEWebKit-2.0//') \
   -Wl,-rpath,"$PREFIX/lib"
+# If the WebProcess fails, keep its core and show where the CPU-only path broke.
+echo /tmp/wrld-wpe-core | sudo tee /proc/sys/kernel/core_pattern >/dev/null
+set +e
+ulimit -c unlimited
 WPE_PLATFORM=headless WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 JSC_useJIT=false \
   WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_EXEC_PATH="$helpers" \
+  G_MESSAGES_DEBUG=all WEBKIT_DEBUG=Compositing,Rendering \
   "$WORK/wpe-smoke"
+smoke_status=$?
+set -e
+if [ "$smoke_status" -ne 0 ] && [ -f /tmp/wrld-wpe-core ]; then
+  gdb -q -batch -ex 'thread apply all bt 12' "$helpers/WPEWebProcess" /tmp/wrld-wpe-core || true
+fi
+[ "$smoke_status" -eq 0 ]
 find "$PREFIX/lib" -type f \( -name '*.so*' -o -name 'WPE*Process' \) -exec strip --strip-unneeded {} +
 # Keep the engine and bundled third-party license notices with the SDK.
 mkdir -p "$PREFIX/share/doc/wpe-webkit"

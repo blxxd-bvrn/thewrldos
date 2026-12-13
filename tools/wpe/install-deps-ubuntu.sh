@@ -5,7 +5,7 @@ if [ "$(id -u)" -ne 0 ]; then exec sudo "$0" "$@"; fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl xz-utils patch patchelf binutils \
+  ca-certificates curl xz-utils patch patchelf binutils gdb \
   clang lld cmake ninja-build ccache pkg-config gperf ruby python3 unifdef \
   perl libfile-copy-recursive-perl gettext bison flex \
   libglib2.0-dev libsoup-3.0-dev libicu-dev libxml2-dev libxslt1-dev \

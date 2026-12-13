@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the upstream WPE build dependencies
         run: sudo bash tools/wpe/install-deps-ubuntu.sh
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: .ccache
           key: wpe-ccache-${{ hashFiles('tools/wpe/**') }}
@@ -40,3 +40,9 @@ jobs:
             --title "WPE WebKit 2.54.2 SDK for THE WRLD OS" \
             --notes "Upstream WPE WebKit 2.54.2 built on Ubuntu 24.04. Native WPEPlatform headless/shared-memory frontend; GStreamer media enabled. No GTK, legacy libwpe API, Wayland/DRM, WebGL, AVIF/JXL or WebRTC. Built from $GITHUB_SHA; see the manifest and tools/wpe/build-wpe.sh for the exact configuration." \
             "dist/$name.tar.xz" "dist/$name.tar.xz.sha256" "dist/$name.manifest.txt"
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: wpe-ccache-${{ hashFiles('tools/wpe/**') }}
