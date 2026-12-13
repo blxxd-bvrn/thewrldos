@@ -82,7 +82,7 @@
  #include "SkiaDamageRegion.h"
  #include "SkiaPaintingEngine.h"
  #include "SkiaUtilities.h"
-@@ -308,8 +309,24 @@
+@@ -308,8 +309,25 @@
          }
      } else {
          auto& unacceleratedBuffer = static_cast<CoordinatedUnacceleratedTileBuffer&>(buffer);
@@ -96,7 +96,8 @@
 +            m_cachedImage = nullptr;
 +            auto colorType = buffer.pixelFormat() == PixelFormat::BGRA8 ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
 +            auto alphaType = buffer.supportsAlpha() ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
-+            auto info = SkImageInfo::Make(tileRect.width(), tileRect.height(), colorType, alphaType, SkColorSpace::MakeSRGB());
++            auto bufferSize = unacceleratedBuffer.size();
++            auto info = SkImageInfo::Make(bufferSize.width(), bufferSize.height(), colorType, alphaType, SkColorSpace::MakeSRGB());
 +            SkPixmap pixmap(info, unacceleratedBuffer.data(), unacceleratedBuffer.stride());
 +            unacceleratedBuffer.ref();
 +            m_cachedImage = SkImages::RasterFromPixmap(pixmap, [](const void*, void* context) {
@@ -109,7 +110,7 @@
      }
  
      WTFEndSignpost(this, SkiaBackingStoreTileUpdate);
-@@ -350,6 +367,9 @@
+@@ -350,6 +368,9 @@
      if (m_surface)
          return SkRect::MakeWH(m_surface->width(), m_surface->height());
  
