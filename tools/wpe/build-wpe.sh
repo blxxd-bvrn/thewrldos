@@ -108,6 +108,14 @@ if [ "$smoke_status" -ne 0 ] && [ -f /tmp/wrld-wpe-core ]; then
   gdb -q -batch -ex 'thread apply all bt 12' "$helpers/WPEWebProcess" /tmp/wrld-wpe-core || true
 fi
 [ "$smoke_status" -eq 0 ]
+# The view is gone, but its helpers can take a moment to exit. Do not strip an
+# executable while the kernel still has it mapped (ETXTBSY).
+for _ in {1..50}; do
+  pgrep -f "$helpers/WPEWebProcess" >/dev/null || break
+  sleep 0.1
+done
+pkill -TERM -f "$helpers/WPEWebProcess" 2>/dev/null || true
+pkill -TERM -f "$helpers/WPENetworkProcess" 2>/dev/null || true
 find "$PREFIX/lib" -type f \( -name '*.so*' -o -name 'WPE*Process' \) -exec strip --strip-unneeded {} +
 # Keep the engine and bundled third-party license notices with the SDK.
 mkdir -p "$PREFIX/share/doc/wpe-webkit"
