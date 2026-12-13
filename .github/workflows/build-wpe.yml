@@ -18,10 +18,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the upstream WPE build dependencies
         run: sudo bash tools/wpe/install-deps-ubuntu.sh
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: wpe-ccache-${{ hashFiles('tools/wpe/**') }}
+          restore-keys: wpe-ccache-
       - name: Build the relocatable WPE SDK
         run: bash tools/wpe/build-wpe.sh
         env:
           JOBS: 2
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
       - name: Publish the pinned SDK
         env:
           GH_TOKEN: ${{ github.token }}

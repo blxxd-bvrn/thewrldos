@@ -12,6 +12,8 @@ PREFIX=${PREFIX:-$PWD/wpe-sdk}
 OUT=${OUT:-$PWD/dist}
 WORK=${WORK:-$PWD/work}
 JOBS=${JOBS:-2}
+export CCACHE_DIR=${CCACHE_DIR:-$PWD/.ccache}
+ccache --max-size=4G >/dev/null
 mkdir -p "$PREFIX" "$OUT" "$WORK"
 TAR="$WORK/wpewebkit-$WPE_VERSION.tar.xz"
 if [ ! -f "$TAR" ]; then
@@ -32,6 +34,8 @@ cmake -S "$SRC" -B "$SRC/build" -G Ninja \
   -DCMAKE_INSTALL_LIBEXECDIR=lib/wpe \
   -DCMAKE_C_COMPILER=clang \
   -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -DUSE_LD_LLD=ON \
   -DPORT=WPE \
   -DENABLE_WPE_PLATFORM=ON \

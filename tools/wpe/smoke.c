@@ -6,14 +6,20 @@
 static GMainLoop *loop;
 static gboolean got_frame;
 static gboolean timeout(gpointer data) { (void)data; g_main_loop_quit(loop); return G_SOURCE_REMOVE; }
+static void crashed(WebKitWebView *web, WebKitWebProcessTerminationReason reason, gpointer data) {
+    (void)web; (void)data;
+    g_printerr("WPE WebProcess terminated: %d\n", (int)reason);
+    g_main_loop_quit(loop);
+}
 static void rendered(WPEView *view, WPEBuffer *buffer, gpointer data) {
     (void)view; (void)data;
+    g_printerr("WPE frame arrived: %dx%d\n", wpe_buffer_get_width(buffer), wpe_buffer_get_height(buffer));
     const guint8 *pixels = NULL;
     gsize size = 0, stride = 0;
     if (WPE_IS_BUFFER_SHM(buffer)) {
-        GBytes *bytes = wpe_buffer_shm_get_data(buffer);
+        GBytes *bytes = wpe_buffer_shm_get_data(WPE_BUFFER_SHM(buffer));
         if (bytes) pixels = g_bytes_get_data(bytes, &size);
-        stride = wpe_buffer_shm_get_stride(buffer);
+        stride = wpe_buffer_shm_get_stride(WPE_BUFFER_SHM(buffer));
     } else {
         GError *error = NULL;
         GBytes *bytes = wpe_buffer_import_to_pixels(buffer, &error);
@@ -34,6 +40,7 @@ int main(void) {
         return 1;
     }
     WebKitWebView *web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, NULL));
+    g_signal_connect(web, "web-process-terminated", G_CALLBACK(crashed), NULL);
     WPEView *view = webkit_web_view_get_wpe_view(web);
     wpe_view_resized(view, 64, 64);
     wpe_view_map(view);

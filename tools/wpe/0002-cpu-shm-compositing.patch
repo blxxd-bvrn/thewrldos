@@ -42,7 +42,20 @@
      m_workQueue->dispatchSync([this] {
          // GLNativeWindowType depends on the EGL implementation: reinterpret_cast works
          // for pointers (only if they are 64-bit wide and not for other cases), and static_cast for
-@@ -603,10 +612,12 @@
+@@ -504,8 +513,10 @@
+     if (m_fpsCounter.drawsFPS)
+         drawFPSCounter(*canvas);
+ 
+-    if (auto* surface = canvas->getSurface())
+-        PlatformDisplay::sharedDisplay().skiaGrContext()->flushAndSubmit(surface, GrSyncCpu::kNo);
++    if (ProcessCapabilities::canUseAcceleratedBuffers()) {
++        if (auto* surface = canvas->getSurface())
++            PlatformDisplay::sharedDisplay().skiaGrContext()->flushAndSubmit(surface, GrSyncCpu::kNo);
++    }
+ 
+     if (hasRunningAnimations)
+         requestComposition(CompositionReason::Animation);
+@@ -603,10 +614,12 @@
  
      WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", reasonsToString(reasons).ascii().data());
  
