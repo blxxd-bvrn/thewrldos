@@ -119,3 +119,23 @@
      // The texture image spans allocatedSize() - only the top-left size() region is real content.
      if (m_texture) {
          auto size = m_texture->size();
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferNativeImage.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferNativeImage.cpp
+@@ -40,6 +40,7 @@
+ #if USE(SKIA)
+ #include "GLContext.h"
+ #include "PlatformDisplay.h"
++#include "ProcessCapabilities.h"
+ #include "SkiaUtilities.h"
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorSpace.h>
+@@ -169,6 +170,9 @@
+ {
+     waitForContentsIfNeeded();
+ 
++    if (!ProcessCapabilities::canUseAcceleratedBuffers())
++        return m_image->platformImage();
++
+     if (!tryEnsureBuffer(UseSkiaForCompositing::Yes))
+         return nullptr;
+ 
