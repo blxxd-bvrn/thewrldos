@@ -139,3 +139,23 @@
      if (!tryEnsureBuffer(UseSkiaForCompositing::Yes))
          return nullptr;
  
+--- a/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
+@@ -29,6 +29,7 @@
+ #if USE(SKIA)
+ #include "FontRenderOptions.h"
+ #include "GLContext.h"
++#include "ProcessCapabilities.h"
+ 
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorSpace.h>
+@@ -369,6 +370,9 @@
+ 
+ GLContext* PlatformDisplay::skiaGLContext()
+ {
++    if (!ProcessCapabilities::canUseAcceleratedBuffers())
++        return nullptr;
++
+ #if PLATFORM(GTK) || PLATFORM(WPE) || (PLATFORM(PLAYSTATION) && !USE(COORDINATED_GRAPHICS))
+     if (!s_skiaGLContext) {
+         s_skiaGLContext = SkiaGLContext::create(*this);
