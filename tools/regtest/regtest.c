@@ -107,7 +107,7 @@ int main(void) {
     say("hkcr delete %ld", RegDeleteKeyA(HKEY_CLASSES_ROOT, ".rtx"));
 
     /* what programs look up */
-    n = sizeof buf; e = RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "ProductName", RRF_RT_REG_SZ, &t, buf, &n);
+    n = sizeof buf; e = RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\WRLDCORP\\WRLDOS\\CurrentVersion", "ProductName", RRF_RT_REG_SZ, &t, buf, &n);
     say("productname %ld %s", e, e ? "" : (char *)buf);
     n = sizeof buf; e = RegGetValueA(HKEY_CURRENT_USER, "Control Panel\\International", "sShortDate", RRF_RT_ANY, &t, buf, &n); say("shortdate %ld %s", e, e ? "" : (char *)buf);
 

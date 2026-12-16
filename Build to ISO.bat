@@ -63,7 +63,8 @@ goto :done
 
 :buildvm
 echo Building in the portable Linux build VM (nothing is installed; no administrator rights).
-echo The first time it downloads the build kit (about 1 GB) into "%LOCALAPPDATA%\WRLD OS build VM".
+echo The first time it downloads the build kit (about 1 GB) into "%LOCALAPPDATA%\WRLD OS build VM",
+echo or into the folder named by WRLD_BUILD_KIT - worth setting when that drive runs short of space.
 echo If it shows nothing for a long time with Windows Hypervisor Platform on, run: "Build to ISO.bat" vm-emulate
 echo.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%HERE%\tools\buildvm\build-iso.ps1" -Mode vm -Src "%HERE%" %VMOPT%

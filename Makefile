@@ -184,9 +184,9 @@ endif
 
 all: $(ISO)
 
-# the 64-bit edition with the browser's classic engine instead of WebKit (smaller; no WebKitGTK needed)
+# the 64-bit edition with the browser's classic engine instead of WPE/WebKit (smaller)
 classic:
-	$(MAKE) ARCH=x86_64 LX_WEBKITGTK=0
+	$(MAKE) ARCH=x86_64 CLASSIC=1
 
 # both editions
 both:
@@ -485,7 +485,7 @@ $(LXROOT)/Linux/usr/local/bin/%: samples/linux-media/%.c
 	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
 	@cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
 # fontconfig settings for those programs: the OS's fonts, with the generic names mapped onto them
-LXFONTCONF := $(if $(LXGNOME)$(LXGTK)$(LXWEBKITGTK),$(LXROOT)/Linux/etc/fonts/fonts.conf)
+LXFONTCONF := $(if $(LXGNOME)$(LXGTK)$(LXWEBKITGTK)$(LXWPE),$(LXROOT)/Linux/etc/fonts/fonts.conf)
 $(LXROOT)/Linux/etc/fonts/fonts.conf: Makefile
 	@mkdir -p $(dir $@)
 	@printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n  <dir>/mnt/c/WRLD/Fonts</dir>\n  <cachedir>/tmp/fontconfig</cachedir>\n  <alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>\n  <alias><family>serif</family><prefer><family>Liberation Sans</family></prefer></alias>\n  <alias><family>monospace</family><prefer><family>Liberation Mono</family></prefer></alias>\n  <alias><family>Cantarell</family><prefer><family>Liberation Sans</family></prefer></alias>\n  <config></config>\n</fontconfig>\n' > $(LXROOT)/Linux/etc/fonts/fonts.conf
@@ -524,22 +524,21 @@ $(LXROOT)/Linux/usr/share/wrld/keymap.xkb: tools/gen_keymap.c
 	@mkdir -p $(dir $@) $(WLGEN)
 	gcc -O2 -Wall -o $(WLGEN)/gen_keymap $< $$(pkg-config --cflags --libs xkbcommon)
 	$(WLGEN)/gen_keymap > $@
-# GTK 4 programs (samples/linux-gtk) through wrldcomp: about 35 MB of libraries, so only with
-#   make ARCH=x86_64 LX_GTK=1   (needs libgtk-4-dev)
-# (LX_WEBKITGTK first: the WebKit browser needs GTK 4 and the XKB data its rule copies)
-# The WebKit image is the default build: the 64-bit edition needs WebKitGTK 6.0 on the build
-# machine, and stops with what to install if it is missing. LX_WEBKITGTK=0 builds the smaller
-# image with the browser's classic engine instead.
-# make classic / make CLASSIC=1: the same as LX_WEBKITGTK=0
+# GTK 4 programs (samples/linux-gtk) through wrldcomp: optional, about 35 MB of libraries.
+# The default browser is the native WPE WebKit frontend below. The old WebKitGTK frontend
+# remains available with LX_WEBKITGTK=1 LX_WPE=0. CLASSIC=1 leaves out both WebKit engines.
 ifneq ($(CLASSIC),)
+LX_WPE := 0
 LX_WEBKITGTK := 0
 endif
-LX_WEBKITGTK ?= $(if $(filter x86_64,$(ARCH)),1)
+LX_WPE = $(if $(filter x86_64,$(ARCH)),1)
+LX_WPE_ON := $(filter-out 0,$(LX_WPE))
+LX_WEBKITGTK ?= 0
 LX_WEBKITGTK_ON := $(filter-out 0,$(LX_WEBKITGTK))
 ifneq ($(LX_WEBKITGTK_ON),)
 ifneq ($(filter-out clean check-% bench-% shader-fixtures assets,$(or $(MAKECMDGOALS),all)),)
 ifeq ($(shell pkg-config --exists webkitgtk-6.0 gtk4 2>/dev/null && echo y),)
-$(error The default 64-bit image includes The WRLD Browser's WebKit engine, but WebKitGTK 6.0 is not installed. Install the packages listed in README "Linux (or a WSL terminal)" (Ubuntu 24.04 or newer), use "Build to ISO.bat" / tools/build-iso.sh (they set up an Ubuntu 24.04 build when needed), or build the classic image with: make LX_WEBKITGTK=0)
+$(error LX_WEBKITGTK=1 needs WebKitGTK 6.0 and GTK 4 (Ubuntu 24.04 or newer), or use the default WPE frontend, or build with CLASSIC=1)
 endif
 endif
 endif
@@ -558,8 +557,8 @@ $(LXROOT)/Linux/usr/local/bin/%: samples/linux-gtk/%.c
 # about 210 MB of libraries, so only with  make ARCH=x86_64 LX_WEBKITGTK=1  (needs libwebkitgtk-6.0-dev;
 # implies LX_GTK=1). HTTPS goes through GIO's GnuTLS module and the Mozilla CA list.
 WKGTK_DIR := /usr/lib/x86_64-linux-gnu/webkitgtk-6.0
-# on by default in the 64-bit edition: it is The WRLD Browser's engine there (src/apps/webkit.c).
-# LX_WEBKITGTK=0 leaves it out (a smaller image with the classic engine).
+# Optional previous frontend: enable with LX_WEBKITGTK=1 LX_WPE=0.
+# LX_WEBKITGTK=0 leaves it out (the native WPE frontend is the default).
 LXWEBKITGTK := $(if $(LX_WEBKITGTK_ON),$(if $(shell pkg-config --exists webkitgtk-6.0 2>/dev/null && echo y),$(patsubst samples/linux-webkitgtk/%.c,$(LXROOT)/Linux/usr/local/bin/%,$(wildcard samples/linux-webkitgtk/*.c)),$(warning LX_WEBKITGTK=1 needs libwebkitgtk-6.0-dev)))
 $(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-webkitgtk/wrldweb-adblock.h samples/linux-webkitgtk/wrldweb-download.h samples/linux-webkitgtk/wrldweb-search.h tools/gen_adblock_rules.py rust/src/adblock.rs
 $(LXROOT)/Linux/usr/local/bin/%: samples/linux-webkitgtk/%.c
@@ -572,6 +571,43 @@ $(LXROOT)/Linux/usr/local/bin/%: samples/linux-webkitgtk/%.c
 	@for lib in $$(ldd $@ $(WKGTK_DIR)/WebKitWebProcess $(WKGTK_DIR)/WebKitNetworkProcess $(WKGTK_DIR)/injected-bundle/*.so \
 	    /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so | awk '/=> \// { print $$3 }' | sort -u); do \
 	  cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+	@# the distribution's Mozilla set, not the machine's own list, which may hold local or inspection CAs
+	@if ls /usr/share/ca-certificates/mozilla/*.crt >/dev/null 2>&1; then \
+	  cat /usr/share/ca-certificates/mozilla/*.crt > $(LXROOT)/Linux/etc/ssl/certs/ca-certificates.crt; \
+	elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then cp -L /etc/ssl/certs/ca-certificates.crt $(LXROOT)/Linux/etc/ssl/certs/; fi
+	@# testing only: LX_CA_BUNDLE=file adds certificates (say, a TLS-inspecting proxy's) to that list
+	@if [ -n "$(LX_CA_BUNDLE)" ]; then cat "$(LX_CA_BUNDLE)" >> $(LXROOT)/Linux/etc/ssl/certs/ca-certificates.crt; echo "added $(LX_CA_BUNDLE) to the CA list"; fi
+
+# Native WPE WebKit 2.54 browser. WPEPlatform's headless backend gives the frontend
+# shared-memory frames; Cairo and /dev/wrld/window provide all browser controls. No GTK,
+# Wayland compositor or Mesa is needed for this frontend. WPE_PREFIX contains a relocatable
+# WPE SDK (include/ and lib/); tools/build-iso.sh installs or downloads it when necessary.
+WPE_PREFIX ?= $(CURDIR)/.wpe-sdk
+WPE_PKG_CONFIG = PKG_CONFIG_PATH=$(WPE_PREFIX)/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig pkg-config
+WPE_PKGS = wpe-webkit-2.0 wpe-platform-headless-2.0 libsoup-3.0 cairo cairo-ft fontconfig freetype2
+WPE_HELPERS = $(WPE_PREFIX)/lib/wpe/wpe-webkit-2.0
+LXWPE := $(if $(LX_WPE_ON),$(if $(shell $(WPE_PKG_CONFIG) --exists $(WPE_PKGS) 2>/dev/null && echo y),$(LXROOT)/Linux/usr/local/bin/wrldweb),$(warning LX_WPE=1 needs a WPE WebKit 2.54 SDK with the headless platform))
+ifneq ($(LX_WPE_ON),)
+ifneq ($(filter-out clean check-% bench-% shader-fixtures assets,$(or $(MAKECMDGOALS),all)),)
+ifeq ($(shell $(WPE_PKG_CONFIG) --exists $(WPE_PKGS) 2>/dev/null && echo y),)
+$(error The default WPE browser needs wpe-webkit-2.0 and wpe-platform-headless-2.0 in WPE_PREFIX ($(WPE_PREFIX)). Run tools/build-iso.sh to set it up, or build with CLASSIC=1)
+endif
+endif
+endif
+$(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-wpe/wrldweb.c samples/linux-wpe/wrldweb-icons.h samples/linux-wpe/wrldweb-home.h samples/linux-wpe/wrldweb-download.h samples/linux-webkitgtk/wrldweb-adblock.h samples/linux-webkitgtk/wrldweb-search.h tools/gen_adblock_rules.py rust/src/adblock.rs
+	@mkdir -p $(dir $@) $(LXROOT)/Linux/opt/wpe $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules $(LXROOT)/Linux/usr/lib64 $(LXROOT)/Linux/etc/ssl/certs
+	gcc -O2 -Wall -Wno-unused-function -Wl,-rpath,/opt/wpe/lib -o $@ samples/linux-wpe/wrldweb.c \
+	  $$($(WPE_PKG_CONFIG) --cflags --libs-only-other $(WPE_PKGS)) $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so \
+	  $$($(WPE_PKG_CONFIG) --libs-only-l $(WPE_PKGS) | sed 's/-lWPEWebKit-2.0//;s/-lwpe-1.0//') -lm
+	@mkdir -p $(LXROOT)/Linux/usr/share/wrld && python3 tools/gen_adblock_rules.py rust/src/adblock.rs $(LXROOT)/Linux/usr/share/wrld/adblock.json
+	@# The SDK is relocatable: its libraries and helper processes use $$ORIGIN RPATHs.
+	cp -a $(WPE_PREFIX)/lib $(LXROOT)/Linux/opt/wpe/
+	@if [ -d $(WPE_PREFIX)/share ]; then cp -a $(WPE_PREFIX)/share $(LXROOT)/Linux/opt/wpe/; fi
+	cp -L /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules/
+	@for lib in $$(ldd $@ $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so.1 $(WPE_HELPERS)/WPE*Process $(WPE_PREFIX)/lib/wpe-webkit-2.0/injected-bundle/*.so \
+	    /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so 2>/dev/null | awk '/=> \// { print $$3 }' | sort -u); do \
+	  case "$$lib" in "$(WPE_PREFIX)"/*) ;; *) cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/ ;; esac; done
 	@cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
 	@# the distribution's Mozilla set, not the machine's own list, which may hold local or inspection CAs
 	@if ls /usr/share/ca-certificates/mozilla/*.crt >/dev/null 2>&1; then \
@@ -605,20 +641,20 @@ GST_PLUGINS := coreelements typefindfunctions playback app audioconvert audiores
 # displays and refuses contexts, so WebKit at least starts and draws ordinary pages.
 MESA_EGL := /usr/lib/x86_64-linux-gnu/libEGL_mesa.so.0
 LXMESA := $(if $(LXWEBKITGTK),$(if $(wildcard $(MESA_EGL)),y))
-LXEGL := $(if $(LXWEBKITGTK),$(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/$(if $(LXMESA),.egl-mesa,.egl-stub))
+LXEGL := $(if $(or $(LXWEBKITGTK)$(LXWPE)),$(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/$(if $(LXMESA),.egl-mesa,.egl-stub))
 $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/.egl-mesa: $(LXGTK) $(LXWEBKITGTK)
 	@mkdir -p $(dir $@) $(LXROOT)/Linux/usr/share/glvnd/egl_vendor.d
 	@for l in libEGL.so.1 libGLESv2.so.2 libGLdispatch.so.0 libEGL_mesa.so.0; do cp -L /usr/lib/x86_64-linux-gnu/$$l $(dir $@); done
 	@for lib in $$(ldd $(MESA_EGL) /usr/lib/x86_64-linux-gnu/libGLESv2.so.2 | awk '/=> \// { print $$3 }' | sort -u); do cp -L $$lib $(dir $@); done
 	cp /usr/share/glvnd/egl_vendor.d/50_mesa.json $(LXROOT)/Linux/usr/share/glvnd/egl_vendor.d/
 	@touch $@
-$(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/.egl-stub: samples/linux-webkitgtk/stub/libEGL.c $(LXGTK) $(LXWEBKITGTK)
+$(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/.egl-stub: samples/linux-webkitgtk/stub/libEGL.c $(LXGTK) $(LXWEBKITGTK) $(LXWPE)
 	gcc -shared -fPIC -O2 -Wall -fvisibility=hidden -Wl,-soname,libEGL.so.1 -o $(dir $@)libEGL.so.1 $< -ldl
 	@touch $@
 # the build machine's BusyBox, when it is position-independent (Debian/Ubuntu's "busybox" package; their
 # "busybox-static" is linked at a fixed address in the low 4 GiB, which the kernel keeps for itself)
 LXBUSYBOX := $(firstword $(foreach b,/usr/bin/busybox /bin/busybox,$(if $(wildcard $(b)),$(if $(shell readelf -h $(b) 2>/dev/null | grep -q DYN && echo pie),$(b)))))
-$(LXROOT)/.stamp: $(LXBUSYBOX) tools/gen_busybox_links.py $(LXBINS) $(LXCXX) $(LXGNOME) $(LXMEDIA) $(LXFONTCONF) $(LXWEBKIT) $(LXWAYLAND) $(LXGTK) $(LXWEBKITGTK) $(LXEGL)
+$(LXROOT)/.stamp: $(LXBUSYBOX) tools/gen_busybox_links.py $(LXBINS) $(LXCXX) $(LXGNOME) $(LXMEDIA) $(LXFONTCONF) $(LXWEBKIT) $(LXWAYLAND) $(LXGTK) $(LXWEBKITGTK) $(LXWPE) $(LXEGL)
 	@mkdir -p $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu $(LXROOT)/Linux/usr/lib64 $(LXROOT)/Linux/tmp $(LXROOT)/Linux/var/tmp $(LXROOT)/Linux/home/user $(LXROOT)/Linux/etc
 ifneq ($(MUSLCC),)
 	@echo "  linux userland: musl static PIE ($(MUSLCC)); no libc is shipped"

@@ -912,11 +912,13 @@ static dicon_t dicons[MAX_DICON];
 static int ndicons, dsel = -1;
 static uint32_t dgen;
 void desktop_refresh(void) {
+    extern int recycle_count(void);
+    vfs_mkdir_p(USER_DOCS "\\My Pictures");
     ndicons = 0;
     const struct { const char *n; int ic; const char *p; } fixed[] = {
         { "My Documents", ICON_MY_DOCUMENTS, USER_DOCS }, { "My Computer", ICON_COMPUTER, "::computer" },
         { "Recycle Bin", ICON_RECYCLE_BIN, "::recycle" } };
-    for (int i = 0; i < 3; i++) { strcpy(dicons[i].name, fixed[i].n); dicons[i].icon = fixed[i].ic; strcpy(dicons[i].path, fixed[i].p); dicons[i].node = NULL; }
+    for (int i = 0; i < 3; i++) { strcpy(dicons[i].name, fixed[i].n); dicons[i].icon = i == 2 && recycle_count() ? ICON_RECYCLE_FULL : fixed[i].ic; strcpy(dicons[i].path, fixed[i].p); dicons[i].node = NULL; }
     ndicons = 3;
     vnode_t *d = vfs_resolve(USER_DESKTOP, NULL);
     if (d) {

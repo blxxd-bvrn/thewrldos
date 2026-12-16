@@ -132,7 +132,12 @@ static void ab_init(void) {
     static const char *const yt[] = { "https://*.youtube.com/*", "https://youtube.com/*", "https://*.youtube-nocookie.com/*", NULL };
     ab_script = webkit_user_script_new(ab_youtube_js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, yt, NULL);
     if (ab_on) webkit_user_content_manager_add_script(ucm, ab_script);
+#ifndef WRLDWEB_WPE
     ab_load();
+#else
+    /* WPE 2.54.2 can assert in its content-rule serializer during startup.
+     * Keep the script blocker, but do not compile the network rules here. */
+#endif
 }
 static void ab_set(gboolean on) {
     if (on == ab_on) return;

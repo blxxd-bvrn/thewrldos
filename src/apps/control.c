@@ -1042,10 +1042,10 @@ static void page_network(window_t *w, cp_t *c, int ox, int oy) {
         bool can = webkit_browser_available(why, sizeof why);
         if (can || classic) {
             bool use = !classic;
-            if (ui_checkbox(w, ox + 40, y, "Use WebKit for The WRLD Browser (full modern websites; needs about 2 GB of memory)", &use)) {
+            if (ui_checkbox(w, ox + 40, y, "Use WPE WebKit for The WRLD Browser (full modern websites; needs about 1.5 GB of memory)", &use)) {
                 settings_set("browser", use ? "webkit" : "classic"); settings_save();
             }
-        } else draw_text(s, FONT_UI, ox + 40, y, "The WRLD Browser uses its built-in engine here: WebKit needs the 64-bit edition and about 2 GB of memory.", T.gray_text);
+        } else draw_text(s, FONT_UI, ox + 40, y, "The WRLD Browser uses its built-in engine here: WPE WebKit needs the 64-bit edition and about 1.5 GB of memory.", T.gray_text);
         y += 28;
     }
     snprintf(b, sizeof b, "Secure websites are checked against %d trusted root certificates (add your own in C:\\WRLD\\Certificates).", tls_trust_anchor_count());

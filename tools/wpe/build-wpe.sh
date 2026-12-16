@@ -26,6 +26,7 @@ if [ ! -d "$SRC" ]; then
   tar -C "$WORK" -xf "$TAR"
   patch -d "$SRC" -p1 --forward <"$HERE/0001-webkit-exec-path-in-release-builds.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0002-cpu-shm-compositing.patch"
+  patch -d "$SRC" -p1 --forward <"$HERE/0003-cpu-raster-filter-surfaces.patch"
 fi
 cmake -S "$SRC" -B "$SRC/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -95,7 +96,11 @@ gcc -O2 -Wall -o "$WORK/wpe-smoke" "$HERE/smoke.c" \
   $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --libs-only-l wpe-webkit-2.0 wpe-platform-headless-2.0 | sed 's/-lWPEWebKit-2.0//') \
   -Wl,-rpath,"$PREFIX/lib"
 # If the WebProcess fails, keep its core and show where the CPU-only path broke.
-echo /tmp/wrld-wpe-core | sudo tee /proc/sys/kernel/core_pattern >/dev/null
+if [ "$(id -u)" -eq 0 ]; then
+  echo /tmp/wrld-wpe-core >/proc/sys/kernel/core_pattern
+else
+  echo /tmp/wrld-wpe-core | sudo tee /proc/sys/kernel/core_pattern >/dev/null
+fi
 set +e
 ulimit -c unlimited
 WPE_PLATFORM=headless WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 JSC_useJIT=false \

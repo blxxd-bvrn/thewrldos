@@ -112,11 +112,11 @@ impl Registry {
             }
         };
         let dw = |r: &mut Self, k: Option<usize>, n: &str, v: u32| { if let Some(k) = k { r.set_val(k, n.as_bytes(), REG_DWORD, v.to_le_bytes().to_vec()); } };
-        let nt = self.walk(lm, b"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", true);
+        let nt = self.walk(lm, b"SOFTWARE\\WRLDCORP\\WRLDOS\\CurrentVersion", true);
         for (n, v) in [("ProductName", OS_NAME), ("CurrentVersion", "6.1"), ("CurrentBuild", "7601"), ("CurrentBuildNumber", "7601"),
                        ("CSDVersion", "Service Pack 1"), ("RegisteredOwner", "User"), ("SystemRoot", "C:\\WRLD")] { ws(self, nt, n, v); }
         dw(self, nt, "CurrentMajorVersionNumber", 6); dw(self, nt, "CurrentMinorVersionNumber", 1);
-        let cv = self.walk(lm, b"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", true);
+        let cv = self.walk(lm, b"SOFTWARE\\WRLDCORP\\WRLDOS\\CurrentVersion", true);
         ws(self, cv, "ProgramFilesDir", "C:\\Program Files"); ws(self, cv, "CommonFilesDir", "C:\\Program Files\\Common Files");
         ws(self, cv, "ProgramFilesDir (x86)", "C:\\Program Files");
         self.walk(lm, CLASSES, true);
@@ -125,11 +125,11 @@ impl Registry {
         ws(self, cpu, "ProcessorNameString", "x86 processor"); dw(self, cpu, "~MHz", 2000);
         let desktop = alloc::format!("{USER_HOME}\\Desktop");
         let docs = alloc::format!("{USER_HOME}\\My Documents");
-        let sf = self.walk(cu, b"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", true);
+        let sf = self.walk(cu, b"Software\\WRLDCORP\\WRLDOS\\CurrentVersion\\Explorer\\Shell Folders", true);
         ws(self, sf, "Desktop", &desktop); ws(self, sf, "Personal", &docs);
         ws(self, sf, "AppData", &alloc::format!("{USER_HOME}\\Application Data"));
         ws(self, sf, "Local AppData", &alloc::format!("{USER_HOME}\\Local Settings\\Application Data"));
-        let usf = self.walk(cu, b"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", true);
+        let usf = self.walk(cu, b"Software\\WRLDCORP\\WRLDOS\\CurrentVersion\\Explorer\\User Shell Folders", true);
         ws(self, usf, "Desktop", &desktop); ws(self, usf, "Personal", &docs);
         let desk = self.walk(cu, b"Control Panel\\Desktop", true);
         ws(self, desk, "Wallpaper", ""); ws(self, desk, "WheelScrollLines", "3");
@@ -448,7 +448,7 @@ impl Registry {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.starts_with(b"K ") {
                 let p = if v2 { unescape_path(&line[2..]) } else { line[2..].to_vec() };
-                cur = self.root_path(&p, true);
+                cur = self.root_path(&migrate_vendor_path(p), true);
             } else if line.starts_with(b"V ") {
                 let Some(k) = cur else { continue };
                 let mut q = &line[2..];
@@ -501,6 +501,19 @@ fn escape(s: &mut Vec<u8>, t: &[u8], space: bool) {
         if c < b' ' || (space && c == b' ') || c == b'%' || c >= 127 { s.push(b'%'); s.extend_from_slice(&hex2u(c)); } else { s.push(c); }
     }
 }
+/// Older registry.dat files used the compatibility vendor/product names. Move those paths to the
+/// WRLDCORP/WRLDOS names while reading them, preserving the user's values without keeping a second tree.
+fn migrate_vendor_path(p: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(p.len() + 16);
+    for (i, part) in p.split(|&c| c == b'\\').enumerate() {
+        if i != 0 { out.push(b'\\'); }
+        if eq_nocase(part, b"Microsoft") { out.extend_from_slice(b"WRLDCORP"); }
+        else if eq_nocase(part, b"Windows") || eq_nocase(part, b"Windows NT") { out.extend_from_slice(b"WRLDOS"); }
+        else { out.extend_from_slice(part); }
+    }
+    out
+}
+
 fn unescape_path(p: &[u8]) -> Vec<u8> {
     let mut o = Vec::with_capacity(p.len());
     let mut i = 0;
@@ -556,9 +569,11 @@ mod tests {
     #[test]
     fn defaults_and_paths() {
         let mut r = Registry::new();
-        assert_eq!(r.get_string(b"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", b"productname").unwrap(), b"THE WRLD OS");
+        assert_eq!(r.get_string(b"HKLM\\SOFTWARE\\WRLDCORP\\WRLDOS\\CurrentVersion", b"productname").unwrap(), b"THE WRLD OS");
         assert_eq!(r.get_string(b"HKEY_CURRENT_USER\\Control Panel\\International", b"Locale").unwrap(), b"00000409");
         assert!(r.get_string(b"HKXX\\Software", b"a").is_none());
+        assert_eq!(migrate_vendor_path(b"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion".to_vec()),
+                   b"HKLM\\SOFTWARE\\WRLDCORP\\WRLDOS\\CurrentVersion");
         // HKCR is HKLM\SOFTWARE\Classes
         let (e, h, d) = r.open(HKEY_CLASSES_ROOT, b".txt", true);
         assert_eq!((e, d), (E_OK, 1));

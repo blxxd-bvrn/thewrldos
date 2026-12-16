@@ -14,3 +14,8 @@ global asset_globe
 global asset_globe_end
 asset_globe: incbin "assets/globe.bin"
 asset_globe_end:
+align 16
+global asset_security_banner
+global asset_security_banner_end
+asset_security_banner: incbin "assets/security-banner.bin"
+asset_security_banner_end:

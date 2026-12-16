@@ -10,7 +10,7 @@ None of it has been verified on a physical machine by this project yet: a report
 | | `wrldos.iso` (dual, Limine) | `wrldos64.iso` (64-bit, GRUB fallback) |
 |---|---|---|
 | CPU | Pentium (i586) or later: Pentium MMX, AMD K6, VIA C3 and newer | any x86-64 CPU (checks for long mode at boot) |
-| RAM | 64 MB minimum, 256 MB for the browser; uses at most 4 GB | 64 MB minimum, 512 MB+ for the Linux layer; WebKit wants 1-2 GB |
+| RAM | 64 MB minimum, 256 MB for the browser; uses at most 4 GB | 64 MB minimum, 512 MB+ for the Linux layer; WPE WebKit needs about 1.5 GB |
 | Firmware | BIOS, 64-bit UEFI, 32-bit UEFI | BIOS, 64-bit UEFI, 32-bit UEFI (with a 64-bit CPU) |
 
 ## Booting
@@ -30,7 +30,7 @@ None of it has been verified on a physical machine by this project yet: a report
   planar modes. The GRUB fallback has a forced 1024x768 entry for diagnosing firmware mode selection.
   A normal Live entry must load its root filesystem; an empty-root desktop is not treated as a boot.
 - The normal and low-memory entries load a small core-only initrd, so the bootscreen appears without
-  waiting for a several-hundred-megabyte USB read. Choose the separate full Linux/WebKit entry for the
+  waiting for a several-hundred-megabyte USB read. Choose the separate full Linux/WPE entry for the
   larger userland. The compatibility entries select `video=basic nosmp verbose`; `nosmp` also avoids
   firmware that leaves x2APIC enabled.
 

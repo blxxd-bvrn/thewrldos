@@ -15,16 +15,25 @@ PKGS="build-essential gcc-multilib nasm grub-pc-bin grub-efi-amd64-bin grub-efi-
 RUST_TARGETS="x86_64-unknown-none i586-unknown-linux-gnu"
 RUST_SETUP='[ -x "$HOME/.cargo/bin/cargo" ] || command -v rustup >/dev/null 2>&1 || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal; [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"; rustup target add '"$RUST_TARGETS"' >/dev/null'
 
-# The 64-bit edition's Linux userland comes from these: WebKitGTK (The WRLD Browser's engine),
-# GTK 4, Wayland, GStreamer (video and sound), Mesa (OpenGL ES on the CPU), musl, BusyBox (/bin/sh) and the CA list.
-# Without them the build still works, but The WRLD Browser falls back to its classic engine.
-LXPKGS="pkg-config python3 musl-tools busybox ca-certificates libwebkitgtk-6.0-dev libgtk-4-dev
+# The 64-bit edition's Linux userland: native WPE browser support, optional Wayland/GTK
+# programs, GStreamer (video and sound), musl, BusyBox (/bin/sh) and the CA list.
+# WPE itself comes from the pinned SDK below, not from WebKitGTK packages.
+LXPKGS="pkg-config python3 musl-tools busybox ca-certificates
         libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libglib2.0-dev libcairo2-dev
         libfontconfig-dev libfreetype-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-        xkb-data gsettings-desktop-schemas libegl-mesa0 libgles2"
+        libjxl-dev libavif-dev liblcms2-dev libepoxy-dev libgbm-dev libdrm-dev
+        xkb-data gsettings-desktop-schemas"
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Older portable build VMs collect in a RAM tmpfs. Move that collection onto
+# the work disk while preserving the init script's /tmp/out path.
+if [ -x /usr/local/sbin/wrld-vm-build ] && [ -d /tmp/out ]; then
+    rm -rf /tmp/out
+    mkdir -p /root/out
+    ln -s /root/out /tmp/out
+fi
 
 [ -f "$SRC/Makefile" ] && [ -d "$SRC/src/kernel" ] || fail "$SRC does not look like the THE WRLD OS source folder."
 
@@ -71,26 +80,24 @@ if command -v dpkg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 && [ -n
     for p in $(lx_missing); do $SUDO apt-get install -y -qq "$p" >/dev/null 2>&1 || say "  (could not install $p)"; done
 fi
 
-# The WRLD Browser's engine (WebKitGTK 6.0) needs Ubuntu 24.04 or newer. On an older distribution
-# the 64-bit edition is built in an Ubuntu 24.04 of its own: a Docker container when Docker runs,
-# otherwise a debootstrap chroot kept in ~/.cache for the next build. WRLD_NOBLE=0 skips that
-# (the image is then built here). The WebKit image is the default; WRLD_CLASSIC=1 builds the
-# 64-bit edition with the browser's classic engine instead (smaller, no WebKitGTK needed).
+# The pinned WPE SDK uses Ubuntu 24.04's ABI. On another distribution the 64-bit edition
+# is built in Ubuntu 24.04: Docker when it runs, otherwise a debootstrap chroot kept in
+# ~/.cache. WRLD_NOBLE=0 skips that. WRLD_CLASSIC=1 builds the Classic browser only.
 NOBLE=""
 MAKE64="ARCH=x86_64"
 if [ "${WRLD_CLASSIC:-0}" = "1" ]; then
-    MAKE64="ARCH=x86_64 LX_WEBKITGTK=0"
+    MAKE64="ARCH=x86_64 CLASSIC=1"
     say "WRLD_CLASSIC=1: the 64-bit edition is built with The WRLD Browser's classic engine."
-elif [ "${WRLD_NOBLE:-auto}" = "1" ] || { [ "${WRLD_NOBLE:-auto}" = "auto" ] && ! pkg-config --exists webkitgtk-6.0 2>/dev/null; }; then
+elif [ "${WRLD_NOBLE:-auto}" = "1" ] || { [ "${WRLD_NOBLE:-auto}" = "auto" ] && ! { . /etc/os-release 2>/dev/null; [ "${ID:-}:${VERSION_ID:-}" = "ubuntu:24.04" ]; }; }; then
     if [ -z "${WRLD_NOBLE_CHROOT:-}" ] && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then NOBLE=docker
     elif command -v apt-get >/dev/null 2>&1; then NOBLE=chroot
     else
-        say "WebKitGTK 6.0 is not available here, and there is no Docker or apt-get to build in Ubuntu 24.04."
-        say "Install WebKitGTK 6.0 (Ubuntu 24.04 or newer), or run with WRLD_CLASSIC=1 for the classic-engine image."
+        say "The WPE SDK needs an Ubuntu 24.04 build environment, and there is no Docker or apt-get to create one."
+        say "Use Ubuntu 24.04, or run with WRLD_CLASSIC=1 for the classic-engine image."
         exit 1
     fi
 fi
-[ -n "$NOBLE" ] && say "WebKitGTK 6.0 is not available on this system: the 64-bit edition is built in Ubuntu 24.04 ($NOBLE)."
+[ -n "$NOBLE" ] && say "The WPE SDK needs Ubuntu 24.04: the 64-bit edition is built there ($NOBLE)."
 
 build64_noble_docker() {
     docker run --rm -v "$BUILD_DIR:/build" ubuntu:24.04 bash -c "
@@ -137,8 +144,35 @@ find "$BUILD_DIR" \( -path "$BUILD_DIR/build" -o -path "$BUILD_DIR/build64" \) -
     -o -name '*.asm' -o -name '*.rs' -o -name '*.toml' -o -name '*.ld' -o -name '*.cfg' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \
     -o -name '*.plist' -o -name '*.lnk' -o -name '.profile' -o -path '*/MacOS/*' \) -print0 | xargs -0 -r sed -i 's/\r$//'
 
+# The default browser uses a pinned relocatable WPE SDK, not WebKitGTK. A local
+# .wpe-sdk makes offline builds possible; otherwise fetch the SDK built by the
+# WPE WebKit SDK workflow and verify its published SHA-256 before unpacking.
+if [ "${WRLD_CLASSIC:-0}" != "1" ] && [ ! -f "$BUILD_DIR/.wpe-sdk/lib/pkgconfig/wpe-webkit-2.0.pc" ]; then
+    WPE_ASSET=wpe-webkit-2.54.2-ubuntu24.04-x86_64-wrld
+    WPE_CACHE="$HOME/.cache/wrldos-wpe"
+    REPO=$(git -C "$SRC" config --get remote.origin.url 2>/dev/null | sed -n 's#.*github.com[:/]\([^/]*/[^/]*\)\.git#\1#p')
+    [ -n "$REPO" ] || fail "no .wpe-sdk and could not determine the GitHub repository for the WPE SDK download."
+    mkdir -p "$WPE_CACHE"
+    say "Downloading the pinned WPE WebKit 2.54.2 SDK"
+    for suffix in tar.xz tar.xz.sha256; do
+        curl -fL --retry 3 -o "$WPE_CACHE/$WPE_ASSET.$suffix" "https://github.com/$REPO/releases/download/wpe-sdk/$WPE_ASSET.$suffix" || \
+            fail "could not download the WPE SDK. Run the WPE WebKit SDK workflow, or unpack an SDK as .wpe-sdk for an offline build."
+    done
+    (cd "$WPE_CACHE" && sha256sum -c "$WPE_ASSET.tar.xz.sha256") || fail "the WPE SDK checksum did not match."
+    mkdir -p "$BUILD_DIR/.wpe-sdk"
+    tar -xJf "$WPE_CACHE/$WPE_ASSET.tar.xz" -C "$BUILD_DIR/.wpe-sdk"
+fi
+
 # ---- 3. build -------------------------------------------------------------
-# the main image first: the 64-bit edition with The WRLD Browser on WebKit
+# Do not retain a previous engine's libraries when switching WPE/WebKitGTK/Classic.
+# Kernel objects stay cached; only the staged Linux userland is rebuilt.
+rm -rf "$BUILD_DIR/build64/linuxroot"
+# Catch WPE frontend/API errors before spending time on the kernel and codecs.
+if [ -z "$NOBLE" ] && [ "${WRLD_CLASSIC:-0}" != "1" ]; then
+    say "Checking the native WPE browser frontend"
+    make -C "$BUILD_DIR" ARCH=x86_64 build64/linuxroot/Linux/usr/local/bin/wrldweb
+fi
+# the main image first: the 64-bit edition with The WRLD Browser on native WPE WebKit
 say "Building THE WRLD OS (64-bit edition, the main image)"
 case "$NOBLE" in
     docker) build64_noble_docker ;;
@@ -154,11 +188,11 @@ cp "$BUILD_DIR/wrldos.iso" "$SRC/wrldos.iso"
 cp "$BUILD_DIR/wrldos64.iso" "$SRC/wrldos64.iso"
 cp "$BUILD_DIR/wrldos-grub.iso" "$SRC/wrldos-grub.iso"
 cp "$BUILD_DIR/wrldos-limine.iso" "$SRC/wrldos-limine.iso"
-# The portable Windows build VM collects whatever lands in /tmp/out, and its older
+# The portable Windows build VM collects whatever lands in /root/out, and its older
 # images only know the two original images; hand over everything that was built.
-if [ -d /tmp/out ]; then
+if [ -d /root/out ]; then
     for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
-        if [ -f "$SRC/$f" ]; then cp "$SRC/$f" /tmp/out/; fi
+        if [ -f "$SRC/$f" ]; then cp "$SRC/$f" /root/out/; fi
     done
 fi
 say "Done: $SRC/wrldos.iso ($(du -h "$SRC/wrldos.iso" | cut -f1), both editions via Limine: 64-bit with WebKit where the processor can run it, else 32-bit)"

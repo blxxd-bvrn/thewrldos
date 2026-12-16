@@ -107,6 +107,9 @@ enum {
     ICON_MY_MUSIC = 80,
     ICON_MY_VIDEOS = 81,
     ICON_MY_PICTURES = 82,
-    ICON_COUNT = 83
+    ICON_SHIELD_GOOD = 83,
+    ICON_SHIELD_WARN = 84,
+    ICON_SHIELD_BAD = 85,
+    ICON_COUNT = 86
 };
 #endif

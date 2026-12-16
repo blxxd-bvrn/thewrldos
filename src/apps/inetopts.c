@@ -8,9 +8,10 @@
  *   images         show pictures                             both engines
  *   cookies        always / no-third-party / never           WebKit (the classic engine keeps none)
  *   popups         let pages open windows by themselves      WebKit
- *   proxy_on/proxy an HTTP proxy, host:port                  WebKit
- *   smooth_scroll  animated scrolling                        WebKit
- *   browser        webkit / classic                          which engine opens
+ *   proxy_on/proxy an HTTP proxy, host:port                  WPE WebKit
+ *   smooth_scroll  animated scrolling                        WPE WebKit
+ *   mobile         phone pages for social sites              WPE WebKit
+ *   browser        webkit / classic                          WPE WebKit or the Classic engine
  *
  * OK and Apply save them and tell a running WebKit browser to pick them up (webkit.c). */
 #include "kernel.h"
@@ -39,7 +40,7 @@ static const char *cookie_vals[3] = { "always", "no-third-party", "never" };
 typedef struct {
     int tab;
     char home[512];
-    bool js, adblock, images, popups, proxy_on, smooth, classic;
+    bool js, adblock, images, popups, proxy_on, smooth, classic, mobile;
     int cookies;                         /* index into cookie_vals */
     char proxy[256];
     bool dirty;                          /* something changed since the last Apply */
@@ -54,6 +55,7 @@ static void load(io_t *o) {
     if (!o->home[0]) strcpy(o->home, "wrld://home");
     o->js = js_enabled; o->adblock = adblock_enabled; o->images = browser_show_images;
     o->popups = getb("popups", false); o->proxy_on = getb("proxy_on", false); o->smooth = getb("smooth_scroll", false);
+    o->mobile = getb("mobile", true);
     strlcpy(o->proxy, (v = settings_get("proxy")) ? v : "", sizeof o->proxy);
     o->cookies = 1;
     if ((v = settings_get("cookies"))) for (int i = 0; i < 3; i++) if (!strcmp(v, cookie_vals[i])) o->cookies = i;
@@ -68,6 +70,7 @@ static void apply(io_t *o) {
     settings_set("proxy_on", o->proxy_on ? "1" : "0");
     settings_set("proxy", o->proxy);
     settings_set("smooth_scroll", o->smooth ? "1" : "0");
+    settings_set("mobile", o->mobile ? "1" : "0");
     char why[96];
     if (o->classic || webkit_browser_available(why, sizeof why)) settings_set("browser", o->classic ? "classic" : "webkit");
     settings_save();                     /* also writes javascript, adblock and images (persist.c) */
@@ -90,7 +93,7 @@ static void reset_answer(void *ctx, int r) {
     if (r != IDYES || !io_win || !wm_alive(io_win)) return;
     io_t *o = io_win->data;
     strcpy(o->home, "wrld://home"); o->js = true; o->adblock = true; o->images = true;
-    o->popups = false; o->cookies = 1; o->proxy_on = false; o->smooth = false;
+    o->popups = false; o->cookies = 1; o->proxy_on = false; o->smooth = false; o->mobile = true;
     apply(o);
     strlcpy(o->note, "Every Internet Options setting is back to its default.", sizeof o->note);
     io_win->dirty = true;
@@ -153,7 +156,7 @@ static void page_privacy(window_t *w, io_t *o, rect_t b) {
     if (ui_checkbox(w, x + 14, y + 24, "Turn on Pop-up Blocker", &block)) { o->popups = !block; o->dirty = true; }
     draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "Windows you open by clicking a link are always allowed.", T.gray_text, 2);
     y += 88;
-    draw_text_wrapped(s, FONT_UI, x, y, wd, "Cookies and pop-ups apply to the WebKit engine; the classic engine saves no cookies.", T.gray_text, 2);
+    draw_text_wrapped(s, FONT_UI, x, y, wd, "Cookies and pop-ups apply to WPE WebKit; the classic engine saves no cookies.", T.gray_text, 2);
 }
 static void page_content(window_t *w, io_t *o, rect_t b) {
     canvas_t *s = w->surf; int x = b.x + 12, wd = b.w - 24, y = b.y + 12;
@@ -166,6 +169,10 @@ static void page_content(window_t *w, io_t *o, rect_t b) {
     char t[160]; snprintf(t, sizeof t, "%d trusted root certificates. To trust another, put its .pem, .crt or .cer file in " CERT_DIR ".", tls_trust_anchor_count());
     draw_text_wrapped(s, FONT_UI, x + 14, y + 24, wd - 28, t, T.text, 2);
     if (ui_button(w, R(x + wd - 132, y + 74, 120, 24), "Certificates...")) { vfs_mkdir_p(CERT_DIR); explorer_open(CERT_DIR); }
+    y += 120;
+    draw_group(s, R(x, y, wd, 88), "Phone versions");
+    check(w, o, x + 14, y + 24, "Open social sites in their phone version", &o->mobile);
+    draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "YouTube, Facebook, X and the rest answer a phone with a lighter page. Tools, Mobile view switches any other site.", T.gray_text, 2);
 }
 static void page_connections(window_t *w, io_t *o, rect_t b) {
     canvas_t *s = w->surf; int x = b.x + 12, wd = b.w - 24, y = b.y + 12;
@@ -181,19 +188,19 @@ static void page_connections(window_t *w, io_t *o, rect_t b) {
     draw_text(s, FONT_UI, x + 14, y + 54, "Address:", o->proxy_on ? T.text : T.gray_text);
     if (o->proxy_on) { if (ui_textbox(w, R(x + 80, y + 50, wd - 94, 22), o->proxy, sizeof o->proxy)) o->dirty = true; }
     else { draw_sunken_box(s, R(x + 80, y + 50, wd - 94, 22), T.face); draw_text_ellipsis(s, FONT_UI, x + 84, y + 54, wd - 102, o->proxy, T.gray_text); }
-    draw_text_wrapped(s, FONT_UI, x + 14, y + 80, wd - 28, "For example proxy.example.com:8080. Local addresses bypass it. Used by the WebKit engine.", T.gray_text, 2);
+    draw_text_wrapped(s, FONT_UI, x + 14, y + 80, wd - 28, "For example proxy.example.com:8080. Local addresses bypass it. Used by WPE WebKit.", T.gray_text, 2);
 }
 static void page_programs(window_t *w, io_t *o, rect_t b) {
     canvas_t *s = w->surf; int x = b.x + 12, wd = b.w - 24, y = b.y + 12;
     char why[96]; bool can = webkit_browser_available(why, sizeof why) || o->classic;
     draw_group(s, R(x, y, wd, 150), "Browser engine");
     if (can) {
-        if (ui_radio(w, x + 14, y + 24, "WebKit (full modern websites)", !o->classic)) { o->classic = false; o->dirty = true; }
-        draw_text_wrapped(s, FONT_UI, x + 34, y + 44, wd - 48, "Needs the 64-bit edition and about 2 GB of memory.", T.gray_text, 2);
+        if (ui_radio(w, x + 14, y + 24, "WPE WebKit (full modern websites)", !o->classic)) { o->classic = false; o->dirty = true; }
+        draw_text_wrapped(s, FONT_UI, x + 34, y + 44, wd - 48, "Needs the 64-bit edition and about 1.5 GB of memory.", T.gray_text, 2);
         if (ui_radio(w, x + 14, y + 74, "Classic (built in, light and quick)", o->classic)) { o->classic = true; o->dirty = true; }
         draw_text_wrapped(s, FONT_UI, x + 34, y + 94, wd - 48, "Simple pages with a small JavaScript engine; runs in 256 MB.", T.gray_text, 2);
     } else {
-        char t[200]; snprintf(t, sizeof t, "The WRLD Browser uses its classic engine here: WebKit cannot run (%s).", why);
+        char t[200]; snprintf(t, sizeof t, "The WRLD Browser uses its classic engine here: WPE WebKit cannot run (%s).", why);
         draw_text_wrapped(s, FONT_UI, x + 14, y + 24, wd - 28, t, T.text, 2);
     }
     y += 162;

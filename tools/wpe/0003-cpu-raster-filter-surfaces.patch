@@ -1,0 +1,106 @@
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -35,6 +35,7 @@
+ #include "CoordinatedTileBuffer.h"
+ #include "FilterOperations.h"
+ #include "FontCache.h"
++#include "ProcessCapabilities.h"
+ #include "PlatformDisplay.h"
+ #include "Region.h"
+ #include "SkiaBackingStore.h"
+@@ -1159,9 +1160,10 @@
+     auto rect = m_rect;
+     rect.scale(scale);
+ 
+-    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
++    const bool cpu = !ProcessCapabilities::canUseAcceleratedBuffers();
++    auto* grContext = cpu ? nullptr : PlatformDisplay::sharedDisplay().skiaGrContext();
+     auto imageInfo = SkImageInfo::Make(rect.width(), rect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+-    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
++    auto surface = cpu ? SkSurfaces::Raster(imageInfo) : SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+     if (!surface)
+         return nullptr;
+ 
+@@ -1173,7 +1175,8 @@
+     SkPaint paint;
+     surfaceCanvas->scale(scale, scale);
+     m_backingStore->paintToCanvas(*surfaceCanvas, paint);
+-    grContext->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
++    if (grContext)
++        grContext->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
+     m_maskImage = surface->makeImageSnapshot();
+     return m_maskImage;
+ }
+@@ -1195,9 +1198,10 @@
+     }
+ #endif
+ 
+-    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
++    const bool cpu = !ProcessCapabilities::canUseAcceleratedBuffers();
++    auto* grContext = cpu ? nullptr : PlatformDisplay::sharedDisplay().skiaGrContext();
+     auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+-    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
++    auto surface = cpu ? SkSurfaces::Raster(imageInfo) : SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+     if (!surface)
+         return;
+ 
+@@ -1217,7 +1221,8 @@
+         paintFunction(*surfaceCanvas, context);
+         context.imageSetBatch.flushIfNeeded(*surfaceCanvas);
+     }
+-    grContext->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
++    if (grContext)
++        grContext->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
+ 
+     auto snapshot = surface->makeImageSnapshot();
+ 
+@@ -1332,6 +1337,9 @@
+ static int maxFilterSurfaceSize()
+ {
+     // Skia pads the intermediate images of a filter, so leave room below the maximum texture size.
++    if (!ProcessCapabilities::canUseAcceleratedBuffers())
++        return 4096;
++
+     return PlatformDisplay::sharedDisplay().skiaGrContext()->maxTextureSize() / 2;
+ }
+ 
+@@ -1355,7 +1363,8 @@
+     // Like Chromium, paint the subtree into a surface in the layer plane at a fixed scale, filter it there and
+     // draw the result with the layer transform. SkCanvas::saveLayer() would pick the layer resolution at the
+     // center of the bounds instead, which under a perspective can be far off the resolution anywhere else.
+-    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
++    const bool cpu = !ProcessCapabilities::canUseAcceleratedBuffers();
++    auto* grContext = cpu ? nullptr : PlatformDisplay::sharedDisplay().skiaGrContext();
+     const auto scale = filterSurfaceScale(context);
+ 
+     // Align the surface with the device pixels if possible, so the result needs no resampling.
+@@ -1427,7 +1436,7 @@
+     }
+ 
+     auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+-    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
++    auto surface = cpu ? SkSurfaces::Raster(imageInfo) : SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+     if (!surface)
+         return;
+ 
+@@ -1450,7 +1459,9 @@
+     }
+ 
+     FilteredImage filtered;
+-    filtered.image = SkImages::MakeWithFilter(grContext, surface->makeImageSnapshot(), filter.get(), sourceBounds.roundOut(), SkIRect(outputRect), &filtered.subset, &filtered.offset);
++    filtered.image = cpu
++        ? SkImages::MakeWithFilter(surface->makeImageSnapshot(), filter.get(), sourceBounds.roundOut(), SkIRect(outputRect), &filtered.subset, &filtered.offset)
++        : SkImages::MakeWithFilter(grContext, surface->makeImageSnapshot(), filter.get(), sourceBounds.roundOut(), SkIRect(outputRect), &filtered.subset, &filtered.offset);
+     if (!filtered.image)
+         return;
+ 
+@@ -1461,7 +1472,8 @@
+ 
+     // The render tasks are now recorded -- submit them to the GPU now, instead of
+     // waiting for the final flushAndSubmit() once the full layer tree finished painting.
+-    grContext->flush();
++    if (grContext)
++        grContext->flush();
+ }
+ 
+ static std::optional<FloatSize> transform2DScaleComponents(const TransformationMatrix& transform)

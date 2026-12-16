@@ -31,11 +31,21 @@ typedef struct {
 
 /* brand colours: the header is the same in every theme */
 static const uint32_t SC_HEAD_A = 0xFF0B2A6E, SC_HEAD_B = 0xFF2458B8, SC_HEAD_LINE = 0xFF6F9BE8;
+/* The user-drawn banner, packed by tools/gen_security_banner.py. */
+extern const uint32_t asset_security_banner[], asset_security_banner_end[];
+#define SC_BANNER_W 801
+#define SC_BANNER_H 74
+static canvas_t sc_banner;
 static uint32_t st_col(int st) { return st == ST_GOOD ? HEX(0x2E8B3A) : st == ST_WARN ? HEX(0xD08A00) : HEX(0xC8342A); }
 
 /* ---------------- drawing helpers ---------------- */
 /* a shield, w x h at (x, y), with a tick (good), an exclamation mark (warn) or a cross (bad) */
 static void shield(canvas_t *c, int x, int y, int w, int h, int st) {
+    static const int icons[] = { ICON_SHIELD_GOOD, ICON_SHIELD_WARN, ICON_SHIELD_BAD };
+    /* the artwork fills its cell, so snap to the atlas's own sizes (48/32/16) and let the
+       shield fill the box's height; it is narrower than tall, so it stays inside the width */
+    if (icons[st]) { int s = h >= 40 ? 48 : h >= 24 ? 32 : 16;
+        draw_icon(c, icons[st], s, x + (w - s) / 2, y + (h - s) / 2); return; }
     raster_path_t *p = raster_path_new();
     if (!p) return;
     int32_t X = RASTER_FIX(x), Y = RASTER_FIX(y), W = RASTER_FIX(w), H = RASTER_FIX(h);
@@ -122,8 +132,10 @@ static void essentials(essential_t e[4]) {
 
 /* ---------------- frame: header and task pane ---------------- */
 static void header(canvas_t *c, int worst, const char *sub) {
-    gradient_v(c, 0, 0, c->w, HEAD_H, SC_HEAD_A, SC_HEAD_B);
-    for (int i = 0; i < 3; i++) blend_rect(c, c->w - 220 + i * 60, 0, 34, HEAD_H, WHITE, 6);   /* faint light bands */
+    if (asset_security_banner_end > asset_security_banner) {
+        if (!sc_banner.px) canvas_init(&sc_banner, (uint32_t *)asset_security_banner, SC_BANNER_W, SC_BANNER_H);
+        blit_scaled_alpha(c, R(0, 0, c->w, HEAD_H), &sc_banner, 255);
+    } else gradient_v(c, 0, 0, c->w, HEAD_H, SC_HEAD_A, SC_HEAD_B);
     hline(c, 0, HEAD_H - 2, c->w, SC_HEAD_LINE); hline(c, 0, HEAD_H - 1, c->w, darken(SC_HEAD_A, 40));
     shield(c, 18, 10, 46, 54, worst);
     draw_text(c, FONT_XL, 78, 12, "WRLD Security Center", WHITE);

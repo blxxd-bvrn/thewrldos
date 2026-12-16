@@ -104,7 +104,7 @@ static void rebuild(expl_t *e) {
     if (e->sel >= e->n) e->sel = -1;
     char t[128]; title_for(e, t, sizeof t);
     wm_set_title(e->win, t);
-    e->win->icon = !strcmp(e->path, "::computer") ? ICON_COMPUTER : !strcmp(e->path, "::recycle") ? ICON_RECYCLE_BIN : !strcasecmp(e->path, USER_DOCS) ? ICON_MY_DOCUMENTS : ICON_FOLDER_OPEN;
+    e->win->icon = !strcmp(e->path, "::computer") ? ICON_COMPUTER : !strcmp(e->path, "::recycle") && !recycle_count() ? ICON_RECYCLE_BIN : !strcmp(e->path, "::recycle") ? ICON_RECYCLE_FULL : !strcasecmp(e->path, USER_DOCS) ? ICON_MY_DOCUMENTS : ICON_FOLDER_OPEN;
 }
 static void navigate(expl_t *e, const char *path, bool push) {
     if (!strcmp(path, "::control")) { control_open(NULL); return; }

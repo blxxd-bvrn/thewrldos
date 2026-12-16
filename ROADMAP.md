@@ -4,9 +4,10 @@ The 64-bit edition runs unmodified x86-64 Linux programs in ring 3. This file li
 still missing between that and running WebKit as THE WRLD OS's browser, in the order the pieces
 have to be built.
 
-**Where it stands (November 2026):** **WebKit runs.** WebKitGTK 6 (2.52) renders pages inside a
-desktop window, with its web and network processes, JavaScript, canvas, images, and pages
-real websites over HTTPS (`wrldweb`, below). Verified inside the OS by these test programs:
+**Where it stands (December 2026):** **WPE WebKit runs a native browser.** WPE 2.54 supplies
+shared-memory frames to Cairo controls in `samples/linux-wpe/wrldweb.c`, without GTK or a Wayland
+compositor. The earlier WebKitGTK frontend remains a build-time fallback. The Linux substrate is
+verified inside the OS by these test programs:
 
 - the C++ runtime (glibc's `libstdc++`): exceptions, RTTI, threads, `thread_local`, iostreams,
   `std::filesystem` (`samples/linux-cxx/cxxtest.cpp`, 14 checks);
@@ -281,7 +282,7 @@ Already working, and not on the list below:
 1. **WebKit is The WRLD Browser** in the 64-bit edition (done): the desktop icon, the Start
    menu and links from other programs open WebKit (`src/apps/webkit.c`) with tabs, a bookmarks
    bar, find, zoom and downloads; one browser runs and later addresses open as tabs in it. The
-   built-in engine stays for the 32-bit edition, machines under about 2 GB, and as a choice
+   built-in engine stays for the 32-bit edition, machines under about 1.5 GB, and as a choice
    (Control Panel, Network: "Use WebKit"; or `start classicbrowser`). Next: history, saved
    bookmarks, and loading the WebKit libraries from disk to need less memory.
 2. **Input under load.** Typing very fast into a WebKit page can drop a key after Shift; typing at
@@ -291,8 +292,9 @@ Already working, and not on the list below:
    proxy with `--proxy`); the build environment only reaches a few hosts, so heavier sites
    (video, big JavaScript apps) are still untested. `resolve` checks name lookups the way GLib
    makes them.
-4. **Memory.** The root file system lives in RAM, so the WebKit build needs a 3 GB VM; loading
-   the WebKit libraries from disk instead would bring that down.
+4. **Memory.** The native WPE frontend removes GTK, the browser's Wayland compositor and Mesa,
+   disables WebGL and uses the document-viewer cache model. The root file system still lives in
+   RAM; loading the WPE libraries from disk instead would reduce the requirement further.
 
 ## Milestones
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the portable build VM that "Build to ISO.bat" uses on Windows when there is no WSL or
-# Docker: an Ubuntu 24.04 disk with every build tool, Rust and the 64-bit edition's WebKit
+# Docker: an Ubuntu 24.04 disk with every build tool, Rust and the 64-bit edition's WPE/WebKit
 # packages already installed (so the build needs no network), and the kernel that boots it.
 #
 #   sudo tools/buildvm/make-image.sh [OUTDIR]     -> OUTDIR/wrld-build-vm.qcow2, OUTDIR/vmlinuz
@@ -33,7 +33,7 @@ if [ -n "${EXTRA_CA_FILE:-}" ]; then
 fi
 in_root() { chroot "$ROOT" env HOME=/root DEBIAN_FRONTEND=noninteractive SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt PATH=/root/.cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"; }
 
-say "Build tools and the WebKit packages"
+say "Build tools and the native browser support packages"
 in_root apt-get update -qq
 in_root apt-get install -y -qq $PKGS iproute2 >/dev/null
 in_root apt-get install -y -qq $(echo $LXPKGS) >/dev/null

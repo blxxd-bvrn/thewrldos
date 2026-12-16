@@ -974,22 +974,43 @@ static void icons_load(void) {
         }
     icons_loaded = true;
 }
+/* the atlas's level to sample from: the smallest one with at least the detail asked for, so a
+   24 px icon is reduced from 32 rather than stretched from 16 */
+static int icon_lvl(int size) { return size > 32 ? 0 : size > 16 ? 1 : 2; }
+static const int icon_px[3] = { 48, 32, 16 };
+
 const uint32_t *icon_pixels(int icon, int size) {
     if (!icons_loaded) icons_load();
     if (icon < 0 || icon >= ICON_COUNT) icon = ICON_FILE;
-    return icon_ptr[icon][size >= 48 ? 0 : size >= 32 ? 1 : 2];
+    return icon_ptr[icon][icon_lvl(size)];
 }
 static void icon_draw(canvas_t *c, int icon, int size, int x, int y, int alpha, uint32_t tint, int tamt) { if (!c) return;
-    int base = size >= 48 ? 48 : size >= 32 ? 32 : 16;
     const uint32_t *px = icon_pixels(icon, size);
-    for (int j = 0; j < size; j++)
+    int base = icon_px[icon_lvl(size)];
+    for (int j = 0; j < size; j++) {
+        int y0 = j * base / size, y1 = (j + 1) * base / size; if (y1 <= y0) y1 = y0 + 1;
         for (int i = 0; i < size; i++) {
-            uint32_t p = px[(j * base / size) * base + (i * base / size)];
-            int a = C_A(p) * alpha / 255;
-            if (!a) continue;
+            int x0 = i * base / size, x1 = (i + 1) * base / size; if (x1 <= x0) x1 = x0 + 1;
+            uint32_t p;
+            if (base == size) p = px[j * base + i];                       /* exact: no resampling */
+            else {
+                /* the average of every source pixel under this one, weighted by alpha so an edge
+                   between a shape and the transparency beside it lands on the right colour */
+                unsigned r = 0, g = 0, b = 0, a = 0, n = 0;
+                for (int sy = y0; sy < y1; sy++)
+                    for (int sx = x0; sx < x1; sx++, n++) {
+                        uint32_t s = px[sy * base + sx]; int sa = C_A(s);
+                        r += C_R(s) * sa; g += C_G(s) * sa; b += C_B(s) * sa; a += sa;
+                    }
+                if (!a) continue;
+                p = RGBA(r / a, g / a, b / a, (a + n / 2) / n);
+            }
+            int pa = C_A(p) * alpha / 255;
+            if (!pa) continue;
             if (tamt) p = mix(p, tint, tamt);
-            blend_pixel(c, x + i, y + j, p, a);
+            blend_pixel(c, x + i, y + j, p, pa);
         }
+    }
 }
 void draw_icon(canvas_t *c, int icon, int size, int x, int y) { icon_draw(c, icon, size, x, y, 255, 0, 0); }
 void draw_icon_alpha(canvas_t *c, int icon, int size, int x, int y, int alpha) { icon_draw(c, icon, size, x, y, alpha, 0, 0); }

@@ -16,7 +16,7 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
 - Boots from a GRUB CD image (BIOS or UEFI) into a spinning-globe boot screen, a log-on
   screen and the desktop.
 - **Two editions from the same sources, on one CD:** the 64-bit edition (x86-64 long mode) runs
-  64-bit (x64) Win32 programs and has The WRLD Browser on WebKit; the 32-bit edition (any
+  64-bit (x64) Win32 programs and has The WRLD Browser on native WPE WebKit; the 32-bit edition (any
   Pentium-class CPU or later) runs 32-bit Win32 programs and uses the browser's built-in engine.
   `wrldos.iso` carries both: its boot menu starts the 64-bit edition on a processor that can
   run it and the 32-bit one otherwise, and offers both. `wrldos64.iso` is the 64-bit edition
@@ -146,20 +146,21 @@ curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 rustup target add x86_64-unknown-none i586-unknown-linux-gnu
 ```
 
-The 64-bit edition's Linux userland (The WRLD Browser's WebKit engine, GTK 4, video and sound,
-`/bin/sh`) comes from these packages on the build machine (Ubuntu 24.04 or newer). The WebKit
-image is the default build: without these packages `make` stops and says what to install, and
-`make classic` (the same as `make LX_WEBKITGTK=0`) builds the smaller image with the browser's classic engine instead.
-`Build to ISO.bat` installs them by itself, and on an older distribution builds the 64-bit
-edition in an Ubuntu 24.04 of its own (a Docker container, or a chroot it makes with
+The 64-bit edition's Linux userland (video and sound, `/bin/sh`, and the native browser's support
+libraries) comes from these packages on the build machine (Ubuntu 24.04 or newer). The browser
+engine is a pinned WPE WebKit 2.54.4 SDK built by the **WPE WebKit SDK** workflow. The ISO build
+verifies its SHA-256 before using it; an offline SDK can be unpacked as `.wpe-sdk`. The WPE image
+is the default; `make classic` builds the smaller image with the Classic browser instead.
+`Build to ISO.bat` installs the support packages by itself, and on an older distribution builds
+the 64-bit edition in an Ubuntu 24.04 of its own (a Docker container, or a chroot it makes with
 debootstrap); `WRLD_CLASSIC=1 tools/build-iso.sh .` builds the classic image.
 
 ```bash
-sudo apt install pkg-config python3 musl-tools busybox ca-certificates libwebkitgtk-6.0-dev libgtk-4-dev libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libglib2.0-dev libcairo2-dev libfontconfig-dev libfreetype-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad xkb-data gsettings-desktop-schemas
+sudo apt install pkg-config python3 musl-tools busybox ca-certificates libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libglib2.0-dev libcairo2-dev libfontconfig-dev libfreetype-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad xkb-data gsettings-desktop-schemas
 ```
 
 ```bash
-make            # the main image: the 64-bit edition with WebKit, build64/wrld.elf and wrldos64.iso
+make            # the main image: the 64-bit edition with native WPE, build64/wrld.elf and wrldos64.iso
 ```
 
 ```bash
@@ -250,7 +251,7 @@ when you report the problem.
 | Entry | |
 |---|---|
 | **Boot THE WRLD OS from the hard disk** | Shown, and selected by default, once the system is installed. |
-| **THE WRLD OS Live, 64-bit** | Runs from the CD in RAM, with the WebKit browser (default on a 64-bit processor when nothing is installed). |
+| **THE WRLD OS Live, 64-bit** | Runs from the CD in RAM, with the native WPE WebKit browser (default on a 64-bit processor when nothing is installed). |
 | **THE WRLD OS Live, 32-bit** | The 32-bit edition, for 32-bit Windows programs. On a 32-bit processor it is the only edition shown. |
 | **Install THE WRLD OS, 64-bit / 32-bit** | Starts Setup; it installs the edition it runs in. |
 | More options | Text-mode Setup, verbose boot (the kernel log on the boot screen), Basic Display recovery and safe mode (WRLD Classic style), for each edition. |
@@ -781,7 +782,7 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
     runtime test) and a BusyBox session made the same system calls with the same results on
     the old and new kernels, and printed the same; only futex calls and thread order in
     multi-threaded programs, times and random values differ between runs. The Cairo window
-    sample, DNS over UDP, /dev/dsp and the WebKit browser (compositor, GTK, threads, shared
+    sample, DNS over UDP, /dev/dsp and the WPE browser (native windows, threads, shared
     memory and sockets) behave as before. `madvise(MADV_DONTNEED)` now visits only the
     mappings in its range instead of every page: WebKit drops a 64 GiB reservation that way,
     which took the C code 3 seconds in QEMU, close to the desktop watchdog's limit. Two C bugs
@@ -1138,15 +1139,17 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Shared memory:** `memfd_create` (with seals), `shm_open`/`shm_unlink` under `/dev/shm`,
   and `MAP_SHARED` of those or of anonymous memory share real pages between processes, across
   `fork` and through descriptors passed with `SCM_RIGHTS` (`shm` tests all of it).
-- **The WRLD Browser on WebKit.** The 64-bit edition's browser is WebKitGTK 6 (the engine of
-  Safari and GNOME Web), part of the default build (`make LX_WEBKITGTK=0` leaves it out; the
-  image is about 290 MB and needs about 2 GB of memory). It is dressed like a 2007 desktop
+- **The WRLD Browser on native WPE WebKit.** The 64-bit edition's browser is WPE WebKit 2.54,
+  part of the default build (`CLASSIC=1` leaves it out). WPEPlatform's headless backend supplies
+  shared-memory page frames and Cairo draws the browser controls directly into a desktop window;
+  the default browser does not start GTK or a Wayland compositor. It is dressed like a 2007 desktop
   browser: round Back and Forward buttons, the address bar with Refresh and Stop and a search
   box, a menu bar (File, Edit, View, Favorites, Tools, Help), tabs sharing their row with the
   Favorites buttons and the command bar (Home, Page, Tools), and a status bar with the zone and
   a zoom menu; icons are drawn by the browser itself. Find (Ctrl+F), zoom, Delete Browsing
   History, downloads into My Documents\Downloads, cookies in the user's profile. The built-in engine is used on the 32-bit
-  edition, on smaller machines, or when the Classic engine is chosen in Internet Options.
+  edition, on smaller machines, or when the Classic engine is chosen in Internet Options. The old
+  WebKitGTK frontend remains available as a build-time fallback (`LX_WEBKITGTK=1 LX_WPE=0`).
 - **CDs, DVDs, Blu-ray discs and USB flash drives** become drive letters by themselves, as in
   Windows: CD/DVD drives on IDE, SATA (AHCI), SCSI (LSI, PVSCSI, virtio-scsi) and USB, and USB
   sticks and card readers. A disc put in, or a stick plugged in, is mounted within two seconds and
@@ -1191,12 +1194,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   and Advanced (smooth scrolling, pictures, reset). OK and Apply save them in `wrld.ini`; a
   running WebKit browser picks them up at once. Cookies, pop-ups, the proxy and smooth scrolling
   apply to WebKit; the ad blocker to the classic engine; the rest to both.
-- **Heavy pages.** The WebKit browser keeps more of a page in memory rather than redoing work
-  (the "web browser" cache model: decoded pictures, the back/forward cache), within a limit set
-  from the computer's memory (a third, at most 1.5 GB a process) past which WebKit drops caches
-  before it could run the system out. Linux programs now see the computer's real memory size
-  (they were told 256 MB). The compositor gives a large window 30 frames a second, a small one
-  60, and an inactive or minimized one 4.
+- **Memory limits.** The WPE browser uses WebKit's document-viewer cache model, which does not
+  retain whole documents or a back/forward page cache. Memory-pressure settings release caches
+  before a process can exhaust the system: the limit is a quarter of installed memory, at least
+  256 MB and at most 1 GB per process. Background views are unmapped, and WebGL and the legacy
+  libwpe, Wayland, DRM, AVIF and JPEG XL integrations are left out of the browser's SDK.
 - **Browser speed.** Setting a `timerfd` clears its unread expirations, as on Linux: the
   compositor and WebKit re-arm timers without reading them, and a stale count kept their event
   loops spinning (948,000 system calls in 79 seconds while showing a page, now 52,000, and the
@@ -1213,12 +1215,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   window through shared memory. Sound plays through `/dev/dsp` (the Open Sound System interface),
   which feeds the OS mixer alongside the desktop's own sounds; `dsptone` in /usr/local/bin is a
   short test tone. On processors with AVX, the OS saves the full AVX state (XSAVE) for programs.
-- **Wayland, GTK 4 and WebKit.** `wrldcomp` is a Wayland compositor that shows each Linux
-  program's window on the desktop. It tells programs the desktop's real size (and the new one
-  after a change in Display settings) and when their window is maximized, so a maximized
-  browser fills the whole screen at any resolution. `make ARCH=x86_64 LX_GTK=1` adds GTK 4 and `gtkhello`;
-  `make ARCH=x86_64 LX_WEBKITGTK=1` adds WebKitGTK and `wrldweb`, a small WebKit browser
-  (needs a 3 GB VM): `C:/Linux/usr/local/bin/wrldcomp /usr/local/bin/wrldweb [address]`.
+- **Native WPE and optional Wayland programs.** The default WPE browser draws directly through
+  `/dev/wrld/window`, so no Wayland compositor is involved. For other Linux programs, `wrldcomp`
+  remains available: it shows Wayland clients on the desktop, handles their input and resizing,
+  and supports client-side decorations. `make ARCH=x86_64 LX_GTK=1` adds GTK 4 and `gtkhello`;
+  `LX_WEBKITGTK=1 LX_WPE=0` selects the previous GTK browser frontend instead.
   - **Ad blocker:** WebKit's content blocker never requests about 165 ad and tracking servers
     or the paths YouTube serves its ads and ad reports from, and hides ad slots
     (`tools/gen_adblock_rules.py` makes the rules from the same lists as The WRLD Browser's
@@ -1237,15 +1238,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
     at once (`samples/linux-webkitgtk/wrldweb-search.h`, through the browser's proxy when one
     is set), merges the results one from each in turn without duplicates, and shows them on
     its own page; when neither answers it offers links to search on either site directly.
-  - **OpenGL ES on the CPU:** pages are painted on the CPU, but some (YouTube's watch page among
-    them) make WebKit switch to its composited mode, whose compositor needs a GL context for every
-    frame. Mesa's llvmpipe (`libEGL_mesa`, `libgallium`, LLVM; about 190 MB, from the build machine's
-    `libegl-mesa0`/`libgles2`) provides one; before, such a page froze after its first frame while
-    its scripts kept running. With Mesa every page is composited, as WebKit does by default (a web
-    process sets up GL only when acceleration is on); without it a stand-in `libEGL` is used and
-    pages are painted without compositing. `export WRLDWEB_ACCEL=0` (or `1`) before starting the
-    browser overrides that; the log says which mode it chose. WebGL works too. Under QEMU's emulated
-    processor (TCG) llvmpipe is kept to SSE4.1, because its AVX2 code crashes there.
+  - **Shared-memory rendering:** WPE composites each page off screen and hands the native
+    frontend an ARGB shared-memory buffer. The browser copies it into the same desktop surface
+    as its Cairo controls. `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` and CPU Skia rendering keep the
+    default path off GPU and Mesa; WebGL is disabled in the lightweight SDK. Video and audio
+    remain enabled through GStreamer, including Media Source Extensions.
   - **A page that stops responding** shows a bar above it: *Wait* keeps waiting, *Reload page*
     stops that page's web process and loads it again, so one stuck page no longer leaves the
     browser frozen. The browser writes its messages (with GStreamer's warnings, for video) to
@@ -2082,8 +2079,8 @@ device manager's job is to say what the computer has and which driver runs it.
 
 | Target | |
 |---|---|
-| `make` | Kernel and `wrldos64.iso`: the 64-bit edition with the WebKit browser (the main image). |
-| `make classic` (or `make CLASSIC=1`) | The 64-bit edition with the browser's classic engine instead of WebKit: smaller, needs no WebKitGTK. |
+| `make` | Kernel and `wrldos64.iso`: the 64-bit edition with the native WPE WebKit browser (the main image). |
+| `make classic` (or `make CLASSIC=1`) | The 64-bit edition with the browser's Classic engine instead of WPE: smaller, needs no WPE SDK. |
 | `make ARCH=i686` | Kernel and `wrldos32.iso` (the 32-bit edition alone). |
 | `make both` | Both editions and `wrldos.iso`, the CD with both (`make dual` assembles it from built editions). |
 | `make run` / `run-install` / `run-disk` | See [Running and installing](#running-and-installing). |

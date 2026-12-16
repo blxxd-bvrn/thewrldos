@@ -14,9 +14,10 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('download', 'vm')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$Src,
     [string]$Repo = '',
-    [string]$KitDir = '',          # where the build kit lives (default: %LOCALAPPDATA%\WRLD OS build VM)
+    [string]$KitDir = '',          # where the build kit lives (default: WRLD_BUILD_KIT, else %LOCALAPPDATA%\WRLD OS build VM)
     [switch]$NoDownload,           # use the kit already in KitDir (the kit workflow's own test)
     [switch]$Emulate,              # never use Windows Hypervisor Platform (a computer where it hangs)
+    [switch]$NoApic,               # work around a host/QEMU IO-APIC timer failure during Linux boot
     [switch]$BootLog,              # show the Linux kernel's boot messages too
     [int]$TimeoutMinutes = 0       # stop the VM after this long (0: no limit)
 )
@@ -73,7 +74,9 @@ if ($Mode -eq 'download') {
 }
 
 # ---- 2. the portable build VM ---------------------------------------------------------------
-$kit = if ($KitDir) { $KitDir } else { Join-Path $env:LOCALAPPDATA 'WRLD OS build VM' }
+# where the kit lives: -KitDir, then WRLD_BUILD_KIT (the work disk grows by tens of gigabytes, so
+# a roomier drive is often better), else %LOCALAPPDATA%\WRLD OS build VM
+$kit = if ($KitDir) { $KitDir } elseif ($env:WRLD_BUILD_KIT) { $env:WRLD_BUILD_KIT } else { Join-Path $env:LOCALAPPDATA 'WRLD OS build VM' }
 New-Item -ItemType Directory -Force $kit | Out-Null
 $base = "https://github.com/$Repo/releases/download/build-vm-kit"
 $manifest = Join-Path $kit 'kit.txt'
@@ -151,7 +154,7 @@ Say "Packing the sources"
 Remove-Item -Force $srcTar, $outImg, $serialLog -ErrorAction SilentlyContinue
 & $tar -cf $srcTar --exclude ./build --exclude ./build64 --exclude ./.git --exclude ./rust/target --exclude '*.iso' --exclude ./disk.img --exclude ./disk64.img -C $Src .
 if ($LASTEXITCODE -ne 0) { Fail "could not pack the sources" }
-& $qimg create -q -f raw $outImg 3G
+& $qimg create -q -f raw $outImg 6G
 if ($LASTEXITCODE -ne 0) { Fail "could not create the output disk" }
 
 $cpus = [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, 8))
@@ -167,7 +170,7 @@ $accel = @(if (-not $Emulate) { '-accel'; 'whpx,kernel-irqchip=off' })
 $qargs = @('-L', (Join-Path $qemuDir 'share'), '-machine', 'q35', '-m', "$mem", '-smp', "$cpus") + $accel + @(
     '-accel', 'tcg,thread=multi',
     '-kernel', $kernel,
-    '-append', ('root=/dev/vda rw console=ttyS0 init=/usr/local/sbin/wrld-vm-build panic=-1' + $(if ($BootLog) { '' } else { ' quiet loglevel=3' })),
+    '-append', ('root=/dev/vda rw console=ttyS0 init=/usr/local/sbin/wrld-vm-build panic=-1' + $(if ($NoApic) { ' noapic' } else { '' }) + $(if ($BootLog) { '' } else { ' quiet loglevel=3' })),
     '-drive', "file=$overlay,if=virtio,format=qcow2",
     '-drive', "file=$srcTar,if=virtio,format=raw,readonly=on",
     '-drive', "file=$outImg,if=virtio,format=raw",

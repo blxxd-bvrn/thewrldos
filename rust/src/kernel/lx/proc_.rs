@@ -561,6 +561,33 @@ unsafe fn proc_free(p: *mut LxProc) {
     zfree(p);
 }
 
+/// A process dying by a signal whose default action is to stop, with nothing written to standard
+/// error (abort(), a panic, an assertion in a library): say where it was and what its stack points
+/// back to. The frames are return addresses into the libraries, which is enough to name the one
+/// that decided to die.
+pub unsafe fn lx_abort_where(p: *mut LxProc, r: *mut Regs, sig: c_int) {
+    let rip = (*r).eip;
+    lxlog!("linux: pid {}: signal {} at {:x}, rsp {:x}", (*p).pid, sig, rip, (*r).esp);
+    let v = uvm_find((*p).vm, rip);
+    if !v.is_null() && !(*v).fnode.is_null() {
+        lxlog!("linux: pid {}:   in {} + {:x}", (*p).pid, B(node_name((*v).fnode)),
+              rip.wrapping_sub((*v).start).wrapping_add((*v).foff));
+    }
+    let sp = (*r).esp;
+    if !uvm_check((*p).vm, sp, 96, false) { return; }
+    let mut words = [0u64; 12];
+    for i in 0..12 { words[i] = *(sp as *const u64).add(i); }
+    lxlog!("linux: pid {}:   stack {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x}", (*p).pid,
+           words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
+    for i in 0..12 {
+        let a = words[i];
+        let v = uvm_find((*p).vm, a);
+        if v.is_null() || (*v).fnode.is_null() || (*v).prot & 4 == 0 { continue; }   /* executable code only */
+        lxlog!("linux: pid {}:   frame {} in {} + {:x}", (*p).pid, i, B(node_name((*v).fnode)),
+              a.wrapping_sub((*v).start).wrapping_add((*v).foff));
+    }
+}
+
 /* ---------------- scheduler hooks (task.c) ---------------- */
 #[no_mangle]
 pub unsafe extern "C" fn lx_task_switched(t: *mut Task) { arch_set_user_fs((*lx_of(t)).fsbase); }

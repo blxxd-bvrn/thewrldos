@@ -709,6 +709,7 @@ ICONS = [
     ("drive_cd", ic_drive_cd), ("drive_usb", ic_drive_usb), ("cards", ic_cards), ("pinball", ic_pinball), ("fps", ic_fps),
     ("zip_folder", ic_zip_folder), ("movie_maker", ic_media_player),
     ("my_music", ic_music_file), ("my_videos", ic_media_player), ("my_pictures", ic_image_file),
+    ("shield_good", ic_cp_system), ("shield_warn", ic_warning), ("shield_bad", ic_error),
 ]
 SIZES = [48, 32, 16]
 
@@ -718,7 +719,8 @@ AERO_FILES = {
     "computer": "computer.png", "desktop": "computer.png",
     "folder": "folder.png", "folder_open": "folder.png", "my_documents": "my-documents.png",
     "my_music": "my-music.png", "my_videos": "my-videos.png", "my_pictures": "my-pictures.png",
-    "recycle_bin": "recycle-bin.png", "recycle_full": "recycle-bin.png",
+    "shield_good": "security-good.png", "shield_warn": "security-warn.png", "shield_bad": "security-bad.png",
+    "recycle_bin": "recycle-empty.png", "recycle_full": "recycle-bin.png",
     "text_file": "text-file.png", "file": "text-file.png", "notepad": "notepad.png", "wordpad": "wordpad.png",
     "terminal": "terminal.png", "script": "script.png", "exe": "exe.png",
     "control_panel": "control-panel.png", "calculator": "calculator.png", "paint": "paint.png", "taskmgr": "taskmgr.png",
@@ -741,12 +743,27 @@ AERO_FILES = {
     "media_player": "media-player.png", "movie_maker": "movie-maker.png", "music_file": "music-file.png",
 }
 
+def aero_icon(path):
+    """A hand-drawn icon file, trimmed to its artwork and centred in the cell.
+
+    Sources are rarely square (a shield is taller than wide); fitting them into the
+    square cell without stretching keeps them the right shape and lets them fill it.
+    """
+    img = Image.open(path).convert("RGBA")
+    bbox = img.split()[3].getbbox()
+    if bbox:
+        img = img.crop(bbox)
+    img.thumbnail((int(SS * 0.98),) * 2, Image.LANCZOS)
+    cell = Image.new("RGBA", (SS, SS), (0, 0, 0, 0))
+    cell.alpha_composite(img, ((SS - img.width) // 2, (SS - img.height) // 2))
+    return cell
+
 def icon_art(name, fn):
     override = AERO_FILES.get(name)
     if override:
         path = os.path.join(ROOT, "assets", "aero-icons", override)
         if os.path.isfile(path):
-            return Image.open(path).convert("RGBA").resize((SS, SS), Image.LANCZOS), True
+            return aero_icon(path), True
     return fn(), False
 
 def gen_icons():

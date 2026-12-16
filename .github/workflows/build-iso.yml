@@ -71,5 +71,5 @@ jobs:
           [ -f wrldos-grub.iso ] && files="$files wrldos-grub.iso"
           [ -f wrldos-limine.iso ] && files="$files wrldos-limine.iso"
           gh release create latest-iso --target "$GITHUB_SHA" --title "THE WRLD OS (latest build)" \
-            --notes "Built automatically from $GITHUB_SHA. wrldos.iso has both editions (64-bit with the WebKit browser where the processor can run it, else 32-bit); wrldos64.iso is the 64-bit edition alone. wrldos-grub.iso and wrldos-limine.iso are the GRUB and Limine boot variants. Boot with legacy BIOS, at least 256 MB of RAM." \
+            --notes "Built automatically from $GITHUB_SHA. wrldos.iso has both editions (64-bit with the native WPE WebKit browser where the processor can run it, else 32-bit); wrldos64.iso is the 64-bit edition alone. wrldos-grub.iso and wrldos-limine.iso are the GRUB and Limine boot variants. Boot with legacy BIOS, at least 256 MB of RAM." \
             $files SHA256SUMS built-from.txt

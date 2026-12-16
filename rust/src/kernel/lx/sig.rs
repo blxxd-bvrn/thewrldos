@@ -263,6 +263,9 @@ pub unsafe fn lx_signal_deliver(r: *mut Regs) {
         if (*a).handler == SIG_DFL {
             if sig_default(sig) != 1 { clear(); continue; }
             clear();
+            /* signals that mean the program gave up on itself, rather than being stopped by
+               someone: those get a short report, because they usually arrive in silence */
+            if matches!(sig, 3 | 4 | 5 | 6 | 7 | 8 | 11 | 16 | 31) { super::proc_::lx_abort_where(p, r, sig); }
             (*p).term_sig = sig;
             lx_exit_group(p, 128 + sig);
             return;

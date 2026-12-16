@@ -1,9 +1,8 @@
-/* The WRLD Browser on WebKit (64-bit edition): browser_open() starts WebKitGTK's
- * browser, samples/linux-webkitgtk/wrldweb.c, through the wrldcomp Wayland
- * compositor when the image carries it and the machine has the memory; otherwise
- * (and on the 32-bit edition, or with "browser = classic" in the settings) it opens
- * the built-in browser. One WebKit browser runs at a time: later requests are
- * written to a file it watches, and its window is brought to the front. */
+/* The WRLD Browser on WPE WebKit (64-bit edition): browser_open() starts the
+ * native WPE browser in samples/linux-wpe/wrldweb.c. WPE renders into shared
+ * memory and Cairo draws the controls directly into a desktop window, with no
+ * GTK or Wayland compositor. The Classic engine remains the fallback on the
+ * 32-bit edition, on smaller machines, or when "browser = classic" is chosen. */
 #include "kernel.h"
 #include "wm.h"
 #include "apps.h"
@@ -13,11 +12,10 @@
 void browser_classic_open(const char *url);
 
 #ifdef __x86_64__
-#define WK_COMP "C:\\Linux\\usr\\local\\bin\\wrldcomp"
 #define WK_WEB  "C:\\Linux\\usr\\local\\bin\\wrldweb"
 #define WK_REQ_DIR "C:\\WRLD\\Temp"
 #define WK_REQ  WK_REQ_DIR "\\wrldweb-open.txt"
-#define WK_MIN_MB 1600                          /* the kernel heap WebKit needs to start and load a page */
+#define WK_MIN_MB 1024                          /* native WPE frontend: no GTK, compositor or Mesa */
 extern int lx_launch(const char *wrld_path, int argc, char **argv, char **envp, char *err, int ecap);
 extern int lxwin_browser_pid;
 extern window_t *lxwin_window_of(int pid);
@@ -27,7 +25,7 @@ static int wk_pid;
 bool webkit_browser_available(char *why, int cap) {
     const char *pref = settings_get("browser");
     if (pref && !strcasecmp(pref, "classic")) { snprintf(why, cap, "the classic browser is chosen in the settings"); return false; }
-    if (!vfs_resolve(WK_WEB, NULL) || !vfs_resolve(WK_COMP, NULL)) { snprintf(why, cap, "this image was built without WebKit"); return false; }
+    if (!vfs_resolve(WK_WEB, NULL)) { snprintf(why, cap, "this image was built without WPE WebKit"); return false; }
     if (mm_total() / (1024 * 1024) < WK_MIN_MB) { snprintf(why, cap, "it needs about %d MB of memory", WK_MIN_MB + 400); return false; }
     return true;
 }
@@ -42,9 +40,9 @@ static const char *opt(const char *k, const char *def) { const char *v = setting
 static void write_options(void) {
     char b[1200];
     bool proxy = atoi(opt("proxy_on", "0")) != 0;
-    int n = snprintf(b, sizeof b, "home=%s\njavascript=%d\nimages=%d\nadblock=%d\npopups=%s\ncookies=%s\nproxy=%s\nsmooth=%s\n",
+    int n = snprintf(b, sizeof b, "home=%s\njavascript=%d\nimages=%d\nadblock=%d\npopups=%s\ncookies=%s\nproxy=%s\nsmooth=%s\nmobile=%s\n",
                      opt("home_page", "wrld:home"), js_enabled, browser_show_images, adblock_enabled, opt("popups", "0"), opt("cookies", "no-third-party"),
-                     proxy ? opt("proxy", "") : "", opt("smooth_scroll", "0"));
+                     proxy ? opt("proxy", "") : "", opt("smooth_scroll", "0"), opt("mobile", "1"));
     vfs_mkdir_p(WK_REQ_DIR);
     vfs_write_file(WK_OPTS, b, MIN(n, (int)sizeof b - 1));
 }
@@ -92,23 +90,24 @@ static bool webkit_open(const char *url) {
     snprintf(docs, sizeof docs, "WRLD_DOCS=/mnt/c/Documents and Settings/User/My Documents");
     snprintf(prof, sizeof prof, "WRLD_PROFILE=/mnt/c/Documents and Settings/User/Application Data/WRLD Browser");
     snprintf(who, sizeof who, "WRLD_USER=%s", user_name[0] ? user_name : "User");
-    /* WebKit's JavaScript JIT writes SSE4.1 instructions (2008 and later processors); on an older
-     * processor, or a virtual one without them, scripts run in its interpreter instead */
-    uint32_t a = 1, b, c, d;
-    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
-    bool sse41 = (c >> 19) & 1;
-    if (!sse41) klog("browser: the processor has no SSE4.1: WebKit runs JavaScript without its JIT");
+    /* WPE 2.54.2's JIT aborts in std::span::subspan during renderer startup on
+     * SSE4.1 virtual CPUs. The interpreter renders the same pages without that
+     * CPU-dependent startup failure and also uses less memory. */
+    klog("browser: WebKit uses its JavaScript interpreter for compatibility");
     char *env[] = { "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/user", "USER=user", "LOGNAME=user", "SHELL=/bin/sh",
                     "LANG=C.UTF-8", "PWD=/", docs, prof, who, "WRLD_REQUEST=/mnt/c/WRLD/Temp/wrldweb-open.txt", "WRLD_OPTIONS=/mnt/c/WRLD/Temp/wrldweb-options.txt",
-                    sse41 ? NULL : "JSC_useJIT=false", NULL };
-    char *argv[4] = { "wrldcomp", "/usr/local/bin/wrldweb", NULL, NULL };
-    int argc = 2;
+                    "WPE_PLATFORM=headless", "WEBKIT_DMABUF_RENDERER_FORCE_SHM=1",
+                    "WEBKIT_EXEC_PATH=/opt/wpe/lib/wpe/wpe-webkit-2.0", "WEBKIT_INJECTED_BUNDLE_PATH=/opt/wpe/lib/wpe-webkit-2.0/injected-bundle",
+                    "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1", "JSC_useJIT=false", "JSC_useBaselineJIT=false",
+                    "JSC_useDFGJIT=false", "JSC_useFTLJIT=false", "JSC_useRegExpJIT=false", "JSC_useDOMJIT=false", NULL };
+    char *argv[4] = { "wrldweb", NULL, NULL, NULL };
+    int argc = 1;
     if (url && *url) argv[argc++] = (char *)url;
     char err[160];
-    int pid = lx_launch(WK_COMP, argc, argv, env, err, sizeof err);
-    if (pid < 0) { klog("browser: WebKit did not start: %s", err); return false; }
+    int pid = lx_launch(WK_WEB, argc, argv, env, err, sizeof err);
+    if (pid < 0) { klog("browser: WPE WebKit did not start: %s", err); return false; }
     wk_pid = lxwin_browser_pid = pid;
-    klog("browser: WebKit started (pid %d)", pid);
+    klog("browser: WPE WebKit started (pid %d)", pid);
     return true;
 }
 #else
@@ -125,7 +124,7 @@ void browser_open(const char *url) {
     static bool told;
     const char *pref = settings_get("browser");
     if (!told && !(pref && !strcasecmp(pref, "classic"))) {
-        char m[200]; snprintf(m, sizeof m, "The WRLD Browser is using its classic engine: WebKit could not start (%s).", why);
+        char m[200]; snprintf(m, sizeof m, "The WRLD Browser is using its classic engine: WPE WebKit could not start (%s).", why);
         notify_balloon("The WRLD Browser", m);
         told = true;
     }
