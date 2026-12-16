@@ -28,6 +28,7 @@ if [ ! -d "$SRC" ]; then
   patch -d "$SRC" -p1 --forward <"$HERE/0002-cpu-shm-compositing.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0003-cpu-raster-filter-surfaces.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0004-cpu-raster-video.patch"
+  patch -d "$SRC" -p1 --forward <"$HERE/0005-oss-audio-sink.patch"
 fi
 cmake -S "$SRC" -B "$SRC/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \

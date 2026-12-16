@@ -8,6 +8,7 @@
 #include "apps.h"
 #include "fs.h"
 #include "disk.h"
+#include "audio.h"
 
 void browser_classic_open(const char *url);
 
@@ -94,7 +95,10 @@ static bool webkit_open(const char *url) {
      * SSE4.1 virtual CPUs. The interpreter renders the same pages without that
      * CPU-dependent startup failure and also uses less memory. */
     klog("browser: WebKit uses its JavaScript interpreter for compatibility");
+    char audio_sink[40];
+    snprintf(audio_sink, sizeof audio_sink, "WRLD_AUDIO_SINK=%s", audio_present() ? "osssink" : "fakesink");
     char *env[] = { "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/user", "USER=user", "LOGNAME=user", "SHELL=/bin/sh",
+                    audio_sink,
                     "LANG=C.UTF-8", "PWD=/", docs, prof, who, "WRLD_REQUEST=/mnt/c/WRLD/Temp/wrldweb-open.txt", "WRLD_OPTIONS=/mnt/c/WRLD/Temp/wrldweb-options.txt",
                     "WPE_PLATFORM=headless", "WEBKIT_DMABUF_RENDERER_FORCE_SHM=1",
                     "WEBKIT_EXEC_PATH=/opt/wpe/lib/wpe/wpe-webkit-2.0", "WEBKIT_INJECTED_BUNDLE_PATH=/opt/wpe/lib/wpe-webkit-2.0/injected-bundle",

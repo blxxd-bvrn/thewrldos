@@ -1,0 +1,30 @@
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+@@ -38,6 +38,8 @@
+ #include "SharedBuffer.h"
+ #include "VideoSinkGStreamer.h"
+ #include "WebKitAudioSinkGStreamer.h"
++#include <cstdlib>
++#include <cstring>
+ #include <fnmatch.h>
+ #include <mutex>
+ #include <wtf/FileSystem.h>
+@@ -1195,6 +1197,18 @@
+ 
+ GstElement* /* (transfer floating) */ createAutoAudioSink(const String& role)
+ {
++    /* THE WRLD OS exposes OSS through /dev/dsp, not ALSA/PulseAudio. Select the
++       working sink there; a headless machine keeps time with fakesink instead. */
++    if (const char* forced = getenv("WRLD_AUDIO_SINK")) {
++        GstElement* sink = nullptr;
++        if (!strcmp(forced, "osssink"))
++            sink = makeGStreamerElement("osssink"_s);
++        else if (!strcmp(forced, "fakesink"))
++            sink = makeGStreamerElement("fakesink"_s);
++        if (sink)
++            return sink;
++    }
++
+     auto* audioSink = makeGStreamerElement("autoaudiosink"_s);
+     g_signal_connect_data(audioSink, "child-added", G_CALLBACK(+[](GstChildProxy*, GObject* object, gchar*, gpointer userData) {
+         auto* role = reinterpret_cast<StringImpl*>(userData);
