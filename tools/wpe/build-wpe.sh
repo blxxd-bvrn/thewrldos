@@ -27,6 +27,7 @@ if [ ! -d "$SRC" ]; then
   patch -d "$SRC" -p1 --forward <"$HERE/0001-webkit-exec-path-in-release-builds.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0002-cpu-shm-compositing.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0003-cpu-raster-filter-surfaces.patch"
+  patch -d "$SRC" -p1 --forward <"$HERE/0004-cpu-raster-video.patch"
 fi
 cmake -S "$SRC" -B "$SRC/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \

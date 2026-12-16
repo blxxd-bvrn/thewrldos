@@ -1,0 +1,168 @@
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+@@ -33,7 +33,17 @@
+ #include "CoordinatedPlatformLayerBufferRGB.h"
+ #include "CoordinatedPlatformLayerBufferYUV.h"
+ #include "GraphicsTypesGL.h"
++#include "ProcessCapabilities.h"
+ #include "TextureMapper.h"
++
++#if USE(SKIA)
++#include "CoordinatedPlatformLayerBufferSkiaImage.h"
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkColorSpace.h>
++#include <skia/core/SkData.h>
++#include <skia/core/SkImage.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#endif
+ 
+ #if USE(GSTREAMER_GL)
+ // Include the <epoxy/gl.h> header before <gst/gl/gl.h>.
+@@ -259,6 +269,47 @@
+ }
+ #endif
+ 
++#if USE(SKIA)
++/* Turn a software GStreamer frame into an ordinary raster image. GStreamer does the
++   format and colour-space conversion; the copy keeps the pixels after the frame is unmapped. */
++static std::unique_ptr<CoordinatedPlatformLayerBuffer> rasterBufferFromMappedFrame(GstMappedFrame& mapped, const IntSize& size, OptionSet<TextureMapperFlags> flags)
++{
++    GstVideoInfo outInfo;
++    if (!gst_video_info_set_format(&outInfo, GST_VIDEO_FORMAT_BGRA, size.width(), size.height()))
++        return nullptr;
++
++    GstVideoConverter* converter = gst_video_converter_new(mapped.info(), &outInfo, nullptr);
++    if (!converter)
++        return nullptr;
++
++    GstBuffer* output = gst_buffer_new_allocate(nullptr, GST_VIDEO_INFO_SIZE(&outInfo), nullptr);
++    if (!output) {
++        gst_video_converter_free(converter);
++        return nullptr;
++    }
++
++    GstVideoFrame outFrame;
++    bool mappedOut = gst_video_frame_map(&outFrame, &outInfo, output, GST_MAP_WRITE);
++    bool converted = mappedOut && gst_video_converter_frame(converter, mapped.get(), &outFrame);
++    sk_sp<SkData> pixels;
++    if (converted)
++        pixels = SkData::MakeWithCopy(outFrame.data[0], GST_VIDEO_INFO_SIZE(&outInfo));
++    const int stride = mappedOut ? outFrame.info.stride[0] : 0;
++    if (mappedOut)
++        gst_video_frame_unmap(&outFrame);
++    gst_video_converter_free(converter);
++    gst_buffer_unref(output);
++    if (!converted || !pixels)
++        return nullptr;
++
++    auto alphaType = !flags.contains(TextureMapperFlags::ShouldBlend) ? kOpaque_SkAlphaType
++        : flags.contains(TextureMapperFlags::ShouldPremultiply) ? kUnpremul_SkAlphaType : kPremul_SkAlphaType;
++    auto info = SkImageInfo::Make(size.width(), size.height(), kBGRA_8888_SkColorType, alphaType, SkColorSpace::MakeSRGB());
++    auto image = SkImages::RasterFromData(info, WTF::move(pixels), stride);
++    return image ? CoordinatedPlatformLayerBufferSkiaImage::create(image, nullptr) : nullptr;
++}
++#endif
++
+ void CoordinatedPlatformLayerBufferVideo::createBufferFromMappedFrameIfNeeded()
+ {
+     if (!m_mappedVideoFrame)
+@@ -278,6 +329,14 @@
+     if (m_buffer)
+         return;
+ 
++#if USE(SKIA)
++    if (!ProcessCapabilities::canUseAcceleratedBuffers()) {
++        m_buffer = rasterBufferFromMappedFrame(*m_mappedVideoFrame, m_size, m_flags);
++        m_mappedVideoFrame = std::nullopt;
++        return;
++    }
++#endif
++
+     OptionSet<BitmapTexture::Flags> textureFlags = { BitmapTexture::Flags::UseBGRALayout };
+     if (GST_VIDEO_INFO_HAS_ALPHA(m_mappedVideoFrame->info()))
+         textureFlags.add(BitmapTexture::Flags::SupportsAlpha);
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferNativeImage.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferNativeImage.cpp
+@@ -68,7 +68,7 @@
+ {
+ #if USE(SKIA)
+     const auto& image = m_image->platformImage();
+-    if (!image->isTextureBacked())
++    if (!image->isTextureBacked() || !ProcessCapabilities::canUseAcceleratedBuffers())
+         return;
+ 
+     auto& display = PlatformDisplay::sharedDisplay();
+@@ -170,8 +170,11 @@
+ {
+     waitForContentsIfNeeded();
+ 
+-    if (!ProcessCapabilities::canUseAcceleratedBuffers())
+-        return m_image->platformImage();
++    if (!ProcessCapabilities::canUseAcceleratedBuffers()) {
++        const auto& image = m_image->platformImage();
++        // A texture cannot be read back or drawn without its GL context.
++        return image->isTextureBacked() ? nullptr : image;
++    }
+ 
+     if (!tryEnsureBuffer(UseSkiaForCompositing::Yes))
+         return nullptr;
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferRGB.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferRGB.cpp
+@@ -30,6 +30,7 @@
+ #include "BitmapTexture.h"
+ #include "ColorMatrix.h"
+ #include "PlatformDisplay.h"
++#include "ProcessCapabilities.h"
+ #include "TextureMapper.h"
+ 
+ #if USE(SKIA)
+@@ -85,6 +86,9 @@
+ {
+     waitForContentsIfNeeded();
+ 
++    if (!ProcessCapabilities::canUseAcceleratedBuffers())
++        return nullptr;             // no texture readback without a GL context
++
+     auto colorType = m_texture && m_texture->flags().contains(BitmapTexture::Flags::UseBGRALayout) ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
+     auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
+     ASSERT(grContext);
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp
+@@ -29,6 +29,7 @@
+ #if USE(COORDINATED_GRAPHICS)
+ #include "BitmapTexturePool.h"
+ #include "PlatformDisplay.h"
++#include "ProcessCapabilities.h"
+ #include "TextureMapper.h"
+ 
+ #if USE(SKIA)
+@@ -166,6 +167,9 @@
+ {
+     waitForContentsIfNeeded();
+ 
++    if (!ProcessCapabilities::canUseAcceleratedBuffers())
++        return nullptr;             // software frames are converted by the video buffer instead
++
+     auto planeConfig = SkYUVAInfo::PlaneConfig::kUnknown;
+     auto subsampling = SkYUVAInfo::Subsampling::kUnknown;
+     GrGLTextureInfo externalTexture = { GL_TEXTURE_2D, 0, 0, skgpu::Protected::kNo };
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferExternalOES.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferExternalOES.cpp
+@@ -29,6 +29,7 @@
+ #if USE(COORDINATED_GRAPHICS)
+ #include "BitmapTexturePool.h"
+ #include "PlatformDisplay.h"
++#include "ProcessCapabilities.h"
+ #include "TextureMapper.h"
+ #include <wtf/MathExtras.h>
+ 
+@@ -211,6 +212,9 @@
+ {
+     waitForContentsIfNeeded();
+ 
++    if (!ProcessCapabilities::canUseAcceleratedBuffers())
++        return nullptr;
++
+     auto textureID = m_textureID;
+ 
+ #if USE(GSTREAMER) && USE(GBM)
