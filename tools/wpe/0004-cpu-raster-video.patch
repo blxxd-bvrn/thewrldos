@@ -18,7 +18,7 @@
  
  #if USE(GSTREAMER_GL)
  // Include the <epoxy/gl.h> header before <gst/gl/gl.h>.
-@@ -259,6 +269,47 @@
+@@ -259,6 +269,49 @@
  }
  #endif
  
@@ -43,7 +43,9 @@
 +
 +    GstVideoFrame outFrame;
 +    bool mappedOut = gst_video_frame_map(&outFrame, &outInfo, output, GST_MAP_WRITE);
-+    bool converted = mappedOut && gst_video_converter_frame(converter, mapped.get(), &outFrame);
++    bool converted = mappedOut;
++    if (converted)
++        gst_video_converter_frame(converter, mapped.get(), &outFrame);
 +    sk_sp<SkData> pixels;
 +    if (converted)
 +        pixels = SkData::MakeWithCopy(outFrame.data[0], GST_VIDEO_INFO_SIZE(&outInfo));
@@ -66,7 +68,7 @@
  void CoordinatedPlatformLayerBufferVideo::createBufferFromMappedFrameIfNeeded()
  {
      if (!m_mappedVideoFrame)
-@@ -278,6 +329,14 @@
+@@ -278,6 +331,14 @@
      if (m_buffer)
          return;
  
