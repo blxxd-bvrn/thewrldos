@@ -142,6 +142,7 @@ pub unsafe fn fsync(f: *mut LxFile) -> i64 {
 
 /* ---------------- shared file mappings ---------------- */
 struct FileMap { node: *mut Vnode, obj: *mut ShmObj }
+extern "C" { fn vfs_node_ref(n: *mut Vnode); fn vfs_node_unref(n: *mut Vnode); }
 static mut MAPS: Vec<FileMap> = Vec::new();
 unsafe fn maps() -> &'static mut Vec<FileMap> { &mut *ptr::addr_of_mut!(MAPS) }
 
@@ -154,6 +155,7 @@ pub unsafe fn filemap_get(node: *mut Vnode, need: u64) -> *mut ShmObj {
             let o = shm_new(None);
             if o.is_null() { return null_mut(); }
             maps().push(FileMap { node, obj: o });
+            vfs_node_ref(node);
             o
         }
     };
@@ -201,7 +203,7 @@ pub unsafe fn filemap_sync(node: *mut Vnode) {
 pub unsafe fn filemap_unmapped(node: *mut Vnode, o: *mut ShmObj) {
     let Some(i) = maps().iter().position(|m| m.node == node && m.obj == o) else { return };
     filemap_sync(node);
-    if (*o).refs <= 1 { maps().swap_remove(i); shm_unref(o); }
+    if (*o).refs <= 1 { maps().swap_remove(i); shm_unref(o); vfs_node_unref(node); }
 }
 /// read() and write() of a file that is mapped shared see and change the mapped pages too:
 /// before either, the pages go into the file ...

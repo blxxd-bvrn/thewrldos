@@ -14,7 +14,7 @@ use core::ptr::{self, null_mut};
  * tick (src/kernel/drivers.c stores it as tick_tsc). So the clock never steps backwards, a
  * deadline in whole ticks is never reached before the clock shows it, and the real-time clock
  * moves with the monotonic one. */
-extern "C" { static tick_tsc: u64; }
+extern "C" { static tick_tsc: u64; fn vfs_node_ref(n: *mut Vnode); }
 static mut TSC_PER_MS: u64 = 0;
 static mut LAST_NS: u64 = 0;
 /// Nanoseconds since boot.
@@ -184,7 +184,7 @@ unsafe fn sys_mmap(p: *mut LxProc, a: u64, len: u64, prot: u64, flags: u64, fd: 
                 let o = super::locks::filemap_get(node, off.saturating_add(palign(len)));
                 if o.is_null() { return -ENOMEM; }
                 let r = uvm_map_shm(vm, a, len, prot_of(prot), true, fixed, o, off);
-                if r >= 0 { let v = uvm_find(vm, r as u64); if !v.is_null() { (*v).fnode = node; } }
+                if r >= 0 { let v = uvm_find(vm, r as u64); if !v.is_null() { (*v).fnode = node; vfs_node_ref(node); } }
                 else { super::locks::filemap_unmapped(node, o); }
                 return r;
             }

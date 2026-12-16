@@ -14,6 +14,8 @@ typedef struct vnode {
     bool dirty;          /* pending write-back to the system disk */
     uint32_t lazy;       /* removable media (media.c): the mount whose file this is, 0 for none; */
     uint64_t lazy_loc;   /* where on it the file is: its contents are read when first opened */
+    uint32_t open_refs;  /* Linux descriptors and mappings: defer destruction after unlink */
+    bool deleted;        /* unlinked, but still referenced by an open file or mapping */
 } vnode_t;
 
 void vfs_init(void);

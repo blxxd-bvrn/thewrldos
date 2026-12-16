@@ -66,7 +66,12 @@ pub unsafe fn pmm_free(p: *mut u8) {
     USED = USED.wrapping_sub(1);
 }
 pub fn pmm_used_pages() -> u32 { unsafe { USED } }
-extern "C" { fn mm_phys_total() -> u64; fn mm_used() -> u64; }
+extern "C" {
+    fn mm_phys_total() -> u64;
+    fn mm_used() -> u64;
+    fn vfs_node_ref(n: *mut Vnode);
+    fn vfs_node_unref(n: *mut Vnode);
+}
 /// The computer's memory as Linux programs see it (sysinfo, /proc/meminfo): its real size, and
 /// what the kernel heap and the programs' pages leave free. (It said 256 MB whatever the
 /// machine had, so WebKit sized its caches for a small computer.)
@@ -235,6 +240,7 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
         if n.is_null() { uvm_free(dst); return null_mut(); }
         ptr::copy_nonoverlapping(v, n, 1); (*n).next = null_mut();
         if !(*n).shm.is_null() { shm_ref((*n).shm); }
+        if !(*n).fnode.is_null() { vfs_node_ref((*n).fnode); }
         let mut pp: *mut *mut Vma = ptr::addr_of_mut!((*dst).vmas);
         while !(*pp).is_null() { pp = ptr::addr_of_mut!((**pp).next); }
         *pp = n;
@@ -307,7 +313,9 @@ pub unsafe fn uvm_free(vm: *mut Uvm) {
     while !(*vm).vmas.is_null() {
         let v = (*vm).vmas;
         let n = (*v).next;
-        if !(*v).shm.is_null() { let o = (*v).shm; shm_unref(o); if !(*v).fnode.is_null() { super::locks::filemap_unmapped((*v).fnode, o); } }
+        let node = (*v).fnode;
+        if !(*v).shm.is_null() { let o = (*v).shm; shm_unref(o); if !node.is_null() { super::locks::filemap_unmapped(node, o); } }
+        if !node.is_null() { vfs_node_unref(node); }
         zfree(v);
         (*vm).vmas = n;
     }
@@ -330,6 +338,7 @@ unsafe fn split_vma(v: *mut Vma, a: u64) {
     (*n).start = a;
     if !(*n).fdata.is_null() || !(*n).shm.is_null() { (*n).foff = (*n).foff.wrapping_add(a - (*v).start); }
     if !(*n).shm.is_null() { shm_ref((*n).shm); }
+    if !(*n).fnode.is_null() { vfs_node_ref((*n).fnode); }
     (*v).end = a;
     (*v).next = n;
 }
@@ -369,7 +378,9 @@ pub unsafe fn uvm_unmap(vm: *mut Uvm, start: u64, len: u64) -> i64 {
         if (*v).start >= start && (*v).end <= end {
             *pp = (*v).next;
             free_range_pages(vm, (*v).start, (*v).end);
-            if !(*v).shm.is_null() { let o = (*v).shm; shm_unref(o); if !(*v).fnode.is_null() { super::locks::filemap_unmapped((*v).fnode, o); } }
+            let node = (*v).fnode;
+            if !(*v).shm.is_null() { let o = (*v).shm; shm_unref(o); if !node.is_null() { super::locks::filemap_unmapped(node, o); } }
+            if !node.is_null() { vfs_node_unref(node); }
             zfree(v);
         } else { pp = ptr::addr_of_mut!((*v).next); }
     }
@@ -411,6 +422,7 @@ pub unsafe fn uvm_map(vm: *mut Uvm, hint: u64, len: u64, prot: c_int, flags: c_i
     (*n).start = start; (*n).end = start.wrapping_add(len); (*n).prot = prot; (*n).flags = flags;
     (*n).fdata = fdata; (*n).fsize = fsize; (*n).foff = foff; (*n).fnode = fnode;
     insert_vma(vm, n);
+    if !fnode.is_null() { vfs_node_ref(fnode); }
     start as i64
 }
 pub unsafe fn uvm_protect(vm: *mut Uvm, start: u64, len: u64, prot: c_int) -> i64 {

@@ -84,6 +84,21 @@ unsafe fn append_child(parent: *mut Vnode, n: *mut Vnode) {
 }
 unsafe fn set_drive(n: *mut Vnode, d: c_int) { for c in subtree(n) { (*c).drive = d; } }
 unsafe fn free_tree(n: *mut Vnode) { for c in subtree(n) { release_data(c); kfree(c as *mut c_void); } }
+unsafe fn tree_open_refs(n: *mut Vnode) -> u64 { subtree(n).iter().fold(0u64, |total, &c| total + (*c).open_refs as u64) }
+unsafe fn free_deleted_tree(n: *mut Vnode) {
+    let mut root = n;
+    while !(*root).parent.is_null() { root = (*root).parent; }
+    if (*root).deleted != 0 && tree_open_refs(root) == 0 { free_tree(root); }
+}
+/// Linux open files and mappings keep an unlinked node alive, as they do on Unix.
+#[no_mangle]
+pub unsafe extern "C" fn vfs_node_ref(n: *mut Vnode) { if !n.is_null() { (*n).open_refs += 1; } }
+#[no_mangle]
+pub unsafe extern "C" fn vfs_node_unref(n: *mut Vnode) {
+    if n.is_null() || (*n).open_refs == 0 { return; }
+    (*n).open_refs -= 1;
+    free_deleted_tree(n);
+}
 
 // ---------------------------------------------------------------- pinned file data
 // Code that keeps pointers into a file's contents (the TrueType faces) pins the buffer instead of
@@ -391,7 +406,9 @@ pub unsafe extern "C" fn vfs_delete(n: *mut Vnode) -> CBool {
     if n.is_null() || (*n).parent.is_null() || (*n).readonly != 0 || (*(*n).parent).readonly != 0 { return 0; }
     hook(VH_DELETE, n, core::ptr::null());
     unlink_node(n);
-    free_tree(n);
+    (*n).parent = null_mut();                 /* an open file must not lead back into the old directory */
+    (*n).deleted = 1;
+    if tree_open_refs(n) == 0 { free_tree(n); }
     bump();
     1
 }

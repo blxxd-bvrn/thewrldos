@@ -21,6 +21,8 @@ extern "C" {
     fn vfs_delete(n: *mut Vnode) -> CBool;
     fn vfs_rename(n: *mut Vnode, nn: *const c_char) -> CBool;
     fn vfs_move(n: *mut Vnode, nd: *mut Vnode) -> CBool;
+    fn vfs_node_ref(n: *mut Vnode);
+    fn vfs_node_unref(n: *mut Vnode);
     pub fn vfs_unshare(n: *mut Vnode) -> CBool;
 }
 
@@ -121,6 +123,7 @@ pub unsafe fn lx_file_put(f: *mut LxFile) {
         _ => super::ipc::lx_ipc_release(f),
     }
     if (*f).ty == FD_FILE { super::locks::on_file_free(f); }
+    if !(*f).node.is_null() { vfs_node_unref((*f).node); (*f).node = null_mut(); }
     kfree((*f).pdata as *mut c_void); zfree(f);
 }
 unsafe fn file_new(ty: c_int) -> *mut LxFile { let f = znew::<LxFile>(); (*f).ty = ty; (*f).refs = 1; f }
@@ -390,12 +393,13 @@ unsafe fn do_open(p: *mut LxProc, dirfd: c_int, upath: u64, flags: c_int, _mode:
         if (*n).is_dir() && flags & O_ACCMODE != 0 && flags & O_PATH == 0 { return -EISDIR; }
         f = file_new(if (*n).is_dir() { FD_DIR } else { FD_FILE });
         (*f).node = n;
+        vfs_node_ref(n);
         if flags & O_TRUNC != 0 && !(*n).is_dir() && flags & O_ACCMODE != 0 { vfs_write_node(n, c"".as_ptr() as *const c_void, 0); }
     }
     (*f).oflags = flags;
     setstr(&mut (*f).path, &labs);
     let fd = lx_fd_alloc(p, f, 0);
-    if fd < 0 { zfree(f); return fd; }
+    if fd < 0 { lx_file_put(f); return fd; }
     if flags & O_CLOEXEC != 0 { (*p).fdflags[fd as usize] = 1; }
     fd
 }

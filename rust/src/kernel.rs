@@ -224,6 +224,8 @@ pub struct Vnode {
     dirty: CBool,
     lazy: u32,
     lazy_loc: u64,
+    open_refs: u32,
+    deleted: CBool,
 }
 /// What the Linux layer (kernel/lx) reads of a node; the VFS (kernel/vfsk.rs) owns them.
 #[allow(dead_code)]
