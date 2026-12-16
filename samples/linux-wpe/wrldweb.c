@@ -942,7 +942,9 @@ int main(int argc, char **argv) {
     char *data = prof ? g_strdup(prof) : g_build_filename(g_get_home_dir(), ".wrldweb", NULL);
     g_mkdir_with_parents(data, 0755);
     if (g_file_test(data, G_FILE_TEST_IS_DIR) && access(data, W_OK) == 0) {
-        session = webkit_network_session_new(data, "/tmp/wrldweb-cache");
+        /* Download buffers can be tens of megabytes; the RAM-backed /tmp is too small. */
+        g_mkdir_with_parents("/mnt/c/WRLD/Temp/wrldweb-cache", 0755);
+        session = webkit_network_session_new(data, "/mnt/c/WRLD/Temp/wrldweb-cache");
         char *cookies = g_build_filename(data, "cookies.txt", NULL);
         webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(session), cookies, WEBKIT_COOKIE_PERSISTENT_STORAGE_TEXT);
         g_free(cookies);
