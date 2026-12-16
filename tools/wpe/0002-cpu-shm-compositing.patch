@@ -82,7 +82,7 @@
  #include "SkiaDamageRegion.h"
  #include "SkiaPaintingEngine.h"
  #include "SkiaUtilities.h"
-@@ -308,8 +309,28 @@
+@@ -308,8 +309,29 @@
          }
      } else {
          auto& unacceleratedBuffer = static_cast<CoordinatedUnacceleratedTileBuffer&>(buffer);
@@ -95,7 +95,8 @@
 +            m_cachedImage = nullptr;
 +            auto colorType = buffer.pixelFormat() == PixelFormat::BGRA8 ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
 +            auto alphaType = buffer.supportsAlpha() ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
-+            if (!m_surface || m_surface->width() != tileRect.width() || m_surface->height() != tileRect.height()) {
++            if (!m_surface || m_surface->width() != tileRect.width() || m_surface->height() != tileRect.height()
++                || m_surface->imageInfo().alphaType() != alphaType || m_surface->imageInfo().colorType() != colorType) {
 +                auto info = SkImageInfo::Make(tileRect.width(), tileRect.height(), colorType, alphaType, SkColorSpace::MakeSRGB());
 +                m_surface = SkSurfaces::Raster(info);
 +                if (m_surface)
