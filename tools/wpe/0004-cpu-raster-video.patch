@@ -18,7 +18,7 @@
  
  #if USE(GSTREAMER_GL)
  // Include the <epoxy/gl.h> header before <gst/gl/gl.h>.
-@@ -259,6 +269,49 @@
+@@ -259,6 +269,50 @@
  }
  #endif
  
