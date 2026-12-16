@@ -176,8 +176,16 @@ unsafe fn q_push(s: *mut Sock, m: *mut Msg) {
     (*s).qlen = (*s).qlen.wrapping_add((*m).len);
 }
 unsafe fn q_clear(s: *mut Sock) {
-    while !(*s).qhead.is_null() { let m = (*s).qhead; (*s).qhead = (*m).next; msg_free(m); }
-    (*s).qtail = null_mut(); (*s).qlen = 0;
+    /* Detach the whole queue before dropping any SCM_RIGHTS references. Closing one of
+     * those files can release another socket and clear its queue recursively. */
+    let mut m = (*s).qhead;
+    (*s).qhead = null_mut(); (*s).qtail = null_mut(); (*s).qlen = 0;
+    while !m.is_null() {
+        let next = (*m).next;
+        (*m).next = null_mut();
+        msg_free(m);
+        m = next;
+    }
 }
 unsafe fn sock_new(ty: c_int) -> *mut Sock {
     let s = znew::<Sock>();
@@ -533,6 +541,11 @@ pub unsafe fn lx_ipc_release(f: *mut LxFile) {
         }
         FD_SOCKET => {
             let s = (*f).obj as *mut Sock;
+            /* A queued SCM_RIGHTS file can refer back to this socket. During the final
+             * q_clear its close re-enters here; the outer release owns the final free. */
+            if (*o).refs <= 0 { return; }
+            (*o).refs -= 1;
+            if (*o).refs > 0 { return; }
             if (*s).family == AF_INET {
                 inet_unlink(s);
                 if (*s).ty == SOCK_DGRAM {
@@ -542,15 +555,13 @@ pub unsafe fn lx_ipc_release(f: *mut LxFile) {
                     if !(*s).tcb.is_null() { k::tcp_close((*s).tcb); (*s).tcb = null_mut(); }
                 }
                 q_clear(s);
-                (*o).refs -= 1;
-                if (*o).refs <= 0 { zfree(s); }
+                zfree(s);
                 return;
             }
             if (*s).bound { sock_unregister(s); (*s).bound = false; }
             if !(*s).peer.is_null() && (*(*s).peer).peer == s { (*(*s).peer).peer = null_mut(); (*(*s).peer).peer_gone = true; }
             q_clear(s);
-            (*o).refs -= 1;
-            if (*o).refs <= 0 { zfree(s); }
+            zfree(s);
         }
         _ => { (*o).refs -= 1; if (*o).refs <= 0 { zfree(o); } }
     }
@@ -991,15 +1002,17 @@ unsafe fn do_recvmsg(p: *mut LxProc, fd: c_int, umsg: u64, flags: c_int) -> i64 
         if (*m).nfds != 0 { mh.flags |= MSG_CTRUNC; }
         mh.controllen = 0;
     }
-    if (*m).nfds != 0 && !peek {                         /* descriptors go with the first read of a message only */
-        for i in 0..(*m).nfds as usize { if !(*m).fds[i].is_null() { lx_file_put((*m).fds[i]); } }
-        (*m).nfds = 0;
-    }
+    /* Descriptors go with the first read of a message only. Detach them now, but do
+     * not close them until the message is unlinked: closing one can clear this queue. */
+    let nfds = if !peek { (*m).nfds } else { 0 };
+    let fds = (*m).fds;
+    if !peek { (*m).nfds = 0; }
     put(p, umsg, &mh, 52);
     if !peek {
         (*m).off += copied;
         (*s).qlen = (*s).qlen.wrapping_sub(copied);
         if (*m).off >= (*m).len { (*s).qhead = (*m).next; if (*s).qhead.is_null() { (*s).qtail = null_mut(); } msg_free(m); }
+        for &f in &fds[..nfds as usize] { if !f.is_null() { lx_file_put(f); } }
     }
     copied as i64
 }
