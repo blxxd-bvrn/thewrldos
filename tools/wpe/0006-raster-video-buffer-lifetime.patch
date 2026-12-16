@@ -1,0 +1,27 @@
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+@@ -64,6 +64,10 @@ CoordinatedPlatformLayerBufferVideo::~CoordinatedPlatformLayerBufferVideo() = default;
+ 
+ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVideo::copyBuffer() const
+ {
++#if USE(SKIA)
++    if (m_buffer && is<CoordinatedPlatformLayerBufferSkiaImage>(*m_buffer))
++        return CoordinatedPlatformLayerBufferSkiaImage::create(downcast<CoordinatedPlatformLayerBufferSkiaImage>(*m_buffer).skiaImage(), nullptr);
++#endif
+     if (!m_buffer || !is<CoordinatedPlatformLayerBufferRGB>(*m_buffer))
+         return nullptr;
+ 
+@@ -143,6 +147,12 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVi
+     if (GST_VIDEO_INFO_HAS_ALPHA(m_mappedVideoFrame->info()))
+         m_flags.add({ TextureMapperFlags::ShouldBlend, TextureMapperFlags::ShouldPremultiply });
+ 
++#if USE(SKIA)
++    if (!ProcessCapabilities::canUseAcceleratedBuffers()) {
++        auto buffer = rasterBufferFromMappedFrame(*m_mappedVideoFrame, m_size, m_flags);
++        m_mappedVideoFrame = std::nullopt;
++        return buffer;
++    }
++#endif
+     return nullptr;
+ }
+ 
