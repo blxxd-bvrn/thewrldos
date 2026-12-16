@@ -11,7 +11,7 @@
      if (!m_buffer || !is<CoordinatedPlatformLayerBufferRGB>(*m_buffer))
          return nullptr;
  
-@@ -143,6 +147,12 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVi
+@@ -143,6 +147,13 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVi
      if (GST_VIDEO_INFO_HAS_ALPHA(m_mappedVideoFrame->info()))
          m_flags.add({ TextureMapperFlags::ShouldBlend, TextureMapperFlags::ShouldPremultiply });
  
