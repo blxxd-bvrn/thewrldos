@@ -28,6 +28,7 @@
 +static std::unique_ptr<CoordinatedPlatformLayerBuffer> rasterBufferFromMappedFrame(GstMappedFrame& mapped, const IntSize& size, OptionSet<TextureMapperFlags> flags)
 +{
 +    GstVideoInfo outInfo;
++    gst_video_info_copy(&outInfo, mapped.info());
 +    if (!gst_video_info_set_format(&outInfo, GST_VIDEO_FORMAT_BGRA, size.width(), size.height()))
 +        return nullptr;
 +
