@@ -1,0 +1,23 @@
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+@@ -104,6 +104,18 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVi
+ #endif // USE(GBM)
+ 
++#if USE(SKIA)
++    if (!ProcessCapabilities::canUseAcceleratedBuffers()) {
++        m_mappedVideoFrame.emplace(GstMappedFrame(sample, GST_MAP_READ));
++        if (!*m_mappedVideoFrame) {
++            m_mappedVideoFrame = std::nullopt;
++            return nullptr;
++        }
++        if (GST_VIDEO_INFO_HAS_ALPHA(m_mappedVideoFrame->info()))
++            m_flags.add({ TextureMapperFlags::ShouldBlend, TextureMapperFlags::ShouldPremultiply });
++        auto buffer = rasterBufferFromMappedFrame(*m_mappedVideoFrame, m_size, m_flags);
++        m_mappedVideoFrame = std::nullopt;
++        return buffer;
++    }
++#endif
++
+ #if USE(GSTREAMER_GL)
+     if (gstGLEnabled && gst_is_gl_memory(memory))
+         return createBufferFromGLMemory();

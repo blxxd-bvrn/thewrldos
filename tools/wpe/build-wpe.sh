@@ -30,6 +30,7 @@ if [ ! -d "$SRC" ]; then
   patch -d "$SRC" -p1 --forward <"$HERE/0004-cpu-raster-video.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0005-oss-audio-sink.patch"
   patch -d "$SRC" -p1 --forward <"$HERE/0006-raster-video-buffer-lifetime.patch"
+  patch -d "$SRC" -p1 --forward <"$HERE/0007-cpu-before-gl-memory.patch"
 fi
 cmake -S "$SRC" -B "$SRC/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
