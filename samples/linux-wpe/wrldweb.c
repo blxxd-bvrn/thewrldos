@@ -72,6 +72,7 @@ static char *default_ua;                       /* what WebKit says about itself 
 static gboolean mobile_opt = TRUE;             /* the Internet Options setting */
 static char *forced[12]; static int nforced;   /* hosts switched by hand, as bare host names */
 static gboolean cli_proxy;
+static gboolean no_supported_nic;              /* the kernel found no driver for the network hardware */
 static int focus_field;                       /* 0 page, 1 address, 2 search, 3 find */
 static int select_all;
 static int menu_open = -1;                    /* File Edit View Favorites Tools Help */
@@ -259,6 +260,16 @@ static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, G
     g_printerr("wrldweb: load failed for %s: %s (domain %s, code %d, current %s, loading %d)\n",
         uri ? uri : "(null)", err ? err->message : "error", err ? g_quark_to_string(err->domain) : "none",
         err ? err->code : 0, current_uri ? current_uri : "(null)", webkit_web_view_is_loading(v));
+    if (no_supported_nic) {
+        set_status("No supported network adapter was found. See Device Manager.");
+        webkit_web_view_load_alternate_html(v,
+            "<h2>No supported network adapter</h2>"
+            "<p>THE WRLD OS could not find a driver for this computer's network hardware.</p>"
+            "<p>Open <b>Control Panel &gt; Device Manager</b> and select the network device marked "
+            "<b>No driver</b> to see its hardware ID. Local pages and downloaded files still work.</p>",
+            uri, NULL);
+        return TRUE;
+    }
     /* A redirect or a newer navigation cancels the old request. Its late failure must not replace
        the page that superseded it with WebKit's "Operation was cancelled" error document. */
     if (err && g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
@@ -953,6 +964,8 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-') start = argv[i];
     }
     request_file = g_getenv("WRLD_REQUEST");
+    const char *nic = g_getenv("WRLD_NETWORK_PRESENT");
+    no_supported_nic = nic && !atoi(nic);
     g_setenv("WPE_PLATFORM", "headless", 0);
     g_setenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1", 0);
     g_setenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1", 0);
