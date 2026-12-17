@@ -66,7 +66,7 @@ None of it has been verified on a physical machine by this project yet: a report
   up on the codec side, but the GPU's display engine has to embed it in the signal, which needs a
   GPU driver.
 - **Network (wired only):** Intel PRO/1000, e1000e, I217-I219, I210/I211/I350; Realtek
-  RTL8111/8168/8125 and RTL8139; AMD PCnet. No Wi-Fi.
+  RTL8111/8168/8125/8126 and RTL8139; AMD PCnet. No Wi-Fi.
 
 ## Known limits
 

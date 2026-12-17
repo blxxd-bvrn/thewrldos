@@ -28,7 +28,7 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
   blurred glass), **Vista Aero**, **Plex** (Longhorn-style) and **Metro** (flat, Windows 8-style). Each one is a `.wrldstyle` text file you can edit
   or copy, and each can be recoloured with **hue, saturation and lightness** sliders.
 - **Networking:** drivers for Intel (PRO/1000, e1000e, I217-I219, I210/I211/I350), Realtek
-  (RTL8111/8168/8125, RTL8139), AMD PCnet, VMware VMXNET3 and virtio-net cards, a TCP/IP stack
+  (RTL8111/8168/8125/8126, RTL8139), AMD PCnet, VMware VMXNET3 and virtio-net cards, a TCP/IP stack
   with DHCP and DNS, and HTTPS with certificate checking.
 - **Real power-off** through ACPI, on VirtualBox, VMware, Hyper-V and real PCs as well as QEMU.
 - **Sound:** drivers for Intel HD Audio, AC'97 (Intel, nVidia, AMD, SiS, VIA), C-Media CMI8738,
@@ -1388,7 +1388,7 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Network cards** (all polled; the first one found is used):
   - Intel PRO/1000 8254x, 8257x (VMware's e1000e is an 82574L), ICH8-10/PCH and I217/I218/I219 (`e1000.c`).
   - Intel 82575/82576/I350/I210/I211 (`igb.c`), with advanced descriptors.
-  - Realtek RTL8111/8168, RTL8169, RTL810x and RTL8125 (`rtl8169.c`), and RTL8139 (`rtl8139.c`).
+  - Realtek RTL8111/8168, RTL8169, RTL810x, RTL8125 and RTL8126 (`rtl8169.c`), and RTL8139 (`rtl8139.c`).
   - AMD PCnet-PCI II/FAST III (`pcnet.c`), VMware VMXNET3 (`vmxnet3.c`), and virtio-net
     over the modern or legacy transport shared with the virtio disks (`virtionet.c`).
   - Tested in QEMU on both editions. On real hardware, the Realtek and I217/I218/I219 drivers

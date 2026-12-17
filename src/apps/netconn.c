@@ -44,6 +44,7 @@ static const char *state_text(void) {
 static const char *speed_text(void) {
     const char *d = netif.driver;
     if (strstr(d, "8139") || strstr(d, "PCnet") || strstr(d, "pcnet")) return "100.0 Mbps";
+    if (strstr(d, "8126")) return "5.0 Gbps";
     if (strstr(d, "8125")) return "2.5 Gbps";
     if (strstr(d, "VMXNET3") || strstr(d, "vmxnet3")) return "10.0 Gbps";
     return "1.0 Gbps";

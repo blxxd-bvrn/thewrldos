@@ -1,6 +1,6 @@
 /* Realtek gigabit family: RTL8169/8110, RTL8111/8168 (most desktop and laptop
- * boards), RTL8101/8102/8103/8105/8106 fast Ethernet, RTL8125 2.5G. Polled,
- * descriptor rings in "C+" mode. The chip generation comes from the
+ * boards), RTL8101/8102/8103/8105/8106 fast Ethernet, RTL8125 2.5G and
+ * RTL8126 5G. Polled, descriptor rings in "C+" mode. The chip generation comes from the
  * TxConfig hardware ID (the same field Linux r8169 uses); only the settings
  * that differ between generations are applied, and the PHY is left as the
  * firmware configured it. */
@@ -27,6 +27,7 @@
 #define RDSAR     0xE4          /* receive descriptors, low/high */
 #define MTPS      0xEC
 #define MISC      0xF0
+#define OCPDR     0xB0          /* MAC OCP register access (RTL8125/8126) */
 
 #define NRX 64
 #define NTX 32
@@ -44,7 +45,15 @@ static uint16_t io;
 static rdesc_t *rx, *tx;
 static uint8_t *rxbuf, *txbuf;
 static uint32_t rx_cur, tx_cur;
-static bool is8125;
+static bool is8125_family, is8126;
+
+static uint16_t mac_ocp_read(uint16_t reg) {
+    outl(io + OCPDR, (uint32_t)reg << 15);
+    return (uint16_t)inl(io + OCPDR);
+}
+static void mac_ocp_write(uint16_t reg, uint16_t value) {
+    outl(io + OCPDR, 0x80000000u | ((uint32_t)reg << 15) | value);
+}
 
 static bool re_send(const void *frame, uint32_t len) {
     if (len > BUFSZ) return false;
@@ -60,7 +69,7 @@ static bool re_send(const void *frame, uint32_t len) {
     *(volatile uint32_t *)&d->opts1 = OWN | FS | LS | (tx_cur == NTX - 1 ? EOR : 0) | len;
     __asm__ volatile("mfence" ::: "memory");
     tx_cur = (tx_cur + 1) % NTX;
-    if (is8125) outb(io + TPPOLL_8125, 0x01); else outb(io + TPPOLL, 0x40);   /* NPQ: normal-priority queue has work */
+    if (is8125_family) outb(io + TPPOLL_8125, 0x01); else outb(io + TPPOLL, 0x40);   /* NPQ: normal-priority queue has work */
     return true;
 }
 
@@ -78,13 +87,14 @@ static void re_poll(void) {
         rx_cur = (rx_cur + 1) % NRX;
     }
     /* acknowledge status bits (nothing is unmasked, but a full RX FIFO latches) */
-    if (is8125) { uint32_t s = inl(io + ISR_8125); if (s) outl(io + ISR_8125, s); }
+    if (is8125_family) { uint32_t s = inl(io + ISR_8125); if (s) outl(io + ISR_8125, s); }
     else { uint16_t s = inw(io + ISR); if (s) outw(io + ISR, s); }
 }
 
 static bool re_link(void) { return (inb(io + PHYSTATUS) & 0x02) != 0; }
 
 static const char *chip_name(uint32_t xid, uint16_t dev) {
+    if (dev == 0x8126 || (xid & 0x7cf) == 0x649 || (xid & 0x7cf) == 0x64a) return "RTL8126 5GbE";
     if (dev == 0x8125 || dev == 0x3000 || (xid & 0x7c0) == 0x600 || (xid & 0x7c0) == 0x640) return "RTL8125 2.5GbE";
     if (dev == 0x8136 || (xid & 0x7c0) == 0x340 || (xid & 0x7c0) == 0x440 || (xid & 0x7cf) == 0x4c8 || (xid & 0x7cf) == 0x4c9) return "RTL810x Fast Ethernet";
     if (dev == 0x8169 || dev == 0x8167 || xid < 0x100 || (xid & 0x7c0) == 0x180 || xid == 0x980) return "RTL8169/8110 Gigabit";
@@ -93,7 +103,7 @@ static const char *chip_name(uint32_t xid, uint16_t dev) {
 
 static const struct { uint16_t ven, dev; } ids[] = {
     { 0x10EC, 0x8169 }, { 0x10EC, 0x8167 }, { 0x10EC, 0x8168 }, { 0x10EC, 0x8161 }, { 0x10EC, 0x8162 },
-    { 0x10EC, 0x8136 }, { 0x10EC, 0x8125 }, { 0x10EC, 0x3000 }, { 0x10EC, 0x2502 }, { 0x10EC, 0x2600 },
+    { 0x10EC, 0x8136 }, { 0x10EC, 0x8125 }, { 0x10EC, 0x8126 }, { 0x10EC, 0x3000 }, { 0x10EC, 0x2502 }, { 0x10EC, 0x2600 },
     { 0x1186, 0x4300 }, { 0x1186, 0x4302 }, { 0x1259, 0xC107 }, { 0x16EC, 0x0116 }, { 0x1737, 0x1032 },
     { 0x10FF, 0x8168 }, { 0x1B86, 0x8168 },
 };
@@ -102,7 +112,7 @@ static bool rtl8169_match(const pci_dev_t *p) {
     for (unsigned k = 0; k < ARRAY_LEN(ids); k++) if (p->vendor == ids[k].ven && p->device == ids[k].dev) return true;
     return false;
 }
-DRIVER_PCI(drv_rtl8169, "rtl8169", "Realtek RTL8111/8168/8169/810x/8125 Ethernet", DC_NETWORK, rtl8169_match);
+DRIVER_PCI(drv_rtl8169, "rtl8169", "Realtek RTL8111/8168/8169/810x/8125/8126 Ethernet", DC_NETWORK, rtl8169_match);
 
 bool rtl8169_probe(nic_ops_t *ops) {
     pci_dev_t *devs; int n = pci_list(&devs);
@@ -116,11 +126,12 @@ bool rtl8169_probe(nic_ops_t *ops) {
         io = (uint16_t)b0;
         pci_enable(p, true, false);
         uint32_t xid = (inl(io + TCR) >> 20) & 0xFCF;
-        is8125 = p->device == 0x8125 || p->device == 0x3000 || (xid & 0x7c0) == 0x600 || (xid & 0x7c0) == 0x640;
+        is8126 = p->device == 0x8126 || (xid & 0x7cf) == 0x649 || (xid & 0x7cf) == 0x64a;
+        is8125_family = is8126 || p->device == 0x8125 || p->device == 0x3000 || (xid & 0x7c0) == 0x600 || (xid & 0x7c0) == 0x640;
         bool old8169 = p->device == 0x8169 || p->device == 0x8167 || xid < 0x100 || (xid & 0x7c0) == 0x180 || xid == 0x980;
         bool newgen = (xid & 0x7c0) >= 0x4c0;           /* RTL8168G and later, RTL8107E, RTL8125 */
         /* mask and acknowledge interrupts, reset */
-        if (is8125) { outl(io + IMR_8125, 0); outl(io + ISR_8125, 0xFFFFFFFF); }
+        if (is8125_family) { outl(io + IMR_8125, 0); outl(io + ISR_8125, 0xFFFFFFFF); }
         else { outw(io + IMR, 0); outw(io + ISR, 0xFFFF); }
         outb(io + CR, 0x10);
         uint32_t t0 = timer_ticks();
@@ -142,15 +153,22 @@ bool rtl8169_probe(nic_ops_t *ops) {
         cp &= ~((1u << 6) | (1u << 5));                 /* no VLAN tag stripping, no RX checksum offload */
         if (old8169) cp |= (1u << 3);                   /* PCI multiple read/write */
         outw(io + CPCR, cp);
+        if (is8126) {
+            /* Linux's RTL8126A start: select legacy TX descriptors and clear the
+               descriptor-type bit introduced after the RTL8125 family. */
+            mac_ocp_write(0xEB58, mac_ocp_read(0xEB58) & ~1u);
+            outb(io + 0xD8, inb(io + 0xD8) & ~0x02);
+        }
         outw(io + RMS, 1600);                           /* biggest frame accepted into a 2 KB buffer */
-        if (!is8125) outb(io + MTPS, 0x3B);
+        if (!is8125_family) outb(io + MTPS, 0x3B);
         if (newgen) outl(io + MISC, inl(io + MISC) & ~(1u << 19));   /* RXDV gate: no receive while it is set */
         outl(io + TNPDS + 4, (uint32_t)(dma_addr(tx) >> 32)); outl(io + TNPDS, (uint32_t)dma_addr(tx));
         outl(io + RDSAR + 4, (uint32_t)(dma_addr(rx) >> 32)); outl(io + RDSAR, (uint32_t)dma_addr(rx));
         outb(io + CFG9346, 0x00);
         (void)inb(io + CR);
         outb(io + CR, 0x0C);                            /* TE | RE, before RX/TX configuration as Linux does */
-        uint32_t rcr = is8125 ? ((8u << 27) | (7u << 8)) : old8169 ? ((7u << 13) | (7u << 8)) : ((1u << 15) | (7u << 8));
+        uint32_t rcr = is8125_family ? ((8u << 27) | (7u << 8)) : old8169 ? ((7u << 13) | (7u << 8)) : ((1u << 15) | (7u << 8));
+        if (is8126) rcr |= 1u << 11;                  /* RX pause slot, RTL8125B and later */
         outl(io + RCR, rcr | 0x0E);                     /* accept broadcast, multicast, my MAC */
         uint32_t tcr = (3u << 24) | (7u << 8);
         if (!old8169 && p->device != 0x8136 && (xid & 0x7c0) >= 0x2c0) tcr |= (1u << 7);   /* auto FIFO (RTL8168E-VL and later) */
