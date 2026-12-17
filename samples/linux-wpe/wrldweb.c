@@ -128,6 +128,26 @@ static gboolean wants_mobile(const char *uri) {
     if (!*h) return FALSE;
     return mobile_forced(h) || (mobile_opt && host_matches(h, mobile_hosts));
 }
+/* Do not depend on YouTube's www-to-mobile redirect. Besides the extra request, a fast redirect
+   can leave the cancelled www navigation racing the mobile navigation on the same WebView. */
+static char *direct_mobile_navigation(const char *uri) {
+    if (!uri || !wants_mobile(uri)) return NULL;
+    GUri *u = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+    const char *host = u ? g_uri_get_host(u) : NULL;
+    if (!host || (g_ascii_strcasecmp(host, "youtube.com") && g_ascii_strcasecmp(host, "www.youtube.com"))) {
+        if (u) g_uri_unref(u);
+        return NULL;
+    }
+    const char *scheme = g_uri_get_scheme(u);
+    const char *path = g_uri_get_path(u), *query = g_uri_get_query(u), *fragment = g_uri_get_fragment(u);
+    GString *out = g_string_new(scheme && !g_ascii_strcasecmp(scheme, "http") ? "http" : "https");
+    g_string_append(out, "://m.youtube.com");
+    g_string_append(out, path && *path ? path : "/");
+    if (query) { g_string_append_c(out, '?'); g_string_append(out, query); }
+    if (fragment) { g_string_append_c(out, '#'); g_string_append(out, fragment); }
+    g_uri_unref(u);
+    return g_string_free(out, FALSE);
+}
 /* the user agent is what makes a site answer with its phone pages; it belongs to the settings
    every tab shares, so it follows the page that is about to load */
 static void apply_ua(const char *uri) {
@@ -138,8 +158,12 @@ static void apply_ua(const char *uri) {
 }
 static void load(WebKitWebView *v, const char *uri) {
     if (!v) return;
-    apply_ua(uri);
-    webkit_web_view_load_uri(v, !uri || !*uri || !strcmp(uri, HOME_URI) ? HOME_URI : uri);
+    const char *dest = !uri || !*uri || !strcmp(uri, HOME_URI) ? HOME_URI : uri;
+    char *direct = direct_mobile_navigation(dest);
+    if (direct) dest = direct;
+    apply_ua(dest);
+    webkit_web_view_load_uri(v, dest);
+    g_free(direct);
 }
 
 /* ---------------- WPE frame delivery ---------------- */
@@ -214,7 +238,18 @@ static void on_load(WebKitWebView *v, WebKitLoadEvent e, gpointer d) {
     invalidate();
 }
 static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, GError *err, gpointer d) {
-    (void)v; (void)e; (void)d;
+    (void)e; (void)d;
+    const char *current_uri = webkit_web_view_get_uri(v);
+    g_printerr("wrldweb: load failed for %s: %s (domain %s, code %d, current %s, loading %d)\n",
+        uri ? uri : "(null)", err ? err->message : "error", err ? g_quark_to_string(err->domain) : "none",
+        err ? err->code : 0, current_uri ? current_uri : "(null)", webkit_web_view_is_loading(v));
+    /* A redirect or a newer navigation cancels the old request. Its late failure must not replace
+       the page that superseded it with WebKit's "Operation was cancelled" error document. */
+    if (err && g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
+        && (webkit_web_view_is_loading(v) || (current_uri && uri && strcmp(current_uri, uri)))) {
+        set_status("Waiting for the page...");
+        return TRUE;
+    }
     char *s = g_strdup_printf("Could not open %s: %s", uri, err ? err->message : "error");
     set_status(s); g_free(s);
     return FALSE;
