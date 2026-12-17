@@ -128,20 +128,36 @@ static gboolean wants_mobile(const char *uri) {
     if (!*h) return FALSE;
     return mobile_forced(h) || (mobile_opt && host_matches(h, mobile_hosts));
 }
-/* Do not depend on YouTube's www-to-mobile redirect. Besides the extra request, a fast redirect
-   can leave the cancelled www navigation racing the mobile navigation on the same WebView. */
+/* Avoid redirect races on the mobile sites. Some still have a phone hostname; the others have
+   one responsive site, so only remove their bare-domain redirect and keep using the phone UA.
+   Facebook is deliberately absent: its mobile redirect generates a required wtsid parameter.
+   Twitter/X already serve the responsive site without a redirect, and short links need theirs. */
+static const struct { const char *from, *to; } mobile_endpoints[] = {
+    { "youtube.com", "m.youtube.com" }, { "www.youtube.com", "m.youtube.com" },
+    { "messenger.com", "www.messenger.com" }, { "instagram.com", "www.instagram.com" },
+    { "tiktok.com", "www.tiktok.com" }, { "douyin.com", "www.douyin.com" },
+    { "reddit.com", "www.reddit.com" }, { "pinterest.com", "www.pinterest.com" },
+    { "linkedin.com", "www.linkedin.com" },
+    { "weibo.com", "m.weibo.cn" }, { "www.weibo.com", "m.weibo.cn" },
+    { "bilibili.com", "m.bilibili.com" }, { "www.bilibili.com", "m.bilibili.com" },
+    { "tumblr.com", "www.tumblr.com" }, { "snapchat.com", "www.snapchat.com" },
+    { "whatsapp.com", "www.whatsapp.com" }, { "quora.com", "www.quora.com" },
+    { NULL, NULL }
+};
 static char *direct_mobile_navigation(const char *uri) {
     if (!uri || !wants_mobile(uri)) return NULL;
     GUri *u = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
-    const char *host = u ? g_uri_get_host(u) : NULL;
-    if (!host || (g_ascii_strcasecmp(host, "youtube.com") && g_ascii_strcasecmp(host, "www.youtube.com"))) {
+    const char *host = u ? g_uri_get_host(u) : NULL, *endpoint = NULL;
+    for (int i = 0; host && mobile_endpoints[i].from; i++)
+        if (!g_ascii_strcasecmp(host, mobile_endpoints[i].from)) { endpoint = mobile_endpoints[i].to; break; }
+    if (!endpoint) {
         if (u) g_uri_unref(u);
         return NULL;
     }
     const char *scheme = g_uri_get_scheme(u);
     const char *path = g_uri_get_path(u), *query = g_uri_get_query(u), *fragment = g_uri_get_fragment(u);
     GString *out = g_string_new(scheme && !g_ascii_strcasecmp(scheme, "http") ? "http" : "https");
-    g_string_append(out, "://m.youtube.com");
+    g_string_append(out, "://"); g_string_append(out, endpoint);
     g_string_append(out, path && *path ? path : "/");
     if (query) { g_string_append_c(out, '?'); g_string_append(out, query); }
     if (fragment) { g_string_append_c(out, '#'); g_string_append(out, fragment); }
