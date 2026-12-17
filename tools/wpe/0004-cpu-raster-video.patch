@@ -18,7 +18,7 @@
  
  #if USE(GSTREAMER_GL)
  // Include the <epoxy/gl.h> header before <gst/gl/gl.h>.
-@@ -259,6 +269,50 @@
+@@ -259,6 +269,52 @@
  }
  #endif
  
@@ -31,6 +31,8 @@
 +    outInfo = *mapped.info();
 +    if (!gst_video_info_set_format(&outInfo, GST_VIDEO_FORMAT_BGRA, size.width(), size.height()))
 +        return nullptr;
++    outInfo.fps_n = mapped.info()->fps_n;
++    outInfo.fps_d = mapped.info()->fps_d;
 +
 +    GstVideoConverter* converter = gst_video_converter_new(mapped.info(), &outInfo, nullptr);
 +    if (!converter)
