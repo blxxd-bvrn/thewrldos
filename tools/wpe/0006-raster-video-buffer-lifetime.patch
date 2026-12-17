@@ -6,11 +6,19 @@
  {
 +#if USE(SKIA)
 +    if (m_buffer && is<CoordinatedPlatformLayerBufferSkiaImage>(*m_buffer))
-+        return CoordinatedPlatformLayerBufferSkiaImage::create(downcast<CoordinatedPlatformLayerBufferSkiaImage>(*m_buffer).skiaImage(), nullptr);
++        return CoordinatedPlatformLayerBufferSkiaImage::create(m_buffer->skiaImage(), nullptr);
 +#endif
      if (!m_buffer || !is<CoordinatedPlatformLayerBufferRGB>(*m_buffer))
          return nullptr;
  
+@@ -116,3 +116,7 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVi
++#if USE(SKIA)
++static std::unique_ptr<CoordinatedPlatformLayerBuffer> rasterBufferFromMappedFrame(GstMappedFrame&, const IntSize&, OptionSet<TextureMapperFlags>);
++#endif
++
+ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVideo::createBufferIfNeeded(bool gstGLEnabled)
+ {
+     const auto& sample = m_videoFrame->sample();
 @@ -143,5 +147,12 @@ std::unique_ptr<CoordinatedPlatformLayerBuffer> CoordinatedPlatformLayerBufferVi
      if (GST_VIDEO_INFO_HAS_ALPHA(m_mappedVideoFrame->info()))
          m_flags.add({ TextureMapperFlags::ShouldBlend, TextureMapperFlags::ShouldPremultiply });
