@@ -36,7 +36,10 @@ typedef struct {
 
 static float cosf_sn(float a) { while (a > 3.14159265f) a -= 6.2831853f; while (a < -3.14159265f) a += 6.2831853f; float a2 = a * a; return 1 - a2 / 2 * (1 - a2 / 12 * (1 - a2 / 30 * (1 - a2 / 56))); }
 static float sinf_sn(float a) { return cosf_sn(a - 1.5707963f); }
-static int rnd_sn(snake_t *s) { return rand_next(); }
+/* Keep the PRNG unsigned: rand_next() returns a full 32-bit value, and a
+ * signed remainder could yield negative board coordinates (food and stones
+ * placed off-screen or out of bounds). */
+static uint32_t rnd_sn(snake_t *s) { (void)s; return rand_next(); }
 static float abs_sn(float v) { return v < 0 ? -v : v; }
 static bool occupied(snake_t *s, int x, int y) {
     if (s->obstacles[y][x]) return true;
@@ -51,7 +54,10 @@ static bool spawn_food(snake_t *s, int *px, int *py) {
         if (x == s->golden_x && y == s->golden_y) continue;
         *px = x; *py = y; return true;
     }
-    for (int y = 0; y < SH; y++) for (int x = 0; x < SW; x++) if (!occupied(s, x, y)) { *px = x; *py = y; return true; }
+    for (int y = 1; y < SH - 1; y++) for (int x = 1; x < SW - 1; x++)
+        if (!occupied(s, x, y) && !(x == s->fx && y == s->fy) && !(x == s->golden_x && y == s->golden_y)) {
+            *px = x; *py = y; return true;
+        }
     return false;
 }
 static void burst(snake_t *s, float x, float y, int count, uint32_t color) {
@@ -151,18 +157,19 @@ static void sn_reset(void *data) {
     s->len = 4; for (int i = 0; i < 4; i++) { s->x[i] = 8 - i; s->y[i] = 10; s->oldx[i] = s->x[i]; s->oldy[i] = s->y[i]; }
     s->dir = 0; s->npending = 0; s->score = 0; s->eaten = 0; s->combo = 0; s->combo_ms = 0;
     s->golden = false; s->golden_x = s->golden_y = -1; s->golden_ms = 0;
-    s->started = false; s->dying = 0; s->acc = 0; s->progress = 0; s->countdown = 1300; s->tick = 0;
+    /* Start immediately with the first fruit already on the board, so the
+     * player never has to wait through a countdown for food to appear. */
+    s->started = true; s->dying = 0; s->acc = 0; s->progress = 0; s->countdown = 0; s->tick = 0;
     s->nleaf = 0; for (int i = 0; i < MAX_SP; i++) s->leaf[i].life = 0;
     for (int i = 0; i < 8; i++) s->spark[i].life = 0;
-    s->fx = 16; s->fy = 10; spawn_food(s, &s->fx, &s->fy);
     if (a->option == 2) {
         for (int n = 0; n < 13; n++) {
             int x = 2 + rnd_sn(s) % (SW - 4), y = 2 + rnd_sn(s) % (SH - 4);
             if ((x >= 6 && x <= 12 && y >= 7 && y <= 13) || occupied(s, x, y) || (abs_sn((float)(x - 16)) + abs_sn((float)(y - 10)) < 4)) continue;
-            if (x == s->fx && y == s->fy) continue;
             s->obstacles[y][x] = true;
         }
     }
+    s->fx = 16; s->fy = 10; spawn_food(s, &s->fx, &s->fy);
     s->step_ms = a->option == 0 ? 155 : a->option == 1 ? 126 : 108;
     snprintf(a->stats, sizeof a->stats, "Length 4  /  %s", a->option == 0 ? "Gentle pace" : a->option == 1 ? "Garden classic" : "Wild thicket");
 }
@@ -289,10 +296,15 @@ static void draw_garden(snake_t *s, canvas_t *c) {
         fill_rect(c, OX + 56, OY - 8, 200, 3, HEX(0x244130));
         fill_rect(c, OX + 56, OY - 8, s->golden_ms * 200 / 7200, 3, HEX(0xffde58));
         draw_text(c, arc_mono(10), OX + 265, OY - 13, "SUNFRUIT", HEX(0xffe36e));
-    } else if (s->countdown <= 0) {
+    } else {
+        /* Food is visible from the first frame of the run. A painted apple
+         * base keeps it readable even if the sprite sheet fails to load. */
         int cx = OX + s->fx * CELL + 11, cy = OY + s->fy * CELL + 11 + (int)(1.6f * sinf_sn(s->tick * .42f));
-        circle_alpha(c, cx, cy, 14, HEX(0xff6a3e), 30);
-        arcade_sprite(a, c, 10, cx, cy, 25, 255);
+        circle_alpha(c, cx, cy, 17, HEX(0xff6a3e), 46);
+        fill_circle(c, cx, cy + 1, 12, HEX(0x8f1d18));
+        fill_circle(c, cx, cy, 11, HEX(0xe83f2b));
+        fill_circle(c, cx - 4, cy - 4, 3, HEX(0xffb49a));
+        arcade_sprite(a, c, 10, cx, cy, 27, 255);
     }
     /* Connect consecutive interpolated segments so the body flows around corners. */
     for (int i = s->len - 1; i >= 1; i--) {
@@ -372,8 +384,8 @@ static const arcade_game_t snake_game = {
     .name = "Garden Serpent", .asset = "snake", .best_key = "snake_best",
     .start = "Enter the garden",
     .hint = "Guide the serpent through the leaves. Eat apples to grow; every fifth fruit is reborn as a short-lived golden sunfruit worth extra. Do not bite your own tail, a stone, or the garden wall. Quick turning is queued, so press the next turn just before a corner.",
-    .controls = { { "ARROWS or WASD", "turn through the garden" }, { "SPACE", "skip the countdown" }, { "P / ESC", "pause" },
-                  { "F2", "new run" }, { "Menu arrows", "pick a mode at the title" }, { "", "" } },
+    .controls = { { "ARROWS or WASD", "turn through the garden" }, { "F2", "restart immediately" }, { "P / ESC", "pause" },
+                  { "Menu arrows", "pick a mode at the title" }, { "", "" } },
     .option = "Garden", .choices = { "Gentle pace", "Garden classic", "Wild thicket" },
     .reset = sn_reset, .update = sn_update, .draw = (void (*)(void *, canvas_t *))draw_garden,
     .key = sn_key, .mouse = sn_mouse, .release = sn_release, .free = sn_free,

@@ -36,7 +36,7 @@ typedef struct {
     canvas_t *cover, *logo, *board, *sprites, *display;
     int mode, panel, selected, music, effects, option;
     int score, best;
-    bool won, active;
+    bool won, active, restart_hover;
     uint32_t last;
     char stats[112];
 } arcade_t;

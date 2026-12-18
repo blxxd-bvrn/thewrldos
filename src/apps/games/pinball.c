@@ -47,7 +47,8 @@ typedef struct {
     particle_t parts[MAX_PARTS]; int nparts;
     popup_t popups[12];
     char message[64]; int message_ms; uint32_t message_color;
-    int rng;
+    int rng, stuck_ms;
+    float stuck_x, stuck_y;
 } pin_t;
 
 static int rnd(pin_t *p) { p->rng ^= p->rng << 13; p->rng ^= p->rng >> 17; p->rng ^= p->rng << 5; return p->rng & 0x7FFFFFFF; }
@@ -135,8 +136,8 @@ static void build_walls(pin_t *p) {
     }
     add_wall(p, 400, 160, 400, 630, .50f, 0);
     add_wall(p, 370, 630, 370, 210, .50f, 0);
-    add_wall(p, 20, 520, 124, 588, .50f, 0);
-    add_wall(p, 370, 520, 266, 588, .50f, 0);
+    add_wall(p, 20, 520, 130, 590, .50f, 0);
+    add_wall(p, 370, 520, 260, 590, .50f, 0);
     add_wall(p, 70, 430, 120, 520, 1.22f, 1); add_wall(p, 70, 430, 70, 500, .50f, 0); add_wall(p, 70, 500, 120, 520, .50f, 0);
     add_wall(p, 320, 430, 270, 520, 1.22f, 1); add_wall(p, 320, 430, 320, 500, .50f, 0); add_wall(p, 320, 500, 270, 520, .50f, 0);
     add_wall(p, 135, 70, 135, 110, .42f, 0); add_wall(p, 195, 62, 195, 108, .42f, 0);
@@ -169,6 +170,7 @@ static void set_message(pin_t *p, const char *m, int ms) { note(p, m, HEX(0x9eee
 static void reset_ball(pin_t *p) {
     p->bx = 385; p->by = 600; p->vx = p->vy = 0; p->in_play = true; p->in_lane = true;
     p->gate_shut = false; p->pulling = false; p->plunge = 0; p->ntrail = 0; p->trail_head = 0;
+    p->stuck_ms = 0; p->stuck_x = p->bx; p->stuck_y = p->by;
     p->ball_save_ms = p->a.option == 0 ? 12000 : p->a.option == 1 ? 6500 : 0;
 }
 static void pin_reset(void *data) {
@@ -334,6 +336,36 @@ static void pin_update(void *data, int ms) {
     pin_t *p = data;
     p->acc += MIN(ms, 100);
     while (p->acc >= 2 && p->a.mode == ARC_PLAY) { physics(p, .002f); p->acc -= 2; }
+    /* Anti-stuck safety: a ball wedged on a flipper edge or launcher lip must
+     * fall away instead of freezing the table. Track how long it stays inside
+     * a small area (this catches jittering as well as a dead stop), nudge it
+     * downward once, then drop a still-trapped ball through to the drain.
+     * A deliberately held flipper (cradle) is left alone. */
+    if (p->in_play && !p->in_lane && !p->pulling) {
+        int step = MIN(ms, 100);
+        float dx = p->bx - p->stuck_x, dy = p->by - p->stuck_y;
+        bool cradled = false;
+        for (int k = 0; k < 2 && !cradled; k++) if (p->flipper[k].held) {
+            flipper_t *f = &p->flipper[k];
+            float tx = f->px + f->len * cosf_(f->ang), ty = f->py + f->len * sinf_(f->ang);
+            float fx = tx - f->px, fy = ty - f->py, l2 = fx * fx + fy * fy;
+            float t = l2 > 0 ? CLAMP(((p->bx - f->px) * fx + (p->by - f->py) * fy) / l2, 0, 1) : 0;
+            float cx = f->px + t * fx - p->bx, cy = f->py + t * fy - p->by;
+            if (cx * cx + cy * cy < 24.0f * 24.0f) cradled = true;
+        }
+        if (cradled || dx * dx + dy * dy > 18.0f * 18.0f) {
+            p->stuck_x = p->bx; p->stuck_y = p->by; p->stuck_ms = 0;
+        } else {
+            p->stuck_ms += step;
+            if (p->stuck_ms > 850 && p->stuck_ms - step <= 850) {
+                p->vx += (float)((rnd(p) % 81) - 40) * 1.8f;
+                p->vy += 320.0f;
+            }
+            if (p->stuck_ms > 2400) {
+                p->by = PH + 20; p->vx = p->vy = 0; p->stuck_ms = 0;
+            }
+        }
+    } else { p->stuck_ms = 0; p->stuck_x = p->bx; p->stuck_y = p->by; }
     for (int i = 0; i < 3; i++) {
         if (p->bumper[i].lit && --p->bumper[i].lit < 0) p->bumper[i].lit = 0;
         if (p->target_flash[i] && --p->target_flash[i] < 0) p->target_flash[i] = 0;

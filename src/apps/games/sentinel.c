@@ -789,6 +789,37 @@ static bool enemy_move(sen_t *s, enemy_t *e, float mx, float mz, float dist) {
     if (can_stand(s, e->x, e->z + mz, .23f)) { e->z += mz; moved = true; }
     return moved;
 }
+/* Find a point on or beside the player's body that has a clear wall-free ray
+ * from the sentinel's actual firing position. In a one-cell corridor a ray to
+ * the player's exact centre can clip a corner when either actor hugs a wall;
+ * probing a few lateral offsets keeps narrow-hallway shots reliable without
+ * letting plasma pass through solid walls. */
+static bool clear_shot_aim(sen_t *s, enemy_t *e, float tx, float tz, float d, float *ax, float *az) {
+    if (line_clear(s, e->x, e->z, tx, tz)) { *ax = tx; *az = tz; return true; }
+    if (d < .05f) { *ax = tx; *az = tz; return true; }
+    float inv = 1.0f / d, dx = (tx - e->x) * inv, dz = (tz - e->z) * inv;
+    float px = -dz, pz = dx;
+    static const float offs[6] = { .14f, -.14f, .26f, -.26f, .36f, -.36f };
+    for (int k = 0; k < 6; k++) {
+        float cx = CLAMP(tx + px * offs[k], .5f, MW - .5f), cz = CLAMP(tz + pz * offs[k], .5f, MH - .5f);
+        if (line_clear(s, e->x, e->z, cx, cz)) { *ax = cx; *az = cz; return true; }
+    }
+    return false;
+}
+/* Wide perception test so sentinels still track and close in down shallow or
+ * narrow hallways. Each offset is checked from the sentinel's centre toward
+ * the player's offset body edge, and point-blank awareness is always granted. */
+static bool enemy_line_of_sight(sen_t *s, enemy_t *e, float tx, float tz, float d) {
+    float ax, az;
+    if (clear_shot_aim(s, e, tx, tz, d, &ax, &az)) return true;
+    if (d < .05f) return true;
+    float inv = 1.0f / d, dx = (tx - e->x) * inv, dz = (tz - e->z) * inv;
+    float px = -dz, pz = dx;
+    static const float offs[4] = { .20f, -.20f, .36f, -.36f };
+    for (int k = 0; k < 4; k++)
+        if (line_clear(s, e->x + px * offs[k], e->z + pz * offs[k], tx, tz)) return true;
+    return d < 1.65f;
+}
 static void update_enemies(sen_t *s, float dt, int ms) {
     for (int i = 0; i < s->nenemies; i++) {
         enemy_t *e = &s->enemies[i];
@@ -798,7 +829,7 @@ static void update_enemies(sen_t *s, float dt, int ms) {
         if (e->alert > 0) { e->alert -= ms; if (e->alert < 0) e->alert = 0; }
         if (e->strafe_ms > 0) e->strafe_ms -= ms;
         float dx = s->px - e->x, dz = s->pz - e->z, d = sqrt_(dx * dx + dz * dz);
-        bool sees = d < 12.5f && line_clear(s, e->x, e->z, s->px, s->pz);
+        bool sees = d < 13.5f && enemy_line_of_sight(s, e, s->px, s->pz, d);
         float bolt_speed = e->type ? 13.5f : 11.5f;
         float tflight = MIN(1.6f, d * CELL / bolt_speed);
         float leadx = CLAMP(s->pvx * tflight * .55f, -1.2f, 1.2f);
@@ -832,24 +863,37 @@ static void update_enemies(sen_t *s, float dt, int ms) {
                 }
                 e->charge -= ms;
                 if (e->charge <= 0) {
-                    float ox = cellw(e->x), oy = 1.78f + e->type * .20f, oz = cellw(e->z);
-                    float tx = cellw(CLAMP(s->px + leadx, .5f, MW - .5f)), ty = eye_y(s) - .26f, tz = cellw(CLAMP(s->pz + leadz, .5f, MH - .5f));
-                    float bx = tx - ox, by = ty - oy, bz = tz - oz, bl = sqrt_(bx * bx + by * by + bz * bz); if (bl < .01f) bl = .01f;
-                    int count = e->type ? 2 : 1;
-                    for (int k = 0; k < count; k++) for (int b = 0; b < MAXBOLT; b++) if (s->bolts[b].life <= 0) {
-                        float spread = .024f + s->diff * .011f;
-                        float oxk = e->type ? (k ? .022f : -.022f) : 0.0f;
-                        float vx = bx / bl + oxk + (rnd_unit(s) - .5f) * spread * 2;
-                        float vy = by / bl + (rnd_unit(s) - .5f) * spread;
-                        float vz = bz / bl + (rnd_unit(s) - .5f) * spread * 2;
-                        float vl = sqrt_(vx * vx + vy * vy + vz * vz); if (vl < .01f) vl = .01f;
-                        s->bolts[b] = (bolt_t){ ox + bx / bl * .55f, oy, oz + bz / bl * .55f, vx / vl * bolt_speed, vy / vl * bolt_speed, vz / vl * bolt_speed,
-                                               (e->type ? 11.0f : 6.5f) * (1.0f + s->diff * .12f), 2200, e->type ? 0xFFFF6B3F : 0xFFFF8D4C };
-                        break;
+                    float ax = s->px, az = s->pz;
+                    /* Never fire into a wall: require a clear centre-line ray from
+                     * the sentinel to the player or a nearby point on the torso. */
+                    if (!clear_shot_aim(s, e, s->px, s->pz, d, &ax, &az)) {
+                        e->charge = 0;
+                        e->cool = 160;
+                    } else {
+                        float ox = cellw(e->x), oy = 1.78f + e->type * .20f, oz = cellw(e->z);
+                        float aimx = CLAMP(ax + leadx, .5f, MW - .5f), aimz = CLAMP(az + leadz, .5f, MH - .5f);
+                        if (!line_clear(s, e->x, e->z, aimx, aimz)) { aimx = ax; aimz = az; }
+                        float tx = cellw(aimx), ty = eye_y(s) - .26f, tz = cellw(aimz);
+                        float bx = tx - ox, by = ty - oy, bz = tz - oz, bl = sqrt_(bx * bx + by * by + bz * bz); if (bl < .01f) bl = .01f;
+                        float dirx = bx / bl, dirz = bz / bl;
+                        float spawnx = ox + dirx * .34f, spawnz = oz + dirz * .34f;
+                        if (solid_at(s, worldc(spawnx), worldc(spawnz))) { spawnx = ox; spawnz = oz; }
+                        int count = e->type ? 2 : 1;
+                        for (int k = 0; k < count; k++) for (int b = 0; b < MAXBOLT; b++) if (s->bolts[b].life <= 0) {
+                            float spread = .022f + s->diff * .010f;
+                            float oxk = e->type ? (k ? .022f : -.022f) : 0.0f;
+                            float vx = dirx + oxk + (rnd_unit(s) - .5f) * spread * 2;
+                            float vy = by / bl + (rnd_unit(s) - .5f) * spread;
+                            float vz = dirz + (rnd_unit(s) - .5f) * spread * 2;
+                            float vl = sqrt_(vx * vx + vy * vy + vz * vz); if (vl < .01f) vl = .01f;
+                            s->bolts[b] = (bolt_t){ spawnx, oy, spawnz, vx / vl * bolt_speed, vy / vl * bolt_speed, vz / vl * bolt_speed,
+                                                   (e->type ? 11.0f : 6.5f) * (1.0f + s->diff * .12f), 2200, e->type ? 0xFFFF6B3F : 0xFFFF8D4C };
+                            break;
+                        }
+                        e->charge = 0;
+                        e->cool = MAX(540, (e->type ? 1250 : 980) + rnd_range(s, 650) - s->diff * 90 - (int)(d * 20.0f));
+                        se_sfx(s, SEA_ENEMY, 72);
                     }
-                    e->charge = 0;
-                    e->cool = MAX(540, (e->type ? 1250 : 980) + rnd_range(s, 650) - s->diff * 90 - (int)(d * 20.0f));
-                    se_sfx(s, SEA_ENEMY, 72);
                 }
             }
         } else {
@@ -1709,6 +1753,8 @@ static void draw_hud(sen_t *s, canvas_t *c) {
 }
 static uint8_t se_tonemap[512];
 static uint8_t se_vignette[VW * VH];
+static int se_bx0[VW], se_bx1[VW], se_by0[VH], se_by1[VH];
+static float se_bfx[VW], se_bfy[VH];
 static bool se_post_ready;
 static void post_init(void) {
     if (se_post_ready) return;
@@ -1724,6 +1770,19 @@ static void post_init(void) {
         if (r2 > 2.0f) r2 = 2.0f;
         float v = 1.0f - .25f * r2 * .5f;
         se_vignette[y * VW + x] = (uint8_t)(v * 255.0f + .5f);
+    }
+    int bw = VW / 4, bh = VH / 4;
+    for (int x = 0; x < VW; x++) {
+        float fx = (x + .5f) / 4.0f - .5f;
+        if (fx < 0) fx = 0; if (fx > bw - 1) fx = bw - 1;
+        int x0 = (int)fx, x1 = x0 + 1 < bw ? x0 + 1 : x0;
+        se_bx0[x] = x0; se_bx1[x] = x1; se_bfx[x] = fx - x0;
+    }
+    for (int y = 0; y < VH; y++) {
+        float fy = (y + .5f) / 4.0f - .5f;
+        if (fy < 0) fy = 0; if (fy > bh - 1) fy = bh - 1;
+        int y0 = (int)fy, y1 = y0 + 1 < bh ? y0 + 1 : y0;
+        se_by0[y] = y0; se_by1[y] = y1; se_bfy[y] = fy - y0;
     }
     se_post_ready = true;
 }
@@ -1828,7 +1887,7 @@ static void post_process(sen_t *s) {
             }
             ba->px[y * ba->stride + x] = RGB(MIN(255, r >> 8), MIN(255, g >> 8), MIN(255, b >> 8));
         }
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < 3; pass++) {
             bloom_blur_h(ba, bb);
             bloom_blur_v(bb, ba);
         }
@@ -1836,13 +1895,26 @@ static void post_process(sen_t *s) {
     for (int y = 0; y < VH; y++) {
         uint32_t *row = px + y * stride;
         const uint8_t *vrow = se_vignette + y * VW;
-        const uint32_t *brow = bloom_ok ? ba->px + (y >> 2) * ba->stride : NULL;
+        const uint32_t *br0 = NULL, *br1 = NULL;
+        float bfy = 0;
+        if (bloom_ok) {
+            br0 = ba->px + se_by0[y] * ba->stride;
+            br1 = ba->px + se_by1[y] * ba->stride;
+            bfy = se_bfy[y];
+        }
         for (int x = 0; x < VW; x++) {
             uint32_t c = row[x];
             int r = C_R(c), g = C_G(c), b = C_B(c);
-            if (brow) {
-                uint32_t bc = brow[x >> 2];
-                r += C_R(bc); g += C_G(bc); b += C_B(bc);
+            if (bloom_ok) {
+                /* Bilinear bloom upsample: soft photographic halo instead of 4x4 blocks. */
+                int x0 = se_bx0[x], x1 = se_bx1[x];
+                float fx = se_bfx[x];
+                uint32_t c00 = br0[x0], c10 = br0[x1], c01 = br1[x0], c11 = br1[x1];
+                float w00 = (1 - fx) * (1 - bfy), w10 = fx * (1 - bfy), w01 = (1 - fx) * bfy, w11 = fx * bfy;
+                int br = (int)(C_R(c00) * w00 + C_R(c10) * w10 + C_R(c01) * w01 + C_R(c11) * w11 + .5f);
+                int bg = (int)(C_G(c00) * w00 + C_G(c10) * w10 + C_G(c01) * w01 + C_G(c11) * w11 + .5f);
+                int bb = (int)(C_B(c00) * w00 + C_B(c10) * w10 + C_B(c01) * w01 + C_B(c11) * w11 + .5f);
+                r += br; g += bg; b += bb;
             }
             if (r > 511) r = 511; if (g > 511) g = 511; if (b > 511) b = 511;
             r = se_tonemap[r]; g = se_tonemap[g]; b = se_tonemap[b];

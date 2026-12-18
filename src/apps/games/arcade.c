@@ -49,6 +49,7 @@ static void change_mode(arcade_t *a, int mode) {
     if (a->mode == ARC_PLAY && a->game->release) a->game->release(a);
     a->mode = mode; a->panel = P_MAIN; a->selected = 0; a->last = timer_ticks();
     if (a->window) {
+        a->restart_hover = false;
         a->window->cursor = (mode == ARC_PLAY && a->game->id == ARC_SENTINEL) ? CURSOR_NONE : CURSOR_ARROW;
         a->window->dirty = true;
     }
@@ -204,6 +205,12 @@ static void menu_draw(arcade_t *a, canvas_t *c) {
     draw_text(c, arc_mono(11), left, c->h - 25, foot, a->panel == P_GUIDE ? WHITE : accent);
 }
 
+/* Orbit Pinball's always-available restart control. It sits at the bottom of
+ * the instrument panel, below the control legend, so it never covers the
+ * playfield or the score display. */
+static rect_t restart_rect(arcade_t *a) {
+    return R(431, 612, 243, 24);
+}
 static void arcade_draw(window_t *w) {
     arcade_t *a = w->data; canvas_t *c = w->surf;
     if (c->w != a->game->width || c->h != a->game->height) {
@@ -212,6 +219,13 @@ static void arcade_draw(window_t *w) {
         c = a->display;
     }
     if (a->mode == ARC_PLAY) a->game->draw(a, c); else menu_draw(a, c);
+    if (a->mode == ARC_PLAY && a->game->id == ARC_ORBIT) {
+        rect_t rr = restart_rect(a);
+        bool hot = a->restart_hover;
+        fill_round_rect_blend(c, rr.x, rr.y, rr.w, rr.h, 7, hot ? HEX(0x16305c) : HEX(0x05061c), 236);
+        draw_round_rect(c, rr.x, rr.y, rr.w, rr.h, 7, hot ? HEX(0xb8fbff) : HEX(0x4aa8ff));
+        draw_text_centered(c, arc_font(14), rr, "RESTART RUN   F2", hot ? WHITE : HEX(0xcdf6ff));
+    }
     if (c != w->surf) blit_scaled_bilinear(w->surf, R(0, 0, w->surf->w, w->surf->h), c, 255);
 }
 static void arcade_tick(window_t *w) {
@@ -255,7 +269,17 @@ static void arcade_mouse(window_t *w, int type, int x, int y, int btn) {
     arcade_t *a = w->data;
     x = x * a->game->width / MAX(1, w->surf->w);
     y = y * a->game->height / MAX(1, w->surf->h);
-    if (a->mode == ARC_PLAY) { a->game->mouse(a, type, x, y, btn); return; }
+    if (a->mode == ARC_PLAY) {
+        if (a->game->id == ARC_ORBIT) {
+            bool over = pt_in(restart_rect(a), x, y);
+            if (over != a->restart_hover) {
+                a->restart_hover = over; w->cursor = over ? CURSOR_HAND : CURSOR_ARROW; w->dirty = true;
+            }
+            if (type == ME_DOWN && (btn & MB_LEFT) && over) { begin_run(a); return; }
+        }
+        a->game->mouse(a, type, x, y, btn);
+        return;
+    }
     if (type == ME_LEAVE) { w->cursor = CURSOR_ARROW; return; }
     menu_geometry_t m = menu_geometry(a);
     w->cursor = CURSOR_ARROW;
@@ -298,7 +322,7 @@ bool arcade_open(const arcade_game_t *game, void *memory) {
     int height = width * game->height / game->width;
     window_t *w = wm_create(game->name, -1, -1, MAX(320, width), MAX(240, height), WF_NO_MAX);
     if (!w) return false;
-    a->game = game; a->window = w; a->active = true;
+    a->game = game; a->window = w; a->active = true; a->restart_hover = false;
     a->music = 2; a->effects = 3; a->option = 1; a->mode = ARC_TITLE;
     const char *saved = settings_get("arcade_music"); if (saved) a->music = CLAMP(atoi(saved), 0, 4);
     saved = settings_get("arcade_effects"); if (saved) a->effects = CLAMP(atoi(saved), 0, 4);
