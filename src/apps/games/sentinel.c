@@ -24,6 +24,9 @@ extern void mouse_warp(int x, int y);
 #define MAXPICK 16
 #define MAXTRACER 12
 #define NW 5
+#define SE_MAXMESH 12
+#define SE_MESH_MATS 9
+#define SE_MESH_VBUF 6144
 
 #define RH 0xFFFF4A2D
 #define OR 0xFFF09B51
@@ -65,6 +68,10 @@ typedef struct {
     int life;
 } rocket_t;
 
+typedef struct { float x, y, z, nx, ny, nz, u, v; uint32_t color; } se_mvert_t;
+typedef struct { char name[20]; int nv, nt; uint32_t mats[SE_MESH_MATS]; se_mvert_t *v; uint32_t *idx; } se_mesh_t;
+typedef struct { int count; se_mesh_t mesh[SE_MAXMESH]; uint8_t *raw; uint32_t raw_len; } se_meshes_t;
+
 typedef struct {
     arcade_t a;
     uint8_t map[MH][MW];
@@ -86,10 +93,12 @@ typedef struct {
     rocket_t rockets[6];
     se_trace_t tracers[MAXTRACER]; int tracer_head;
     se_part_t parts[MAXPART]; int part_head;
-    canvas_t *view, *atlas_img, *sky_img;
+    canvas_t *view, *atlas_img, *sky_img, *bloom_a, *bloom_b;
     canvas_t mat[6];
+    se_meshes_t meshes;
     char message[96]; uint32_t msg_col;
 } sen_t;
+static r3d_vertex_t mesh_vbuf[SE_MESH_VBUF];
 
 static const struct {
     const char *name, *tag; int kind, mag, reserve, damage, delay, pellets, auto_fire, reload, icon;
@@ -136,9 +145,54 @@ static bool can_stand(sen_t *s, float x, float z, float r) {
 }
 
 /* ---------------- generated art, loaded once with the window ---------------- */
+static uint32_t rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void load_meshes(sen_t *s) {
+    uint32_t len = 0;
+    uint8_t *data = vfs_read_file("C:\\WRLD\\Arcade\\sentinel-meshes.bin", &len);
+    if (!data) return;
+    if (len < 12 || memcmp(data, "W3DM", 4) || rd32(data + 4) != 1) { kfree(data); return; }
+    uint32_t count = rd32(data + 8);
+    if (count > SE_MAXMESH) { kfree(data); return; }
+    uint32_t off = 12;
+    for (uint32_t i = 0; i < count; i++) {
+        if (off + 64 > len) goto mesh_fail;
+        se_mesh_t *m = &s->meshes.mesh[i];
+        memcpy(m->name, data + off, 19); m->name[19] = 0; off += 20;
+        m->nv = (int)rd32(data + off); m->nt = (int)rd32(data + off + 4); off += 8;
+        if (m->nv < 1 || m->nt < 1 || m->nv > 40000 || m->nt > 40000) goto mesh_fail;
+        uint32_t total = 0;
+        for (int k = 0; k < SE_MESH_MATS; k++) {
+            m->mats[k] = rd32(data + off); off += 4;
+            total += m->mats[k];
+        }
+        if (total != (uint32_t)m->nt) goto mesh_fail;
+        uint64_t need = (uint64_t)off + (uint64_t)m->nv * 36 + (uint64_t)m->nt * 12;
+        if (need > len) goto mesh_fail;
+        m->v = (se_mvert_t *)(data + off); off += (uint32_t)m->nv * 36;
+        m->idx = (uint32_t *)(data + off); off += (uint32_t)m->nt * 12;
+        for (int t = 0; t < m->nt * 3; t++)
+            if (m->idx[t] >= (uint32_t)m->nv) goto mesh_fail;
+        s->meshes.count = (int)i + 1;
+    }
+    s->meshes.raw = data; s->meshes.raw_len = len;
+    return;
+mesh_fail:
+    s->meshes.count = 0;
+    s->meshes.raw = NULL; s->meshes.raw_len = 0;
+    kfree(data);
+}
+static se_mesh_t *mesh_find(sen_t *s, const char *name) {
+    for (int i = 0; i < s->meshes.count; i++)
+        if (!strcmp(s->meshes.mesh[i].name, name)) return &s->meshes.mesh[i];
+    return NULL;
+}
 static void load_art(sen_t *s) {
     s->atlas_img = arcade_art("sentinel", "materials.jpg");
     s->sky_img = arcade_art("sentinel", "sky.jpg");
+    s->bloom_a = canvas_new(VW / 4, VH / 4);
+    s->bloom_b = canvas_new(VW / 4, VH / 4);
     if (s->atlas_img && s->atlas_img->w >= 3 && s->atlas_img->h >= 2) {
         int tw = s->atlas_img->w / 3, th = s->atlas_img->h / 2;
         for (int i = 0; i < 6; i++) {
@@ -147,8 +201,51 @@ static void load_art(sen_t *s) {
             s->mat[i].px = s->atlas_img->px + (i % 3) * tw + (i / 3) * th * s->atlas_img->stride;
         }
     }
+    load_meshes(s);
 }
 static canvas_t *material(sen_t *s, int i) { return s->atlas_img ? &s->mat[i] : NULL; }
+static uint32_t col_mul(uint32_t c, uint32_t t) {
+    if (t == 0xFFFFFFFFu) return c;
+    return RGB(C_R(c) * C_R(t) / 255, C_G(c) * C_G(t) / 255, C_B(c) * C_B(t) / 255);
+}
+static void scene_light(r3d_t *r, float x, float y, float z, float amb, float diff) {
+    float l = sqrt_(x * x + y * y + z * z);
+    if (l > .0001f) { x /= l; y /= l; z /= l; }
+    r->light[0] = x; r->light[1] = y; r->light[2] = z;
+    r->ambient = amb; r->diffuse = diff;
+}
+static void mesh_draw(sen_t *s, r3d_t *r, const se_mesh_t *m, mat4 model, uint32_t emit_col, uint32_t tint, bool allow_light) {
+    if (!m || m->nv < 1 || m->nt < 1) return;
+    r->model = model;
+    r->cull_back = false; r->bilinear = true; r->blend = false; r->alpha = 255;
+    r->depth_test = true; r->depth_write = true;
+    uint32_t start = 0;
+    for (int mat = 0; mat < SE_MESH_MATS; mat++) {
+        uint32_t nt = m->mats[mat];
+        if (!nt) continue;
+        const uint32_t *tri = m->idx + (size_t)start * 3;
+        r->texture = mat < 6 ? material(s, mat) : NULL;
+        r->lighting = allow_light && (mat < 6 || mat == 7);
+        uint32_t done = 0;
+        const uint32_t chunk_tris = SE_MESH_VBUF / 3;
+        while (done < nt) {
+            uint32_t chunk = MIN(nt - done, chunk_tris);
+            int n = 0;
+            for (uint32_t k = 0; k < chunk; k++) {
+                const uint32_t *t = tri + (size_t)(done + k) * 3;
+                for (int q = 0; q < 3; q++) {
+                    const se_mvert_t *v = &m->v[t[q]];
+                    uint32_t vc = (mat == 6) ? emit_col : (tint == 0xFFFFFFFFu ? v->color : col_mul(v->color, tint));
+                    mesh_vbuf[n++] = (r3d_vertex_t){ v->x, v->y, v->z, v->u, v->v, v->nx, v->ny, v->nz, vc, 0 };
+                }
+            }
+            r3d_triangles(r, mesh_vbuf, n);
+            done += chunk;
+        }
+        start += nt;
+    }
+    r->lighting = false;
+}
 
 /* ---------------- vectors, camera and geometry helpers ---------------- */
 static void camera_axes(sen_t *s, float *fx, float *fy, float *fz, float *rx, float *ry, float *rz, float *ux, float *uy, float *uz) {
@@ -470,6 +567,15 @@ static void hurt_player(sen_t *s, int amount) {
         arcade_finish(&s->a, false);
     }
 }
+static void compact_enemies(sen_t *s) {
+    int n = 0;
+    for (int i = 0; i < s->nenemies; i++) {
+        if (s->enemies[i].dead) continue;
+        if (n != i) s->enemies[n] = s->enemies[i];
+        n++;
+    }
+    s->nenemies = n;
+}
 static void damage_enemy(sen_t *s, int idx, int dmg, float hx, float hy, float hz) {
     if (idx < 0 || idx >= s->nenemies) return;
     enemy_t *e = &s->enemies[idx]; if (e->dead) return;
@@ -478,12 +584,16 @@ static void damage_enemy(sen_t *s, int idx, int dmg, float hx, float hy, float h
     s->hitmarker_ms = 130;
     burst(s, hx, hy, hz, 5, 0xFFFFC46A, 2.5f, .035f, 1);
     if (e->hp <= 0) {
-        e->dead = 1; e->dead_ms = 0; e->cool = 0;
+        /* Destroy the drone outright: its mesh stops drawing this frame and the
+         * dead slot is compacted out of the active list at the end of the step. */
+        e->dead = 1; e->dead_ms = 0; e->cool = 0; e->charge = 0;
         int reward = e->type ? 350 : 140; add_score(s, reward);
         s->kills++; s->killmarker_ms = 260;
-        burst(s, cellw(e->x), 1.8f, cellw(e->z), 28, OR, 4.2f, .075f, 1);
-        burst(s, cellw(e->x), 1.8f, cellw(e->z), 14, 0xFFFFE4A1, 5.3f, .045f, 1);
-        burst(s, cellw(e->x), 1.8f, cellw(e->z), 10, 0xFF30323A, 1.8f, .12f, -1);
+        float ex = cellw(e->x), ez = cellw(e->z), ey = 1.78f + e->type * .20f;
+        burst(s, ex, ey, ez, 30, OR, 4.4f, .078f, 1);
+        burst(s, ex, ey, ez, 16, 0xFFFFE4A1, 5.6f, .046f, 1);
+        burst(s, ex, ey, ez, 14, 0xFF30323A, 2.0f, .12f, -1);
+        burst(s, ex, ey, ez, 8, 0xFF1B242A, 1.1f, .16f, 1);
         arcade_fx(&s->a, AFX_EXPLODE);
     }
 }
@@ -595,18 +705,17 @@ static bool enemy_move(sen_t *s, enemy_t *e, float mx, float mz, float dist) {
 static void update_enemies(sen_t *s, float dt, int ms) {
     for (int i = 0; i < s->nenemies; i++) {
         enemy_t *e = &s->enemies[i];
-        if (e->dead >= 2) continue;
-        if (e->dead) { e->dead_ms += ms; if (e->dead_ms > 760) e->dead = 2; e->phase += dt * 3; continue; }
+        if (e->dead) continue;
         if (e->flash > 0) e->flash -= ms;
         e->phase += dt * 1.6f;
         if (e->alert > 0) { e->alert -= ms; if (e->alert < 0) e->alert = 0; }
         if (e->strafe_ms > 0) e->strafe_ms -= ms;
         float dx = s->px - e->x, dz = s->pz - e->z, d = sqrt_(dx * dx + dz * dz);
         bool sees = d < 12.5f && line_clear(s, e->x, e->z, s->px, s->pz);
-        float bolt_speed = e->type ? 8.2f : 7.0f;
+        float bolt_speed = e->type ? 13.5f : 11.5f;
         float tflight = MIN(1.6f, d * CELL / bolt_speed);
-        float leadx = CLAMP(s->pvx * tflight * .45f, -1.1f, 1.1f);
-        float leadz = CLAMP(s->pvz * tflight * .45f, -1.1f, 1.1f);
+        float leadx = CLAMP(s->pvx * tflight * .55f, -1.2f, 1.2f);
+        float leadz = CLAMP(s->pvz * tflight * .55f, -1.2f, 1.2f);
         if (sees) {
             bool fresh = e->alert <= 0;
             e->alert = MAX(e->alert, 3600);
@@ -641,15 +750,18 @@ static void update_enemies(sen_t *s, float dt, int ms) {
                     float bx = tx - ox, by = ty - oy, bz = tz - oz, bl = sqrt_(bx * bx + by * by + bz * bz); if (bl < .01f) bl = .01f;
                     int count = e->type ? 2 : 1;
                     for (int k = 0; k < count; k++) for (int b = 0; b < MAXBOLT; b++) if (s->bolts[b].life <= 0) {
-                        float spread = .048f + s->diff * .016f;
-                        float vx = bx / bl + (rnd_unit(s) - .5f) * spread * 2, vy = by / bl + (rnd_unit(s) - .5f) * spread, vz = bz / bl + (rnd_unit(s) - .5f) * spread * 2;
+                        float spread = .024f + s->diff * .011f;
+                        float oxk = e->type ? (k ? .022f : -.022f) : 0.0f;
+                        float vx = bx / bl + oxk + (rnd_unit(s) - .5f) * spread * 2;
+                        float vy = by / bl + (rnd_unit(s) - .5f) * spread;
+                        float vz = bz / bl + (rnd_unit(s) - .5f) * spread * 2;
                         float vl = sqrt_(vx * vx + vy * vy + vz * vz); if (vl < .01f) vl = .01f;
-                        s->bolts[b] = (bolt_t){ ox + bx / bl * .5f, oy, oz + bz / bl * .5f, vx / vl * bolt_speed, vy / vl * bolt_speed, vz / vl * bolt_speed,
-                                               (e->type ? 12.0f : 7.5f) * (1.0f + s->diff * .16f), 460, e->type ? 0xFFFF6B3F : 0xFFFF8D4C };
+                        s->bolts[b] = (bolt_t){ ox + bx / bl * .55f, oy, oz + bz / bl * .55f, vx / vl * bolt_speed, vy / vl * bolt_speed, vz / vl * bolt_speed,
+                                               (e->type ? 11.0f : 6.5f) * (1.0f + s->diff * .12f), 2200, e->type ? 0xFFFF6B3F : 0xFFFF8D4C };
                         break;
                     }
                     e->charge = 0;
-                    e->cool = MAX(560, (e->type ? 1400 : 1120) + rnd_range(s, 750) - s->diff * 110 - (int)(d * 25.0f));
+                    e->cool = MAX(540, (e->type ? 1250 : 980) + rnd_range(s, 650) - s->diff * 90 - (int)(d * 20.0f));
                     arcade_fx(&s->a, AFX_ENEMY);
                 }
             }
@@ -683,20 +795,30 @@ static void update_enemies(sen_t *s, float dt, int ms) {
             }
         }
     }
+    compact_enemies(s);
 }
 static void update_objects(sen_t *s, int ms) {
     float dt = ms * .001f;
     float py = eye_y(s) - .30f;
     for (int b = 0; b < MAXBOLT; b++) {
         bolt_t *q = &s->bolts[b]; if (q->life <= 0) continue;
+        float ox = q->x, oy = q->y, oz = q->z;
         q->x += q->vx * dt; q->y += q->vy * dt; q->z += q->vz * dt; q->life -= ms;
         float cx = worldc(q->x), cz = worldc(q->z);
         if (solid_at(s, cx, cz) || q->y < .05f || q->y > 5.0f) {
             burst(s, q->x, q->y, q->z, 5, q->col, 1.7f, .03f, 1); q->life = 0; continue;
         }
-        float ppx = cellw(s->px), ppz = cellw(s->pz), dx = q->x - ppx, dz = q->z - ppz;
-        if (dx*dx + dz*dz < .16f && q->y > EYE + s->jump - 1.35f && q->y < EYE + s->jump + .62f) {
-            burst(s, q->x, q->y, q->z, 8, q->col, 2.3f, .035f, 1); hurt_player(s, (int)q->damage); q->life = 0;
+        /* Swept hit test against the player's torso cylinder so fast bolts cannot
+         * tunnel past the target between simulation steps. */
+        float ppx = cellw(s->px), ppz = cellw(s->pz);
+        float sx = q->x - ox, sz = q->z - oz;
+        float seg2 = sx * sx + sz * sz;
+        float tt = seg2 > 1e-6f ? CLAMP(((ppx - ox) * sx + (ppz - oz) * sz) / seg2, 0.0f, 1.0f) : 1.0f;
+        float hx = ox + sx * tt - ppx, hz = oz + sz * tt - ppz, hy = oy + (q->y - oy) * tt;
+        float lo = s->jump + .18f, hi = EYE + s->jump + .38f;
+        if (hx * hx + hz * hz < .42f * .42f && hy > lo && hy < hi) {
+            burst(s, ppx + hx, hy, ppz + hz, 9, q->col, 2.4f, .036f, 1);
+            hurt_player(s, MAX(4, (int)(q->damage + .5f))); q->life = 0;
             if (s->a.mode != ARC_PLAY) return;
         }
     }
@@ -815,6 +937,7 @@ static void sentinel_step(sen_t *s, int ms) {
     if (wdef[s->weapon].auto_fire && (s->mouse_down || s->keys[KEY_LCTRL])) fire_weapon(s);
     update_enemies(s, dt, ms);
     update_objects(s, ms);
+    compact_enemies(s);
     if (s->a.mode != ARC_PLAY) return;
     /* particles */
     for (int i = 0; i < MAXPART; i++) {
@@ -843,36 +966,59 @@ static void sentinel_update(void *data, int ms) {
 }
 
 /* ---------------- 3D scene ---------------- */
+static uint32_t fog_tint(sen_t *s, uint32_t c, float x, float z) {
+    float dx = x - cellw(s->px), dz = z - cellw(s->pz);
+    float d = sqrt_(dx * dx + dz * dz);
+    float t = (d - 9.0f) * .020f;
+    if (t < 0) t = 0; if (t > .58f) t = .58f;
+    int ti = (int)(t * 255.0f);
+    const uint32_t f = 0x8A9AAA;
+    return RGB(C_R(c) + (C_R(f) - C_R(c)) * ti / 255,
+               C_G(c) + (C_G(f) - C_G(c)) * ti / 255,
+               C_B(c) + (C_B(f) - C_B(c)) * ti / 255);
+}
 static void draw_sky(sen_t *s, canvas_t *view) {
     if (!s->sky_img) { gfx_clear(view, HEX(0x3b556d)); return; }
     canvas_t *im = s->sky_img; float focal = focal_px(s);
     float pitch_px = sin_(s->pitch) * focal;
     float horizon = VH * .5f + pitch_px;
-    /* Turn right -> sample further right in the panorama so the sky scrolls left,
-     * matching the 3D world instead of turning the wrong way with the camera. */
-    float yaw_u = (s->yaw / 6.2831853f) * im->w * 0.70f; while (yaw_u < 0) yaw_u += im->w; while (yaw_u >= im->w) yaw_u -= im->w;
-    for (int y = 0; y < VH; y++) {
-        float t = (y - horizon) / VH; /* below horizon gives positive */
-        float vf = im->h * (.61f + t * 1.14f);
-        int sy = (int)vf; if (sy < 0) sy = 0; if (sy >= im->h) sy = im->h - 1;
-        const uint32_t *src = im->px + sy * im->stride; uint32_t *dst = view->px + y * view->stride;
-        float uf = yaw_u;
-        for (int x = 0; x < VW; x++) {
-            int ux = (int)uf; if (ux >= im->w) ux %= im->w;
-            dst[x] = src[ux] | 0xFF000000u;
-            uf += im->w * .46f / VW;
-        }
+    /* Seamless 360-degree panorama: per-pixel horizontal angles match the
+     * perspective camera, so turning into the world pans the clouds together. */
+    float yaw_u = (s->yaw / 6.2831853f) * im->w;
+    int us[VW];
+    for (int x = 0; x < VW; x++) {
+        float ang = atan2_(x + .5f - VW * .5f, focal);
+        int iu = (int)(yaw_u + (ang / 6.2831853f) * im->w) % im->w;
+        if (iu < 0) iu += im->w;
+        us[x] = iu;
     }
-    for (int y = 0; y < VH/5; y++) blend_rect(view,0,y,VW,1,HEX(0x10243a), (VH/5-y)*18/VH);
+    const float horizon_src = .775f; /* mountain line in the generated 2:1 panorama */
+    for (int y = 0; y < VH; y++) {
+        float t = (y - horizon) / VH;
+        int sy = (int)(im->h * (horizon_src + t * 1.14f));
+        if (sy < 0) sy = 0; if (sy >= im->h) sy = im->h - 1;
+        const uint32_t *src = im->px + sy * im->stride;
+        uint32_t *dst = view->px + y * view->stride;
+        for (int x = 0; x < VW; x++) dst[x] = src[us[x]] | 0xFF000000u;
+    }
+    /* cool upper-sky falloff and a thin warm glow at the horizon */
+    for (int y = 0; y < VH / 5; y++) blend_rect(view, 0, y, VW, 1, HEX(0x10243a), (VH / 5 - y) * 20 / VH);
+    for (int k = 0; k < 22; k++) {
+        int y = (int)horizon - 12 + k;
+        if (y < 0 || y >= VH) continue;
+        blend_rect(view, 0, y, VW, 1, HEX(0xB77850), 10 + (k > 11 ? 22 - k : k));
+    }
 }
 static void draw_floor(sen_t *s, r3d_t *r) {
     r->texture = material(s, 3); r->model = m4_identity();
     for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
         if (s->map[z][x]) continue;
         float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
+        uint32_t c0 = fog_tint(s, 0xFFDADFE1, x0, z0), c1 = fog_tint(s, 0xFFCED5D9, x1, z1);
+        uint32_t c2 = fog_tint(s, 0xFFCED5D9, x0, z1), c3 = fog_tint(s, 0xFFDADFE1, x1, z0);
         r3d_vertex_t q[4] = {
-            { x0, 0, z0, 0, 1, 0,0,0, 0xFFECEEEE }, { x0, 0, z1, 0, 0, 0,0,0, 0xFFECEEEE },
-            { x1, 0, z1, 1, 0, 0,0,0, 0xFFDDE3E5 }, { x1, 0, z0, 1, 1, 0,0,0, 0xFFDDE3E5 },
+            { x0, 0, z0, 0, 1, 0,1,0, c0 }, { x0, 0, z1, 0, 0, 0,1,0, c2 },
+            { x1, 0, z1, 1, 0, 0,1,0, c1 }, { x1, 0, z0, 1, 1, 0,1,0, c3 },
         };
         r3d_quad(r, q);
     }
@@ -880,42 +1026,61 @@ static void draw_floor(sen_t *s, r3d_t *r) {
 static canvas_t *wall_mat(sen_t *s, uint8_t m) {
     switch (m) { case 1: return material(s,0); case 2: return material(s,1); case 3: return material(s,2); default: return material(s,5); }
 }
-static void wall_face(r3d_t *r, float ax,float az,float bx,float bz, uint32_t lo, uint32_t hi) {
+static void wall_face(sen_t *s, r3d_t *r, float ax,float az,float bx,float bz, float nx, float nz, uint32_t lo, uint32_t hi) {
     float y0 = 0, y1 = WALLH;
+    uint32_t clo = fog_tint(s, lo, ax, az), chi = fog_tint(s, hi, ax, az);
+    uint32_t clo2 = fog_tint(s, lo, bx, bz), chi2 = fog_tint(s, hi, bx, bz);
     r3d_vertex_t q[4] = {
-        { ax,y0,az, 0,1, 0,0,0,lo }, { bx,y0,bz, 1,1, 0,0,0,lo },
-        { bx,y1,bz, 1,0, 0,0,0,hi }, { ax,y1,az, 0,0,0,0,0,hi },
+        { ax,y0,az, 0,1, nx,0,nz, clo }, { bx,y0,bz, 1,1, nx,0,nz, clo2 },
+        { bx,y1,bz, 1,0, nx,0,nz, chi2 }, { ax,y1,az, 0,0, nx,0,nz, chi },
     };
     r3d_quad(r, q);
 }
 static void draw_walls(sen_t *s, r3d_t *r) {
     r->model = m4_identity();
+    r->lighting = true;
     for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
         uint8_t m = s->map[z][x]; if (!m) continue;
         float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
-        uint32_t lo = 0xFFC2CACE, hi = 0xFFFFF4E8;
+        uint32_t lo = 0xFFC2C8C8, hi = 0xFFEDE2D2;
         r->texture = wall_mat(s, m);
-        if (z > 0 && !s->map[z-1][x]) wall_face(r, x0, z0, x1, z0, shade(lo, 76), shade(hi, 88));
-        if (z < MH-1 && !s->map[z+1][x]) wall_face(r, x1, z1, x0, z1, shade(lo, 100), hi);
-        if (x > 0 && !s->map[z][x-1]) wall_face(r, x0, z1, x0, z0, shade(lo, 82), shade(hi, 91));
-        if (x < MW-1 && !s->map[z][x+1]) wall_face(r, x1, z0, x1, z1, shade(lo, 93), shade(hi, 96));
+        if (z > 0 && !s->map[z-1][x]) wall_face(s, r, x0, z0, x1, z0, 0, -1, shade(lo, 86), shade(hi, 95));
+        if (z < MH-1 && !s->map[z+1][x]) wall_face(s, r, x1, z1, x0, z1, 0, 1, lo, hi);
+        if (x > 0 && !s->map[z][x-1]) wall_face(s, r, x0, z1, x0, z0, -1, 0, shade(lo, 90), shade(hi, 95));
+        if (x < MW-1 && !s->map[z][x+1]) wall_face(s, r, x1, z0, x1, z1, 1, 0, shade(lo, 95), shade(hi, 98));
     }
     /* thin orange datum line along the base of each visible wall. */
-    r->texture = NULL;
+    r->texture = NULL; r->lighting = false;
     for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
         if (!s->map[z][x]) continue;
         float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
         uint32_t c = 0xFFE59A59;
-        r3d_vertex_t q[4];
-        #define BAND(ax,az,bx,bz) do { r3d_vertex_t v[4] = { {(ax),.12f,(az),0,1,0,0,0,c}, {(bx),.12f,(bz),1,1,0,0,0,c}, {(bx),.27f,(bz),1,0,0,0,0,c}, {(ax),.27f,(az),0,0,0,0,0,c} }; memcpy(q,v,sizeof v); r3d_quad(r,q); } while(0)
+        #define BAND(ax,az,bx,bz) do { r3d_vertex_t v[4] = { {(ax),.12f,(az),0,1,0,1,0,c}, {(bx),.12f,(bz),1,1,0,1,0,c}, {(bx),.27f,(bz),1,0,0,1,0,c}, {(ax),.27f,(az),0,0,0,1,0,c} }; r3d_quad(r,v); } while(0)
         if (z > 0 && !s->map[z-1][x]) BAND(x0+.02f, z0-.016f, x1-.02f, z0-.016f);
         if (z < MH-1 && !s->map[z+1][x]) BAND(x1-.02f, z1+.016f, x0+.02f, z1+.016f);
         if (x > 0 && !s->map[z][x-1]) BAND(x0-.016f, z1-.02f, x0-.016f, z0+.02f);
         if (x < MW-1 && !s->map[z][x+1]) BAND(x1+.016f, z0+.02f, x1+.016f, z1-.02f);
         #undef BAND
     }
+    /* emissive bulkhead strip lights; the bloom pass picks these up. */
+    for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
+        if (!s->map[z][x]) continue;
+        float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
+        uint32_t lc = ((x * 3 + z * 5 + s->level) & 3) == 0 ? 0xFFC2E7FF : 0xFFFFDFB0;
+        #define LAMP(ax,az,bx,bz) do { r3d_vertex_t v[4] = { {(ax),2.42f,(az),0,1,0,1,0,lc}, {(bx),2.42f,(bz),1,1,0,1,0,lc}, {(bx),2.60f,(bz),1,0,0,1,0,lc}, {(ax),2.60f,(az),0,0,0,1,0,lc} }; r3d_quad(r,v); } while(0)
+        if (z > 0 && !s->map[z-1][x] && ((x*17 + z*31 + s->level*13 + 3) % 9) == 0)
+            LAMP(x0 + .38f, z0 - .025f, x1 - .38f, z0 - .025f);
+        else if (z < MH-1 && !s->map[z+1][x] && ((x*17 + z*31 + s->level*13 + 5) % 9) == 0)
+            LAMP(x1 - .38f, z1 + .025f, x0 + .38f, z1 + .025f);
+        else if (x > 0 && !s->map[z][x-1] && ((x*17 + z*31 + s->level*13 + 7) % 9) == 0)
+            LAMP(x0 - .025f, z1 - .38f, x0 - .025f, z0 + .38f);
+        else if (x < MW-1 && !s->map[z][x+1] && ((x*17 + z*31 + s->level*13 + 11) % 9) == 0)
+            LAMP(x1 + .025f, z0 + .38f, x1 + .025f, z1 - .38f);
+        #undef LAMP
+    }
 }
-static void draw_drone(sen_t *s, r3d_t *r, enemy_t *e) {
+static void draw_drone_box(sen_t *s, r3d_t *r, enemy_t *e) {
+    r->lighting = false;
     float cx = cellw(e->x), cz = cellw(e->z), czbase = 1.78f + e->type * .20f;
     float bob = sin_(e->phase) * .075f; if (e->dead == 1) bob = -e->dead_ms * .003f;
     float sc = e->type ? 1.34f : 1.0f;
@@ -955,7 +1120,8 @@ static void draw_drone(sen_t *s, r3d_t *r, enemy_t *e) {
     box(r, 0, .31f, -.09f, .025f, .09f, .025f, 0xFF9BAEB3, NULL, 0);
     box(r, 0, -.28f, 0, .20f, .034f, .16f, e->dead ? 0xFF393E43 : 0xFF65E8F4, NULL, 1);
 }
-static void draw_pickups_3d(sen_t *s, r3d_t *r) {
+static void draw_pickups_box(sen_t *s, r3d_t *r) {
+    r->lighting = false;
     r->model = m4_identity();
     for (int i = 0; i < s->npickups; i++) {
         pickup_t *p = &s->pickups[i]; if (p->taken || p->kind == 4) continue;
@@ -981,14 +1147,63 @@ static void draw_pickups_3d(sen_t *s, r3d_t *r) {
         }
     }
 }
+static void draw_drone(sen_t *s, r3d_t *r, enemy_t *e) {
+    if (e->dead) return;
+    float cx = cellw(e->x), cz = cellw(e->z);
+    float vx = cx - cellw(s->px), vz = cz - cellw(s->pz);
+    float dist2 = vx * vx + vz * vz;
+    if (dist2 > 36.0f * 36.0f) return;
+    if (dist2 > 2.0f && vx * sin_(s->yaw) + vz * cos_(s->yaw) < -0.8f) return;
+    const se_mesh_t *m = mesh_find(s, e->type ? "drone_warden" : "drone_scout");
+    if (!m) { draw_drone_box(s, r, e); return; }
+    float cy = 1.78f + e->type * .20f;
+    float bob = sin_(e->phase) * .075f;
+    float sc = e->type ? 1.34f : 1.0f;
+    mat4 base = m4_translate(cx, cy + bob, cz);
+    base = m4_mul(base, m4_rotate_y(e->angle));
+    base = m4_mul(base, m4_rotate_z(sin_(e->phase * 1.4f) * .07f));
+    base = m4_mul(base, m4_scale(sc, sc, sc));
+    scene_light(r, -.30f, .78f, -.55f, .38f, .84f);
+    uint32_t emit = e->flash > 0 ? 0xFFFFF2DC : e->charge > 0 ? 0xFFFFDA92 : 0xFFFF5A30;
+    mesh_draw(s, r, m, base, emit, 0xFFFFFFFFu, true);
+    const se_mesh_t *rotor = mesh_find(s, "drone_rotor");
+    if (rotor) {
+        float rp = (float)(timer_ticks() & 0xFFFF) * .024f + e->phase * 7.0f;
+        for (int side = -1; side <= 1; side += 2) {
+            mat4 rm = m4_mul(base, m4_mul(m4_translate(side * .635f, .292f, .02f),
+                                          m4_rotate_y(rp * (side > 0 ? 1.0f : -1.0f))));
+            scene_light(r, -.30f, .78f, -.55f, .38f, .84f);
+            mesh_draw(s, r, rotor, rm, 0, 0xFFFFFFFFu, true);
+        }
+    }
+}
+static void draw_pickups_3d(sen_t *s, r3d_t *r) {
+    static const char *names[4] = { "pick_medkit", "pick_shield", "pick_ammo", "pick_core" };
+    static const uint32_t emitc[4] = { 0xFFFF6150, 0xFF66F0FF, 0xFFFFB45C, 0xFFFFD062 };
+    if (!mesh_find(s, names[3])) { draw_pickups_box(s, r); return; }
+    for (int i = 0; i < s->npickups; i++) {
+        pickup_t *p = &s->pickups[i]; if (p->taken || p->kind == 4) continue;
+        const se_mesh_t *m = mesh_find(s, names[p->kind]); if (!m) continue;
+        float x = cellw(p->x), z = cellw(p->z);
+        float y = p->kind == 3 ? 1.08f + sin_(p->phase) * .1f : .68f + sin_(p->phase) * .06f;
+        mat4 model = m4_translate(x, y, z);
+        model = m4_mul(model, m4_rotate_y(p->phase));
+        if (p->kind == 3) model = m4_mul(model, m4_rotate_z(p->phase * .7f));
+        scene_light(r, -.28f, .80f, -.52f, .40f, .78f);
+        mesh_draw(s, r, m, model, emitc[p->kind], 0xFFFFFFFFu, true);
+    }
+}
 static void draw_world(sen_t *s, r3d_t *r) {
+    scene_light(r, -.28f, .78f, -.55f, .36f, .78f);
+    r->lighting = true;
     draw_floor(s, r); draw_walls(s, r);
     draw_pickups_3d(s, r);
-    r->model = m4_identity();
-    for (int i = 0; i < s->nenemies; i++) draw_drone(s, r, &s->enemies[i]);
-    r->model = m4_identity();
+    scene_light(r, -.30f, .78f, -.55f, .38f, .84f);
+    r->lighting = true;
+    for (int i = 0; i < s->nenemies; i++) if (!s->enemies[i].dead) draw_drone(s, r, &s->enemies[i]);
+    r->model = m4_identity(); r->lighting = false;
 }
-static void draw_viewmodel(sen_t *s, canvas_t *view, r3d_t *world, float *muzzle_x, float *muzzle_y) {
+static void draw_viewmodel_boxes(sen_t *s, canvas_t *view, r3d_t *world, float *muzzle_x, float *muzzle_y) {
     r3d_t g;
     if (!r3d_begin_with(&g, view, R(0, 0, VW, VH), world->depth, true)) return;
     g.cull_back = false; g.lighting = false; g.blend = false; g.bilinear = true; g.alpha = 255;
@@ -1082,6 +1297,38 @@ static void draw_viewmodel(sen_t *s, canvas_t *view, r3d_t *world, float *muzzle
     uint32_t gl = s->flash_ms > 0 ? 0xFFFFFAE5 : cyan;
     r3d_t m = g; m.model = m4_mul(g.model, m4_translate(-.04f, .095f, .10f));
     box(&m, 0, 0, 0, .012f, .012f, .016f, gl, NULL, 1);
+}
+static void draw_viewmodel(sen_t *s, canvas_t *view, r3d_t *world, float *muzzle_x, float *muzzle_y) {
+    static const char *names[NW] = { "wpn_sidearm", "wpn_carbine", "wpn_breacher", "wpn_arc", "wpn_launcher" };
+    static const float mus[NW][3] = { {0, .03f, -.48f}, {0, .035f, -.80f}, {0, .06f, -.70f}, {0, .04f, -.89f}, {0, .015f, -.595f} };
+    const se_mesh_t *mesh = mesh_find(s, names[s->weapon]);
+    if (!mesh) { draw_viewmodel_boxes(s, view, world, muzzle_x, muzzle_y); return; }
+    r3d_t g;
+    if (!r3d_begin_with(&g, view, R(0, 0, VW, VH), world->depth, true)) return;
+    g.cull_back = false; g.lighting = false; g.blend = false; g.bilinear = true; g.alpha = 255;
+    g.proj = m4_perspective(s->ads ? .86f : .90f, (float)VW / VH, .025f, 4.0f);
+    g.view_m = m4_identity();
+    float bobx = sin_(s->bob_phase) * .009f, boby = fabsf_(sin_(s->bob_phase)) * .008f;
+    float relT = s->reload_ms > 0 ? 1.0f - (float)s->reload_ms / s->reload_total : 0.0f;
+    float dip = s->reload_ms > 0 ? sin_(relT * 3.14159265f) : 0.0f;
+    float rec = s->fire_anim > 0 ? (float)s->fire_anim / 180.0f : 0.0f;
+    float sw = s->switch_ms > 0 ? sin_((1.0f - s->switch_ms / 210.0f) * 3.14159265f) : 0.0f;
+    float ads = s->ads ? 1.0f : 0.0f, gs = .72f;
+    float gx = .30f + bobx - ads * .155f, gy = -.255f - boby + ads * .035f - dip * .20f - sw * .28f, gz = -.80f + rec * .040f;
+    mat4 gm = m4_translate(gx, gy, gz);
+    gm = m4_mul(gm, m4_rotate_x(-dip * .72f + s->kick * .16f + sw * .2f));
+    gm = m4_mul(gm, m4_rotate_z(ads * .0f + dip * .24f));
+    gm = m4_mul(gm, m4_scale(gs, gs, gs));
+    scene_light(&g, -.35f, .80f, .50f, .34f, .90f);
+    uint32_t emit = s->flash_ms > 0 ? 0xFFFFF2D8 : s->weapon == 3 ? 0xFF7CF5FF : 0xFF66EEFA;
+    mesh_draw(s, &g, mesh, gm, emit, 0xFFFFFFFFu, true);
+    mat4 mvp = m4_mul(g.proj, gm);
+    if (muzzle_x) project_local(mvp, mus[s->weapon][0], mus[s->weapon][1], mus[s->weapon][2], muzzle_x, muzzle_y);
+    /* small ready lamp on the weapon body */
+    g.lighting = false; g.texture = NULL;
+    uint32_t gl = s->flash_ms > 0 ? 0xFFFFFAE5 : 0xFF66EDF6;
+    r3d_t acc = g; acc.model = m4_mul(gm, m4_translate(-.04f, .095f, .10f));
+    box(&acc, 0, 0, 0, .012f, .012f, .016f, gl, NULL, 1);
 }
 
 /* ---------------- view effects and HUD ---------------- */
@@ -1373,6 +1620,115 @@ static void draw_hud(sen_t *s, canvas_t *c) {
         draw_text(c, arc_mono(9), 327, SVH - 23, "TAB  LOADOUT", HEX(0x6d8b90));
     }
 }
+static uint8_t se_tonemap[512];
+static uint8_t se_vignette[VW * VH];
+static bool se_post_ready;
+static void post_init(void) {
+    if (se_post_ready) return;
+    for (int i = 0; i < 512; i++) {
+        float x = (float)i / 255.0f * 1.15f;
+        float y = (x * (2.51f * x + .03f)) / (x * (2.43f * x + .59f) + .14f);
+        if (y < 0) y = 0; if (y > 1) y = 1;
+        se_tonemap[i] = (uint8_t)(y * 255.0f + .5f);
+    }
+    for (int y = 0; y < VH; y++) for (int x = 0; x < VW; x++) {
+        float dx = (x + .5f - VW * .5f) / (VW * .5f), dy = (y + .5f - VH * .5f) / (VH * .5f);
+        float r2 = dx * dx + dy * dy;
+        if (r2 > 2.0f) r2 = 2.0f;
+        float v = 1.0f - .25f * r2 * .5f;
+        se_vignette[y * VW + x] = (uint8_t)(v * 255.0f + .5f);
+    }
+    se_post_ready = true;
+}
+static void bloom_blur_h(const canvas_t *src, canvas_t *dst) {
+    static const int wts[7] = { 1, 6, 15, 20, 15, 6, 1 };
+    int w = src->w, h = src->h;
+    for (int y = 0; y < h; y++) {
+        const uint32_t *srow = src->px + y * src->stride;
+        uint32_t *drow = dst->px + y * dst->stride;
+        for (int x = 0; x < w; x++) {
+            int r = 0, g = 0, b = 0;
+            for (int k = -3; k <= 3; k++) {
+                int xx = x + k; if (xx < 0) xx = 0; if (xx >= w) xx = w - 1;
+                uint32_t c = srow[xx];
+                r += C_R(c) * wts[k + 3]; g += C_G(c) * wts[k + 3]; b += C_B(c) * wts[k + 3];
+            }
+            drow[x] = RGB(r >> 6, g >> 6, b >> 6);
+        }
+    }
+}
+static void bloom_blur_v(const canvas_t *src, canvas_t *dst) {
+    static const int wts[7] = { 1, 6, 15, 20, 15, 6, 1 };
+    int w = src->w, h = src->h;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        int r = 0, g = 0, b = 0;
+        for (int k = -3; k <= 3; k++) {
+            int yy = y + k; if (yy < 0) yy = 0; if (yy >= h) yy = h - 1;
+            uint32_t c = src->px[yy * src->stride + x];
+            r += C_R(c) * wts[k + 3]; g += C_G(c) * wts[k + 3]; b += C_B(c) * wts[k + 3];
+        }
+        dst->px[y * dst->stride + x] = RGB(r >> 6, g >> 6, b >> 6);
+    }
+}
+static void post_process(sen_t *s) {
+    post_init();
+    canvas_t *v = s->view; if (!v) return;
+    uint32_t *px = v->px; int stride = v->stride;
+    canvas_t *ba = s->bloom_a, *bb = s->bloom_b;
+    int bloom_ok = ba && bb && ba->w == VW / 4 && ba->h == VH / 4 && bb->w == VW / 4 && bb->h == VH / 4;
+    if (bloom_ok) {
+        int bw = VW / 4, bh = VH / 4;
+        for (int y = 0; y < bh; y++) for (int x = 0; x < bw; x++) {
+            int r = 0, g = 0, b = 0;
+            for (int dy = 1; dy <= 3; dy += 2) for (int dx = 1; dx <= 3; dx += 2) {
+                uint32_t c = px[(y * 4 + dy) * stride + x * 4 + dx];
+                int lum = (C_R(c) * 54 + C_G(c) * 183 + C_B(c) * 19) >> 8;
+                int mx = MAX(C_R(c), MAX(C_G(c), C_B(c)));
+                int k = (lum + mx * 2) / 3 - 190;
+                if (k > 0) {
+                    if (k > 107) k = 107;
+                    r += C_R(c) * k; g += C_G(c) * k; b += C_B(c) * k;
+                }
+            }
+            ba->px[y * ba->stride + x] = RGB(MIN(255, r >> 8), MIN(255, g >> 8), MIN(255, b >> 8));
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            bloom_blur_h(ba, bb);
+            bloom_blur_v(bb, ba);
+        }
+    }
+    int tick = (int)(timer_ticks() & 0xFFFF);
+    for (int y = 0; y < VH; y++) {
+        uint32_t *row = px + y * stride;
+        const uint8_t *vrow = se_vignette + y * VW;
+        const uint32_t *brow = bloom_ok ? ba->px + (y >> 2) * ba->stride : NULL;
+        for (int x = 0; x < VW; x++) {
+            uint32_t c = row[x];
+            int r = C_R(c), g = C_G(c), b = C_B(c);
+            if (brow) {
+                uint32_t bc = brow[x >> 2];
+                r += C_R(bc); g += C_G(bc); b += C_B(bc);
+            }
+            if (r > 511) r = 511; if (g > 511) g = 511; if (b > 511) b = 511;
+            r = se_tonemap[r]; g = se_tonemap[g]; b = se_tonemap[b];
+            int lum = (r * 77 + g * 150 + b * 29) >> 8;
+            int sh = 255 - lum;
+            r += (lum >> 6) + (sh >> 8);
+            g += (lum >> 7);
+            b += (sh >> 5) - (lum >> 7);
+            int vig = vrow[x];
+            r = (r * vig) >> 8; g = (g * vig) >> 8; b = (b * vig) >> 8;
+            uint32_t h = ((uint32_t)x * 73856093u) ^ ((uint32_t)y * 19349663u) ^ ((uint32_t)tick * 83492791u);
+            h ^= h >> 13;
+            int gr = (int)(h & 7) - 4;
+            r += gr; g += gr; b += gr;
+            if (r < 0) r = 0; else if (r > 255) r = 255;
+            if (g < 0) g = 0; else if (g > 255) g = 255;
+            if (b < 0) b = 0; else if (b > 255) b = 255;
+            row[x] = RGB(r, g, b);
+        }
+    }
+}
 static void sentinel_draw(void *data, canvas_t *c) {
     sen_t *s = data;
     if (!s->view) s->view = canvas_new(VW, VH);
@@ -1396,9 +1752,9 @@ static void sentinel_draw(void *data, canvas_t *c) {
         se_circle(s->view, (int)mx, (int)my, MAX(2, r1/2), 0xFFFFFAEA, 255);
     }
     draw_scene_fx(s, s->view);
-    /* fine grade and scaling to the arcade's 880x550 output */
+    /* bloom, filmic tonemap, colour grade, vignette and grain, then scale up */
+    post_process(s);
     blit_scaled_alpha(c, R(0, 0, SVW, SVH), s->view, 255);
-    blend_rect(c, 0, 0, SVW, SVH, 0xFF192c35, 10);
     draw_hud(s, c);
 }
 
@@ -1461,7 +1817,11 @@ static void sentinel_release(void *data) {
     if (s->a.window) s->a.window->cursor = CURSOR_ARROW;
 }
 static void sentinel_free(void *data) {
-    sen_t *s = data; canvas_free(s->view); canvas_free(s->atlas_img); canvas_free(s->sky_img); kfree(s);
+    sen_t *s = data;
+    canvas_free(s->view); canvas_free(s->atlas_img); canvas_free(s->sky_img);
+    canvas_free(s->bloom_a); canvas_free(s->bloom_b);
+    kfree(s->meshes.raw);
+    kfree(s);
 }
 static const arcade_game_t sentinel_game = {
     .id = ARC_SENTINEL, .width = SVW, .height = SVH, .icon = ICON_FPS, .tick_ms = 30,
@@ -1479,5 +1839,9 @@ static const arcade_game_t sentinel_game = {
 void sentinel_open(void) {
     sen_t *s = kzalloc(sizeof *s); if (!s) return;
     load_art(s);
-    if (!arcade_open(&sentinel_game, s)) { canvas_free(s->atlas_img); canvas_free(s->sky_img); kfree(s); }
+    if (!arcade_open(&sentinel_game, s)) {
+        canvas_free(s->atlas_img); canvas_free(s->sky_img);
+        canvas_free(s->bloom_a); canvas_free(s->bloom_b);
+        kfree(s->meshes.raw); kfree(s);
+    }
 }

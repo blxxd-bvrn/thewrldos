@@ -6,10 +6,11 @@
 
 enum { W_TRI, W_SAW, W_BELL, W_NOISE, W_THUMP, W_SINE };
 typedef struct { uint32_t phase, step; int bend, frames, age, gain, wave, pan; } voice_t;
+#define SND_VOICES 24
 struct arcade_sound {
     int stream, rate, step, remaining;
     uint32_t rnd;
-    voice_t voice[16];
+    voice_t voice[SND_VOICES];
     int16_t echo[3000];
     int tap, resize_countdown;
 };
@@ -27,7 +28,67 @@ static int chromatic(int n) {
     if (shift >= 0) return notes[semi] << MIN(shift, 4);
     return MAX(1, notes[semi] >> MIN(-shift, 5));
 }
+/* Sentinel's original score: a slower, cinematic industrial cue with a sub
+ * drone, four-voice minor pads, pulsing bass, bell arpeggio, sparse lead,
+ * heavy mechanical drums and risers into each four-bar phrase. */
+static void sequence_sentinel(arcade_sound_t *s) {
+    static const int roots[8] = { 33, 33, 29, 31, 33, 36, 31, 29 };
+    static const int chord_min[8][4] = {
+        { 0, 3, 7, 10 }, { 0, 3, 7, 10 }, { 0, 3, 7, 10 }, { 0, 4, 7, 11 },
+        { 0, 3, 7, 10 }, { 0, 4, 7, 12 }, { 0, 3, 7, 11 }, { 0, 3, 7, 10 }
+    };
+    static const int bass_pat[16] = { 0, 0, 12, 0, 0, 7, 0, 0, 0, 0, 12, 0, 7, 0, 10, 0 };
+    static const int lead_notes[16] = { 12, -1, 15, 12, -1, 10, 12, -1, 15, -1, 17, 15, 12, -1, 10, -1 };
+    int i = s->step, k = i % 16, bar = (i / 16) % 8;
+    int spb = s->rate * 15 / 108;
+    s->remaining = spb;
+    s->step = (i + 1) % 128;
+    int root = roots[bar];
+    if (k == 0) {
+        voice(s, 16, W_SINE, chromatic(root - 12), chromatic(root - 12), spb * 16, 1900, 0);
+        for (int j = 0; j < 4; j++) {
+            int f = chromatic(root + 24 + chord_min[bar][j]);
+            voice(s, 17 + j, j == 3 ? W_SAW : W_TRI, f, f, spb * 16, j == 3 ? 520 : 880, (j - 1) * 3);
+        }
+        if (bar == 0 || bar == 4) {
+            int f = chromatic(root + 36 + chord_min[bar][2]);
+            voice(s, 6, W_BELL, f, f, spb * 16, 300, 2);
+        }
+        if (bar == 0 || bar == 4) voice(s, 23, W_BELL, 98, 54, 520, 1600, 0);
+    }
+    if (bass_pat[k] >= 0) {
+        int f = chromatic(root + bass_pat[k]);
+        voice(s, 0, (k == 0 || k == 8) ? W_SAW : W_TRI, f, f, spb * ((k == 0 || k == 8) ? 3 : 2),
+              (k == 0 || k == 8) ? 2550 : 1700, 0);
+    }
+    if ((k % 2 == 0) || (bar & 1)) {
+        int f = chromatic(root + 24 + chord_min[bar][k % 4] + (k >= 8 ? 12 : 0));
+        voice(s, 1 + (k & 1), W_BELL, f, f, spb * 3, (k % 4 == 0) ? 1300 : 950, (k & 1) ? -3 : 3);
+    }
+    if (bar & 1) {
+        int ln = lead_notes[(i + bar * 3) & 15];
+        if (ln >= 0) {
+            int f = chromatic(root + 24 + ln);
+            voice(s, 5, W_SAW, f, f, spb * 6, 720, 2);
+            voice(s, 6, W_BELL, f * 2, f * 2, spb * 5, 340, -2);
+        }
+    }
+    if (k == 0 || k == 3 || k == 8 || k == 11 || (bar >= 4 && k == 14))
+        voice(s, 9, W_THUMP, 132, 32, 165, (k == 0 || k == 8) ? 5000 : 3300, 0);
+    if (k == 4 || k == 12) {
+        voice(s, 10, W_NOISE, 0, 0, 190, 2350, -2);
+        voice(s, 21, W_THUMP, 210, 80, 90, 2400, 0);
+    }
+    if (k == 7 || k == 15) voice(s, 8, W_NOISE, 0, 0, 44, 1000, 3);
+    if (k & 1) voice(s, 22, W_NOISE, 0, 0, 26, 420, (k & 2) ? 2 : -2);
+    if (k == 8 && (bar == 2 || bar == 6)) voice(s, 23, W_BELL, 587, 294, 240, 850, 2);
+    if (k == 8 && (bar == 3 || bar == 7)) {
+        voice(s, 23, W_SAW, 55, 220, spb * 8, 1700, 0);
+        voice(s, 19, W_NOISE, 0, 0, spb * 8, 650, 1);
+    }
+}
 static void sequence(arcade_sound_t *s, int game) {
+    if (game == ARC_SENTINEL) { sequence_sentinel(s); return; }
     static const int roots[][8] = {
         { 36, 39, 41, 36, 44, 39, 41, 43 }, /* Orbit: C minor lift, F, G */
         { 43, 38, 45, 40, 43, 36, 40, 45 }, /* Garden: airy G / D / E */
@@ -155,11 +216,11 @@ void arcade_music(arcade_t *a) {
             if (s->remaining <= 0) sequence(s, a->game->id);
             s->remaining--;
             int left = 0, right = 0, fx = 0;
-            for (int j = 0; j < 16; j++) {
+            for (int j = 0; j < SND_VOICES; j++) {
                 voice_t *v = &s->voice[j];
                 if (v->age >= v->frames) continue;
                 int wave = render(s, v);
-                if (j >= 11) fx += wave;
+                if (j >= 11 && j <= 15) fx += wave;
                 else { left += wave * (8 - v->pan) / 8; right += wave * (8 + v->pan) / 8; }
             }
             int echo = s->echo[s->tap];
