@@ -1961,6 +1961,10 @@ device manager's job is to say what the computer has and which driver runs it.
     tracks (synthesised by `tools/gen_music.py`) and My Videos a short MPEG-1 clip.
 - **Others:** Calculator, Paint (selections with cut/copy/paste, undo/redo, text, airbrush, filled shapes, zoom with a grid, flip/rotate/stretch/canvas size/crop; opens BMP/PNG/JPEG/GIF, saves BMP/PNG), Image Viewer (PNG/JPEG/GIF/BMP), Snake,
   Minesweeper, Pong, WRLD Security Center, Administrative Tools, Properties, Run, About, Setup.
+- **SmartPilotGPT**: a local parody chatbot (ChatGPT's confidence, Copilot's buttons, Cleverbot's
+  vibes). Type a question or press **Think about it**, **Think for me** or **Thoughts so far**:
+  replies stay short, confident and almost entirely made up, with a fake internal monologue panel.
+  No network or account is involved.
 - **Games** (Start > All Programs > Games), all original, mouse or keyboard:
   - **Solitaire**: Klondike with cards drawn by the OS (draw one or three, undo, scoring, a
     clock, best score, double-click to a foundation; arrows + Space to play without a mouse).

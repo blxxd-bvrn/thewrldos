@@ -174,7 +174,9 @@ static void physics(pin_t *p, float dt) {
             }
         }
     }
-    if (p->gate_shut) hit_seg(p, 370, 210, 400, 180, .40f, 0, 0, 0);
+    /* One-way gate: let the launched ball leave the lane upward, and only block it
+     * (or anything coming down from the playfield) on the way back. */
+    if (p->gate_shut && p->vy >= 0) hit_seg(p, 370, 210, 400, 180, .40f, 0, 0, 0);
     for (int i = 0; i < 3; i++) {
         bumper_t *b = &p->bumper[i];
         float dx = p->bx - b->x, dy = p->by - b->y, d = sqrtf_(dx * dx + dy * dy);

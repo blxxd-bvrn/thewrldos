@@ -54,7 +54,7 @@ static WebKitNetworkSession *session;
 static WebKitSettings *wsettings;
 static WebKitWebContext *wctx;
 static tab_t tabs[MAX_TABS];
-static int ntabs, curtab = -1;
+static int ntabs, curtab = -1, shutting_down;
 static char status_text[512] = "Done";
 static char address[1024], search_text[512], find_text[256];
 static char *downloads_dir;
@@ -309,6 +309,7 @@ static void log_tail(const char *why) {
 }
 static void on_crashed(WebKitWebView *v, WebKitWebProcessTerminationReason r, gpointer d) {
     (void)d;
+    if (shutting_down) return;
     log_tail(r == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ? "the page used too much memory"
              : r == WEBKIT_WEB_PROCESS_CRASHED ? "the web process crashed" : "the web process was terminated");
     webkit_web_view_load_alternate_html(v, r == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT
@@ -937,6 +938,7 @@ static void apply_options(void) {
 }
 static gboolean poll_requests(gpointer d) {
     (void)d;
+    if (shutting_down) return G_SOURCE_REMOVE;
     if (!request_file) return G_SOURCE_REMOVE;
     char *text = NULL; gsize len = 0;
     if (!g_file_get_contents(request_file, &text, &len, NULL) || !len) { g_free(text); dl_tick(); return G_SOURCE_CONTINUE; }
@@ -1062,10 +1064,27 @@ int main(int argc, char **argv) {
             if (n > 0) for (int i = 0; i < (int)(n / sizeof ev[0]); i++) window_event(&ev[i]);
         }
     }
-    for (int i = 0; i < ntabs; i++) { g_object_unref(tabs[i].view); free(tabs[i].pixels); }
+    /* Close the WebKit engine deliberately: terminate the web processes, drain
+     * pending IPC, drop every view and the context/session/display references,
+     * and drain once more. Merely returning from main can leave WebKit's helper
+     * processes and their shared buffers alive for a while. */
+    shutting_down = 1;
+    for (int i = 0; i < ntabs; i++) if (tabs[i].view) webkit_web_view_terminate_web_process(tabs[i].view);
+    for (int i = 0; i < 16; i++) if (!g_main_context_iteration(NULL, FALSE)) break;
+    for (int i = 0; i < ntabs; i++) {
+        if (tabs[i].view) { g_object_unref(tabs[i].view); tabs[i].view = NULL; }
+        free(tabs[i].pixels); tabs[i].pixels = NULL;
+    }
+    ntabs = 0; curtab = -1;
     for (int i = 0; i < MAX_DL; i++) if (downloads[i].used) dl_release(&downloads[i]);
-    if (display) g_object_unref(display);
-    g_free(downloads_dir); g_free(home_uri);
+    for (int i = 0; i < 16; i++) if (!g_main_context_iteration(NULL, FALSE)) break;
+    if (wctx) { g_object_unref(wctx); wctx = NULL; }
+    if (session) { g_object_unref(session); session = NULL; }
+    if (wsettings) { g_object_unref(wsettings); wsettings = NULL; }
+    if (display) { g_object_unref(display); display = NULL; }
+    for (int i = 0; i < 16; i++) if (!g_main_context_iteration(NULL, FALSE)) break;
+    g_free(default_ua); default_ua = NULL;
+    g_free(downloads_dir); downloads_dir = NULL; g_free(home_uri); home_uri = NULL;
     close(winfd);
     return 0;
 }

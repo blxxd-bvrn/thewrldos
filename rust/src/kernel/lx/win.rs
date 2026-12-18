@@ -71,6 +71,7 @@ extern "C" {
     fn clip_set_text(s: *const c_char);
     fn clip_text() -> *const c_char;
     fn clip_gen() -> u32;
+    fn keyboard_mods() -> c_int;
     static SCREEN_W: c_int;
     static SCREEN_H: c_int;
 }
@@ -180,12 +181,15 @@ fn button(btn: c_int) -> u32 { (if btn == MB_LEFT { 1 } else if btn == MB_RIGHT 
 unsafe extern "C" fn win_mouse(w: *mut Window, ty: c_int, x: c_int, y: c_int, btn: c_int) {
     let lw = (*w).data as *mut LxWin;
     if lw.is_null() { return; }
+    /* A click made while keyboard modifiers are held reports those modifiers to the
+     * page (Ctrl+click, Shift+click, ...), just as a real compositor would. */
+    let mods = keyboard_mods() as u32;
     match ty {
-        ME_MOVE => push(lw, WEV_MOTION, x, y, 0, 0, 0),
-        ME_DOWN | ME_DBLCLICK => push(lw, WEV_BUTTON_DOWN, x, y, button(btn), 0, 0),
-        ME_UP => push(lw, WEV_BUTTON_UP, x, y, button(btn), 0, 0),
-        ME_WHEEL => push(lw, WEV_WHEEL, x, y, btn as u32, 0, 0),
-        ME_LEAVE => push(lw, WEV_LEAVE, 0, 0, 0, 0, 0),
+        ME_MOVE => push(lw, WEV_MOTION, x, y, 0, 0, mods),
+        ME_DOWN | ME_DBLCLICK => push(lw, WEV_BUTTON_DOWN, x, y, button(btn), 0, mods),
+        ME_UP => push(lw, WEV_BUTTON_UP, x, y, button(btn), 0, mods),
+        ME_WHEEL => push(lw, WEV_WHEEL, x, y, btn as u32, 0, mods),
+        ME_LEAVE => push(lw, WEV_LEAVE, 0, 0, 0, 0, mods),
         _ => {}
     }
 }

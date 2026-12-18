@@ -559,6 +559,8 @@ unsafe fn proc_free(p: *mut LxProc) {
     (*p).vm_borrowed = false;
     lxlog!("linux: pid {} ended ({})", (*p).pid, (*p).exit_code);
     zfree(p);
+    /* Return the page pool to the kernel heap when this was the last Linux process. */
+    super::mem::pmm_trim();
 }
 
 /// A process dying by a signal whose default action is to stop, with nothing written to standard

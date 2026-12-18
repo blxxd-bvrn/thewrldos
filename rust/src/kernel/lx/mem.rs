@@ -24,6 +24,11 @@ struct FreePg { next: *mut FreePg }
 static mut FREE_LIST: *mut FreePg = null_mut();
 static mut USED: u32 = 0;
 static mut TOTAL: u32 = 0;
+/* Heap blocks that back the page pool (2 MiB, or 256 KiB at the fallback). They are
+ * recorded so the whole pool can be returned to the kernel once the last Linux
+ * process has gone: closing a web browser should not leave its 100+ MB resident. */
+struct PmmChunk { base: *mut u8, next: *mut PmmChunk }
+static mut CHUNKS: *mut PmmChunk = null_mut();
 
 unsafe fn add_pages(c: *mut u8, bytes: usize) {
     let mut o = 0;
@@ -44,6 +49,8 @@ pub unsafe fn pmm_alloc() -> *mut u8 {
         if c.is_null() { c = kmalloc_aligned(CHUNK, 4096) as *mut u8; bytes = CHUNK; }
         if c.is_null() { c = kmalloc_aligned(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
         if c.is_null() { return null_mut(); }
+        let ci = kmalloc(core::mem::size_of::<PmmChunk>()) as *mut PmmChunk;
+        if !ci.is_null() { (*ci).base = c; (*ci).next = CHUNKS; CHUNKS = ci; }
         add_pages(c, bytes);
     }
     let p = FREE_LIST;
@@ -66,6 +73,19 @@ pub unsafe fn pmm_free(p: *mut u8) {
     USED = USED.wrapping_sub(1);
 }
 pub fn pmm_used_pages() -> u32 { unsafe { USED } }
+/// Hand every pooled chunk back to the kernel heap when no pooled page is in use.
+/// Called when a Linux process exits; it is a no-op while any other process lives.
+pub unsafe fn pmm_trim() {
+    if USED != 0 || FREE_LIST.is_null() { return; }
+    FREE_LIST = null_mut(); TOTAL = 0;
+    let mut c = CHUNKS; CHUNKS = null_mut();
+    while !c.is_null() {
+        let n = (*c).next;
+        super::kfree_aligned((*c).base as *mut c_void);
+        kfree(c as *mut c_void);
+        c = n;
+    }
+}
 extern "C" {
     fn mm_phys_total() -> u64;
     fn mm_used() -> u64;
@@ -304,12 +324,13 @@ unsafe fn free_tables(t: *mut u64, level: i32) {
         if level > 1 { free_tables(addr(e) as *mut u64, level - 1); }
         else if e & PTE_SHARED == 0 { pmm_free(addr(e) as *mut u8); }
     }
-    pmm_free(t as *mut u8);
+    /* Page tables come from pte_page() (kmalloc_aligned_low), not the page pool. */
+    super::kfree_aligned(t as *mut c_void);
 }
 pub unsafe fn uvm_free(vm: *mut Uvm) {
     if vm.is_null() { return; }
     for i in 1..256 { let e = *(*vm).pml4.add(i); if e & PTE_P != 0 { free_tables(addr(e) as *mut u64, 3); } }
-    pmm_free((*vm).pml4 as *mut u8);
+    super::kfree_aligned((*vm).pml4 as *mut c_void);
     while !(*vm).vmas.is_null() {
         let v = (*vm).vmas;
         let n = (*v).next;

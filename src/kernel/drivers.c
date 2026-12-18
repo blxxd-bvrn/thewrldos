@@ -335,13 +335,18 @@ void keyboard_scancode(uint8_t code) { kb_byte(code); }
  * poll, in case an interrupt is ever lost) drain it, routing each byte by the
  * "mouse data" status bit. */
 static void ps2_service(void) {
-    for (int i = 0; i < 32; i++) {
+    /* Keyboard and mouse share one output buffer. Drain it with interrupts
+     * off so a byte cannot be taken by the other IRQ between the status read
+     * and the data read when both devices report at the same time. */
+    uintptr_t f = irq_save();
+    for (int i = 0; i < 64; i++) {
         uint8_t st = inb(0x64);
         if (!(st & 1)) break;
         if ((st & 0x20) && !ps2_ready) break;   /* mouse_init is reading its replies */
         uint8_t b = inb(0x60);
         if (st & 0x20) mouse_byte(b); else kb_byte(b);
     }
+    irq_restore(f);
 }
 static void mouse_irq(regs_t *r) { (void)r; ps2_service(); }
 void ps2_poll(void) { if (ps2_ready) ps2_service(); }
@@ -351,7 +356,7 @@ void mouse_init(int w, int h) {
     ps2_wait_write(); outb(0x64, 0xA8);
     ps2_wait_write(); outb(0x64, 0x20);
     ps2_wait_read(); uint8_t cfg = inb(0x60);
-    cfg |= 2; cfg &= ~0x20;
+    cfg |= 3; cfg &= ~0x30;                        /* IRQ1 + IRQ12, both port clocks running */
     ps2_wait_write(); outb(0x64, 0x60);
     ps2_wait_write(); outb(0x60, cfg);
     mouse_write(0xF6); mouse_read();

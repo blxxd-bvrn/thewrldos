@@ -55,7 +55,7 @@ bool audio_muted;
 static struct { int nid, devtype, dac; bool digital; } hda_pins[MAX_PINS];
 static int hda_npins, hda_cad;
 static int hda_dacs[8], hda_ndacs, hda_afg, hda_bits = 16;   /* for a change of format */
-static bool hda_digital;
+static bool hda_digital, hda_probe_digital;
 static uint32_t *hda_bdl;
 static struct { char name[56]; int kind, pin, devtype; } eps[MAX_EP];
 static int neps, ep_sel;
@@ -129,7 +129,7 @@ static uint32_t hda_cmd(int cad, int nid, uint32_t verb_payload) {
  */
 static uint32_t param(int cad, int nid, int p) { return hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_PARAMETERS, p)); }
 
-typedef struct { uint32_t caps; uint8_t type; uint8_t nconn; uint8_t conn[16]; } widget_t;
+typedef struct { uint32_t caps; uint8_t type; uint8_t nconn; uint16_t conn[32]; } widget_t;
 static widget_t wg[128];
 static int wstart, wcount;
 static widget_t *W(int nid) { return nid >= wstart && nid < wstart + wcount ? &wg[nid - wstart] : NULL; }
@@ -198,11 +198,29 @@ static int route_out(int cad, int afg, int *dacs, int *pins_out, bool *digital_o
         w->caps = param(cad, nid, 0x09); w->type = (w->caps >> 20) & 0xF;
         uint32_t cl = param(cad, nid, 0x0E); int n = cl & 0x7F; bool lng = cl & 0x80;
         w->nconn = 0;
-        if ((w->caps & (1 << 8)) && n && !lng)
-            for (int o = 0; o < n && w->nconn < 16; o += 4) {
-                uint32_t e = hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_CONNECTION_LIST, o));
-                for (int b = 0; b < 4 && o + b < n && w->nconn < 16; b++) w->conn[w->nconn++] = (e >> (8 * b)) & 0xFF;
+        if ((w->caps & (1 << 8)) && n) {
+            if (lng) {
+                /* Long-form lists (more than 127 nodes): two 16-bit entries per
+                 * response; bit 15 marks the end of a range. */
+                for (int o = 0; o < n && w->nconn < 32; o += 2) {
+                    uint32_t e = hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_CONNECTION_LIST, o));
+                    for (int b = 0; b < 2 && o + b < n && w->nconn < 32; b++) {
+                        uint16_t v = (uint16_t)(e >> (16 * b));
+                        if (v & 0x8000) continue;
+                        w->conn[w->nconn++] = v & 0x7FFFu;
+                    }
+                }
+            } else {
+                for (int o = 0; o < n && w->nconn < 32; o += 4) {
+                    uint32_t e = hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_CONNECTION_LIST, o));
+                    for (int b = 0; b < 4 && o + b < n && w->nconn < 32; b++) {
+                        int v = (e >> (8 * b)) & 0xFF;
+                        if (v & 0x80) continue;
+                        w->conn[w->nconn++] = (uint16_t)v;
+                    }
+                }
             }
+        }
         if (w->caps & (1 << 10)) hda_cmd(cad, nid, hda_verb_set_power(nid, HDA_POWER_D0));   /* widgets with power control: D0 */
     }
     int ndacs = 0, pins = 0;
@@ -389,22 +407,29 @@ static const char *hda_vendor(uint32_t vid) {
     case 0x11d4: return "Analog Devices";
     case 0x1106: return "VIA";
     case 0x1039: return "SiS";
+    case 0x1022: return "AMD";
+    case 0x1013: return "Cirrus Logic";
+    case 0x13f6: return "C-Media";
     case 0x1af4: return "QEMU";
     default: return "codec";
     }
 }
 static bool hda_init(pci_dev_t *p) {
-    uint32_t cmd = pci_cfg_read(p->bus, p->dev, p->fn, 0x04);
-    pci_cfg_write(p->bus, p->dev, p->fn, 0x04, (cmd & 0xFFFF) | 0x06);
+    pci_enable(p, false, true);                              /* memory space + bus master, no INTx */
     if (p->vendor != 0x1002 && p->vendor != 0x1022) {        /* TCSEL = TC0 (as Linux does; avoids static on some codecs) */
         uint32_t v = pci_cfg_read(p->bus, p->dev, p->fn, 0x44);
         pci_cfg_write(p->bus, p->dev, p->fn, 0x44, v & ~7u);
     }
-    uint32_t bar = pci_cfg_read(p->bus, p->dev, p->fn, 0x10) & ~0xFu;
-    if (!bar) return false;
-    paging_set_uncached(bar);
+    bool is_io = false;
+    uint64_t phys = pci_bar64(p, 0, &is_io);
+    if (!phys || is_io) return false;
+    uintptr_t bar;
+    if (phys > 0xFFFFFFFFull) {                              /* 64-bit BAR above 4 GiB: map it explicitly */
+        bar = paging_map_mmio(phys, 0x4000);
+        if (!bar) { strlcpy(hda_why, "HDA BAR could not be mapped", sizeof hda_why); return false; }
+    } else { bar = (uintptr_t)phys; paging_set_uncached(bar); }
     hda = (volatile uint8_t *)(uintptr_t)bar;
-    hda_diag[0] = 0;
+    hda_diag[0] = 0; hda_dead = false; use_immediate = false; hda_npins = 0; hda_digital = false; hda_probe_digital = false;
     diag("controller %04x:%04x\n", p->vendor, p->device);
     /* controller reset */
     R8(0x4C) = 0; R8(0x5C) = 0;                              /* stop the rings before resetting */
@@ -414,12 +439,13 @@ static bool hda_init(pci_dev_t *p) {
     R32(0x08) |= 1;
     for (int i = 0; i < 1000 && !(R32(0x08) & 1); i++) spin(10);
     uint16_t codecs = 0;
-    for (int t = 0; t < 10 && !(codecs = R16(0x0E)); t++) sleep_ms(10);   /* codecs report in within ~1 ms; allow 100 */
+    for (int t = 0; t < 50 && !(codecs = R16(0x0E)); t++) sleep_ms(10);   /* codecs report in within ~1 ms; allow 500 */
     if (!codecs) { strlcpy(hda_why, "HDA controller found, no codec answered", sizeof hda_why); klog("hda: no codec found"); return false; }
     R32(0x20) = 0;                                          /* no interrupts: we poll */
     /* CORB / RIRB rings */
-    corb = kmalloc_aligned(1024, 128); memset(corb, 0, 1024);
-    rirb = kmalloc_aligned(2048, 128); memset(rirb, 0, 2048);
+    corb = kmalloc_aligned_low(1024, 128); rirb = kmalloc_aligned_low(2048, 128);
+    if (!corb || !rirb) { strlcpy(hda_why, "not enough low memory for HDA rings", sizeof hda_why); return false; }
+    memset(corb, 0, 1024); memset(rirb, 0, 2048);
     spin(100);
     R32(0x40) = (uint32_t)(uintptr_t)corb; R32(0x44) = 0;
     R8(0x4E) = (R8(0x4E) & 0xF0) | 2;
@@ -445,24 +471,28 @@ static bool hda_init(pci_dev_t *p) {
     bool chosen_digital = false;
     uint32_t vid = 0;
     bool queried = false;
-    for (int c = 0; c < 15 && !ndacs; c++) {
-        if (!(codecs & (1 << c))) continue;
-        uint32_t v = param(c, 0, 0x00);
-        if (!queried) {
-            queried = true;
-            if (v == 0xFFFFFFFF || !v) {                     /* rings answer nonsense: immediate commands */
-                R8(0x4C) = 0; R8(0x5C) = 0; use_immediate = true; hda_dead = false;
-                v = param(c, 0, 0x00);
+    /* Prefer an analog output on any codec/function group; accept an HDMI/DP
+     * converter only when the whole controller has no analog codec. */
+    for (int want_digital = 0; want_digital < 2 && !ndacs; want_digital++) {
+        for (int c = 0; c < 15 && !ndacs; c++) {
+            if (!(codecs & (1 << c))) continue;
+            uint32_t v = param(c, 0, 0x00);
+            if (!queried) {
+                queried = true;
+                if (v == 0xFFFFFFFF || !v) {                 /* rings answer nonsense: immediate commands */
+                    R8(0x4C) = 0; R8(0x5C) = 0; use_immediate = true; hda_dead = false;
+                    v = param(c, 0, 0x00);
+                }
             }
-        }
-        if (hda_dead || !v || v == 0xFFFFFFFF) continue;
-        diag("codec %d: %08x, %s commands\n", c, v, use_immediate ? "immediate" : "CORB/RIRB");
-        uint32_t sub = param(c, 0, 0x04);
-        for (int n = (sub >> 16) & 0xFF, k = 0; k < (int)(sub & 0xFF); k++, n++) {
-            if ((param(c, n, 0x05) & 0xFF) != 1) continue;   /* audio function group */
-            bool digital = false;
-            int nd = route_out(c, n, dacs, &pins, &digital);
-            if (nd) { ndacs = nd; cad = c; afg = n; vid = v; chosen_digital = digital; break; }
+            if (hda_dead || !v || v == 0xFFFFFFFF) continue;
+            if (!want_digital) diag("codec %d: %08x, %s commands\n", c, v, use_immediate ? "immediate" : "CORB/RIRB");
+            uint32_t sub = param(c, 0, 0x04);
+            for (int n = (sub >> 16) & 0xFF, k = 0; k < (int)(sub & 0xFF); k++, n++) {
+                if ((param(c, n, 0x05) & 0xFF) != 1) continue;   /* audio function group */
+                bool digital = false;
+                int nd = route_out(c, n, dacs, &pins, &digital);
+                if (nd && digital == (want_digital != 0)) { ndacs = nd; cad = c; afg = n; vid = v; chosen_digital = digital; break; }
+            }
         }
     }
     if (!ndacs) {
@@ -478,6 +508,7 @@ static bool hda_init(pci_dev_t *p) {
         klog("hda: no codec with an analog output converter (%s)", ids[0] ? ids : "none");
         return false;
     }
+    hda_probe_digital = chosen_digital; hda_why[0] = 0;
     diag("using codec %d, function group %d: %d DAC(s), %d pin(s)\n", cad, afg, ndacs, pins);
     klog("hda: %s %08x codec on %04x:%04x", hda_vendor(vid), vid, p->vendor, p->device);
     if ((vid >> 16) == 0x10de) klog("hda: NVIDIA display audio codec %08x", vid);
@@ -494,8 +525,10 @@ static bool hda_init(pci_dev_t *p) {
     if (!oss) { strlcpy(hda_why, "HDA controller has no output streams", sizeof hda_why); klog("hda: no output streams"); return false; }
     sd = 0x80 + iss * 0x20;
     sd_index = iss;
-    hda_bdl = kmalloc_aligned(NBUF * 16, 128);
-    posbuf = kmalloc_aligned(256, 128); memset((void *)posbuf, 0, 256);
+    hda_bdl = kmalloc_aligned_low(NBUF * 16, 128);
+    posbuf = kmalloc_aligned_low(256, 128);
+    if (!hda_bdl || !posbuf) { strlcpy(hda_why, "not enough low memory for HDA DMA", sizeof hda_why); return false; }
+    memset((void *)posbuf, 0, 256);
     R32(0x74) = 0; R32(0x70) = (uint32_t)(uintptr_t)posbuf | 1;   /* DMA position buffer on */
     hda_stream_start(0x0011);
     if (chosen_digital) hda_digital_start(cad, true);
@@ -555,7 +588,8 @@ static bool ac97_init(pci_dev_t *p) {
     if (inw(nam + 0x28) & 1) { outw(nam + 0x2A, inw(nam + 0x2A) | 1); outw(nam + 0x2C, RATE); }   /* variable rate: pin to 48 kHz */
     outb(nabm + 0x1B, 0x02);                                 /* reset PCM-out box */
     for (int i = 0; i < 1000 && (inb(nabm + 0x1B) & 2); i++) io_wait();
-    ac_bdl = kmalloc_aligned(NBUF * 8, 8);
+    ac_bdl = kmalloc_aligned_low(NBUF * 8, 8);
+    if (!ac_bdl) return false;
     for (int i = 0; i < NBUF; i++) { ac_bdl[i * 2] = (uint32_t)(uintptr_t)(ring + i * BUFFRAMES * 2); ac_bdl[i * 2 + 1] = BUFFRAMES * 2; }
     outl(nabm + 0x10, (uint32_t)(uintptr_t)ac_bdl);
     static const struct { uint16_t v; const char *n; } vn[] = { { 0x8086, "Intel" }, { 0x10DE, "nVidia nForce" }, { 0x1022, "AMD" }, { 0x1039, "SiS" } };
@@ -905,7 +939,8 @@ static bool via_init(pci_dev_t *p) {
     if (via_codec_rd(0x26) == 0xFFFF) { klog("via: the AC'97 codec does not answer"); return false; }
     via_codec_wr(0x02, 0x0000); via_codec_wr(0x04, 0x0000); via_codec_wr(0x18, 0x0808);
     if (via_codec_rd(0x28) & 1) { via_codec_wr(0x2A, via_codec_rd(0x2A) | 1); via_codec_wr(0x2C, RATE); }
-    via_tbl = kmalloc_aligned(NBUF * 8, 8);
+    via_tbl = kmalloc_aligned_low(NBUF * 8, 8);
+    if (!via_tbl) return false;
     for (int i = 0; i < NBUF; i++) {
         via_tbl[i * 2] = (uint32_t)(uintptr_t)(ring + i * BUFFRAMES * 2);
         via_tbl[i * 2 + 1] = BUFBYTES | (i == NBUF - 1 ? 0x80000000u : 0);    /* EOL on the last: loop */
@@ -1418,7 +1453,7 @@ void audio_disable(const char *why) {
 static bool hda_match(const pci_dev_t *p) { return p->cls == 0x04 && p->sub == 0x03; }
 static bool es1370_match(const pci_dev_t *p) { return p->vendor == 0x1274 && p->device == 0x5000; }
 static bool es1371_match(const pci_dev_t *p) { return (p->vendor == 0x1274 && (p->device == 0x1371 || p->device == 0x5880)) || (p->vendor == 0x1102 && p->device == 0x8938); }
-static bool ac97_match(const pci_dev_t *p) { return p->cls == 0x04 && p->sub == 0x01 && !es1370_match(p) && !es1371_match(p) && (p->vendor == 0x8086 || p->vendor == 0x10DE || p->vendor == 0x1022 || p->vendor == 0x1039); }
+static bool ac97_match(const pci_dev_t *p) { return p->cls == 0x04 && p->sub == 0x01 && !es1370_match(p) && !es1371_match(p) && !via_match(p) && !cm_match(p); }
 DRIVER_PCI(drv_hda, "hdaudio", "High Definition Audio (Intel, AMD, NVIDIA, VIA, SiS)", DC_SOUND, hda_match);
 DRIVER_PCI(drv_ac97, "ac97", "AC'97 audio (Intel ICH, nVidia, AMD, SiS)", DC_SOUND, ac97_match);
 DRIVER_PCI(drv_es1370, "es1370", "Ensoniq AudioPCI ES1370", DC_SOUND, es1370_match);
@@ -1429,61 +1464,73 @@ DRIVER_PCI(drv_vsnd, "viosnd", "VirtIO sound device", DC_SOUND, vsnd_match);
 
 void audio_init(void) {
     pci_dev_t *devs; int n = pci_list(&devs);
-    ring = kmalloc_aligned(RING_ALLOC, 128);
+    /* Every controller in this file addresses its buffers with 32-bit DMA
+     * addresses (the ring itself for the older cards, BDL entries for HDA).
+     * Allocate low so a machine with more than 4 GiB RAM never hands them a
+     * buffer the device cannot reach. */
+    ring = kmalloc_aligned_low(RING_ALLOC, 128);
+    if (!ring) ring = kmalloc_aligned(RING_ALLOC, 128);
+    if (!ring) { klog("audio: no memory for the mixer ring"); return; }
     memset(ring, 0, RING_ALLOC);
     ring_bps = 2;
     /* Probe the PCI cards even when a USB audio device is already playing, so
      * that the card is there to go back to when the USB one is unplugged. */
     bool usb_was = dev == DEV_USB;
     if (usb_was) dev = DEV_NONE;
+    pci_dev_t *hda_digital = NULL;
+    bool physical = false;
     /* Motherboard HDA controllers (Intel/AMD/VIA/SiS) are normally on bus 0;
-     * GPUs with display audio sit above it. Probe bus 0 first so a laptop or
-     * desktop with both gets the analog codec rather than HDMI. */
+     * GPUs with display audio sit above it. Try bus 0 first, and try every
+     * controller for an analog codec before settling for HDMI/DP audio. */
     for (int pass = 0; pass < 2 && !dev; pass++)
         for (int i = 0; i < n && !dev; i++) {
             pci_dev_t *d = &devs[i];
             if (!hda_match(d)) continue;
             if ((d->bus == 0) != (pass == 0)) continue;
-            if (hda_init(d)) { dev = DEV_HDA; dev_claim(d, &drv_hda, "High Definition Audio controller"); }
+            if (!hda_init(d)) continue;
+            if (!hda_probe_digital) {
+                dev = DEV_HDA; physical = true;
+                dev_claim(d, &drv_hda, "High Definition Audio controller");
+            } else if (!hda_digital) hda_digital = d;      /* keep as fallback, keep looking for analog */
         }
     for (int i = 0; i < n && !dev; i++) {
         pci_dev_t *d = &devs[i];
-        if (es1370_match(d)) { if (es1370_init(d)) { dev = DEV_ES1370; dev_claim(d, &drv_es1370, "Ensoniq AudioPCI (ES1370)"); } }
-        else if (es1371_match(d)) { if (es1371_init(d)) { dev = DEV_ES1371; dev_claim(d, &drv_es1371, "Creative AudioPCI (ES1371/ES1373)"); } }
-        else if (ac97_match(d) && ac97_init(d)) { dev = DEV_AC97; dev_claim(d, &drv_ac97, "AC'97 audio controller"); }
-        else if (via_match(d) && via_init(d)) { dev = DEV_VIA; dev_claim(d, &drv_via, devname); }
-        else if (cm_match(d) && cm_init(d)) { dev = DEV_CMI; dev_claim(d, &drv_cmi, devname); }
-        else if (vsnd_match(d) && vsnd_init(d)) { dev = DEV_VIRTIO; dev_claim(d, &drv_vsnd, devname); }
+        if (es1370_match(d)) { if (es1370_init(d)) { dev = DEV_ES1370; physical = true; dev_claim(d, &drv_es1370, "Ensoniq AudioPCI (ES1370)"); } }
+        else if (es1371_match(d)) { if (es1371_init(d)) { dev = DEV_ES1371; physical = true; dev_claim(d, &drv_es1371, "Creative AudioPCI (ES1371/ES1373)"); } }
+        else if (ac97_match(d) && ac97_init(d)) { dev = DEV_AC97; physical = true; dev_claim(d, &drv_ac97, "AC'97 audio controller"); }
+        else if (via_match(d) && via_init(d)) { dev = DEV_VIA; physical = true; dev_claim(d, &drv_via, devname); }
+        else if (cm_match(d) && cm_init(d)) { dev = DEV_CMI; physical = true; dev_claim(d, &drv_cmi, devname); }
+        else if (vsnd_match(d) && vsnd_init(d)) { dev = DEV_VIRTIO; physical = true; dev_claim(d, &drv_vsnd, devname); }
     }
-    if (!dev && sb16_init()) dev = DEV_SB16;            /* ISA: probed last */
-    if (!dev && wss_init()) dev = DEV_WSS;
-    card_found = dev != DEV_NONE;
-    probed = true;
-    if (usb_was && dev != DEV_HDA) {                    /* USB was the output; a non-HDA card wins */
-        if (dev) { dev_other = dev; other_rate = out_rate; strlcpy(other_name, devname, sizeof other_name); }
-        dev = DEV_USB;
-        out_rate = usb_card_rate;
-        strlcpy(devname, usb_card_name, sizeof devname);
+    if (!dev && sb16_init()) { dev = DEV_SB16; physical = true; }   /* ISA: probed last */
+    if (!dev && wss_init()) { dev = DEV_WSS; physical = true; }
+    /* A USB device that was already playing stays the active output when a
+     * non-HDA card turns up; the card remains selectable in the Sound page. */
+    if (usb_was && dev != DEV_NONE && dev != DEV_HDA) {
+        dev_other = dev; other_rate = out_rate; strlcpy(other_name, devname, sizeof other_name);
+        dev = DEV_USB; out_rate = usb_card_rate; strlcpy(devname, usb_card_name, sizeof devname);
     } else if (!dev && usb_card) {
-        dev = DEV_USB;
-        out_rate = usb_card_rate;
-        strlcpy(devname, usb_card_name, sizeof devname);
+        dev = DEV_USB; out_rate = usb_card_rate; strlcpy(devname, usb_card_name, sizeof devname);
     }
-    /* If no PCI sound card found, wait for USB audio (up to 4 seconds).
-     * USB enumeration is asynchronous and the audio device may not be ready yet. */
-    if (!dev && !card_found) {
+    /* If nothing physical was found, wait for USB audio (up to 4 seconds):
+     * USB enumeration is asynchronous and may finish after the PCI scan. */
+    if (!dev && !physical && !hda_digital) {
         klog("audio: no PCI sound card; waiting for USB audio...");
         for (int i = 0; i < 40 && !usb_card; i++) { sleep_ms(100); }
         if (usb_card) {
-            dev = DEV_USB;
-            out_rate = usb_card_rate;
-            strlcpy(devname, usb_card_name, sizeof devname);
-            card_found = true;
+            dev = DEV_USB; out_rate = usb_card_rate; strlcpy(devname, usb_card_name, sizeof devname);
             klog("audio: USB audio detected: %s", devname);
         }
     }
-    /* HD Audio is the default: when one was found, it stays the output even
-     * if a USB audio device is plugged in; USB remains selectable in Sound. */
+    /* Settle for HDMI/DP audio only after analog PCI, ISA and USB options. */
+    if (!dev && hda_digital) {
+        if (hda_init(hda_digital)) {
+            dev = DEV_HDA; physical = true;
+            dev_claim(hda_digital, &drv_hda, "High Definition Audio controller");
+        }
+    }
+    card_found = physical;
+    probed = true;
     if (!dev) { klog("audio: no supported sound device (HD Audio, AC'97, VIA, C-Media, AudioPCI, VirtIO, Sound Blaster 16, Windows Sound System or USB audio)"); return; }
     if (dev == DEV_USB && !card_found) vhda_start(out_rate);
     else vhda_stop();
