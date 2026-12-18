@@ -2,6 +2,7 @@
  * table coordinates; the art is a blackglass illustration plus sprites and
  * a side instrument panel. Hold Space to pull the spring, Z / and / to flip. */
 #include "arcade.h"
+#include "audio.h"
 
 #define PW 700
 #define PH 640
@@ -21,8 +22,16 @@ typedef struct { float x, y, vx, vy, life, max, size; uint32_t color; int kind; 
 typedef struct { float x, y; int life; char text[24]; uint32_t color; } popup_t;
 typedef struct { float x, y, life; int frame; } trail_t;
 
+enum { PA_MUSIC, PA_SELECT, PA_START, PA_FLIP0, PA_FLIP1, PA_LAUNCH, PA_SLING,
+       PA_BUMP0, PA_BUMP1, PA_BUMP2, PA_BUMP3, PA_LANE, PA_DRAIN, PA_EXTRA, PA_OVER, PA_COUNT };
+typedef struct {
+    sound_t *snd[PA_COUNT];
+    int music_voice, rate;
+    bool loaded, flip_left_last;
+} pin_audio_t;
 typedef struct {
     arcade_t a;
+    pin_audio_t audio;
     wall_t walls[72]; int nwalls;
     float bx, by, vx, vy, trailx[12], traily[12];
     int ntrail, trail_head;
@@ -42,6 +51,78 @@ typedef struct {
 } pin_t;
 
 static int rnd(pin_t *p) { p->rng ^= p->rng << 13; p->rng ^= p->rng >> 17; p->rng ^= p->rng << 5; return p->rng & 0x7FFFFFFF; }
+
+/* ---------------- Orbit Pinball's own HD soundtrack and effects ---------------- */
+static const char *const pa_files[PA_COUNT] = {
+    "pinball-music.mp3", "pinball-select.wav", "pinball-start.wav",
+    "pinball-flip.wav", "pinball-flip2.wav", "pinball-launch.wav", "pinball-sling.wav",
+    "pinball-bump0.wav", "pinball-bump1.wav", "pinball-bump2.wav", "pinball-bump3.wav",
+    "pinball-lane.wav", "pinball-drain.wav", "pinball-extra.wav", "pinball-over.wav"
+};
+static sound_t *pa_load_sound(const char *name) {
+    char path[128], err[64];
+    snprintf(path, sizeof path, "C:\\WRLD\\Arcade\\Audio\\%s", name);
+    uint32_t len = 0;
+    uint8_t *data = vfs_read_file(path, &len);
+    if (!data) return NULL;
+    sound_t *snd = sound_load(data, len, NULL, err, sizeof err);
+    kfree(data);
+    return snd;
+}
+static void pa_audio_stop(pin_t *p) {
+    if (p->audio.snd[PA_MUSIC] && p->audio.music_voice >= 0)
+        audio_voice_stop(p->audio.music_voice, p->audio.snd[PA_MUSIC]);
+    p->audio.music_voice = -1;
+}
+static void pa_audio_clear(pin_t *p) {
+    pa_audio_stop(p);
+    for (int i = 0; i < PA_COUNT; i++) {
+        if (p->audio.snd[i]) sound_free(p->audio.snd[i]);
+        p->audio.snd[i] = NULL;
+    }
+    p->audio.loaded = false; p->audio.rate = 0;
+}
+static void pa_audio_ensure(pin_t *p) {
+    if (!audio_present()) return;
+    pin_audio_t *au = &p->audio;
+    if (au->loaded && au->rate == audio_rate()) return;
+    pa_audio_clear(p);
+    for (int i = 0; i < PA_COUNT; i++) au->snd[i] = pa_load_sound(pa_files[i]);
+    au->music_voice = -1; au->rate = audio_rate(); au->loaded = true;
+}
+static void pa_sfx(pin_t *p, int id, int level) {
+    pa_audio_ensure(p);
+    pin_audio_t *au = &p->audio;
+    if (!au->loaded || id < 0 || id >= PA_COUNT || !au->snd[id]) return;
+    int gain = p->a.effects * 25 * level / 100;
+    if (gain > 0) audio_play_volume(au->snd[id], gain);
+}
+static void pa_audio_tick(pin_t *p, int ms) {
+    (void)ms;
+    if (!audio_present()) { pa_audio_stop(p); return; }
+    pa_audio_ensure(p);
+    pin_audio_t *au = &p->audio;
+    sound_t *mus = au->snd[PA_MUSIC];
+    if (!mus) return;
+    int gain = p->a.music * 25;
+    if (p->a.mode == ARC_PAUSE) gain = gain * 45 / 100;
+    if (gain <= 0) { pa_audio_stop(p); return; }
+    if (au->music_voice < 0 || !audio_voice_active(au->music_voice, mus))
+        au->music_voice = audio_play_volume(mus, gain);
+    else
+        audio_voice_volume(au->music_voice, mus, gain);
+}
+static void pa_audio_event(void *data, int event) {
+    pin_t *p = data;
+    switch (event) {
+    case ARC_SFX_SELECT: pa_sfx(p, PA_SELECT, 85); break;
+    case ARC_SFX_START: pa_sfx(p, PA_START, 95); break;
+    case ARC_SFX_FAIL: pa_sfx(p, PA_OVER, 85); break;
+    case ARC_SFX_SUCCESS: pa_sfx(p, PA_EXTRA, 95); break;
+    }
+}
+static void pa_audio_tick_cb(void *data, int ms) { pa_audio_tick(data, ms); }
+static void pa_audio_stop_cb(void *data) { pa_audio_stop(data); }
 static void add_wall(pin_t *p, float x0, float y0, float x1, float y1, float e, int kick) {
     if (p->nwalls < (int)ARRAY_LEN(p->walls)) p->walls[p->nwalls++] = (wall_t){ x0, y0, x1, y1, e, kick };
 }
@@ -118,7 +199,7 @@ static void add_score(pin_t *p, int raw, float x, float y, const char *label, ui
     pop(p, x, y, b, col);
     if (p->a.score >= p->next_extra) {
         p->balls++; p->next_extra += 50000;
-        note(p, "EXTRA BALL", HEX(0xfff49a), 150); arcade_fx(&p->a, AFX_SUCCESS);
+        note(p, "EXTRA BALL", HEX(0xfff49a), 150); pa_sfx(p, PA_EXTRA, 95);
     }
 }
 static bool hit_score = false;
@@ -155,7 +236,7 @@ static void physics(pin_t *p, float dt) {
     p->bx += p->vx * dt; p->by += p->vy * dt;
     if (p->in_lane && p->by < 200) {
         p->in_lane = false; p->gate_shut = true;
-        if (p->plunging) { add_score(p, 1000, 205, 145, "SKILL SHOT", HEX(0xffef68)); note(p, "SKILL SHOT  +1,000", HEX(0xffef68), 120); arcade_fx(&p->a, AFX_LANE); }
+        if (p->plunging) { add_score(p, 1000, 205, 145, "SKILL SHOT", HEX(0xffef68)); note(p, "SKILL SHOT  +1,000", HEX(0xffef68), 120); pa_sfx(p, PA_LANE, 95); }
         p->plunging = false;
     }
     if (!p->in_lane && p->bx > 372) hit_seg(p, 370, 630, 370, 210, .42f, 0, 0, 0);
@@ -170,7 +251,7 @@ static void physics(pin_t *p, float dt) {
                 p->vx += nx * 335; p->vy += ny * 335;
                 p->sling_flash[side] = 12; add_score(p, 10, w->x0, w->y0 - 9, "SLING", HEX(0xffa158));
                 emit(p, (w->x0 + w->x1) / 2, (w->y0 + w->y1) / 2, 5, HEX(0xff88bb), 130, 0);
-                arcade_fx(&p->a, AFX_SLING);
+                pa_sfx(p, PA_SLING, 85);
             }
         }
     }
@@ -188,7 +269,7 @@ static void physics(pin_t *p, float dt) {
             b->lit = 11; p->bump_hits++;
             add_score(p, 100, b->x, b->y - 30, i == 0 ? "LUNA" : i == 1 ? "EMBER" : "TIDE", HEX(0x9ef6ff));
             emit(p, b->x + dx * b->r, b->y + dy * b->r, 10, i == 1 ? HEX(0xffa039) : i == 0 ? HEX(0x51e5ff) : HEX(0xff55cb), 190, 1);
-            arcade_fx(&p->a, AFX_HIT0 + i);
+            pa_sfx(p, PA_BUMP0 + i, 85);
         }
     }
     for (int i = 0; i < 3; i++) if (p->target[i]) {
@@ -197,12 +278,12 @@ static void physics(pin_t *p, float dt) {
             p->target[i] = false; p->target_flash[i] = 18; p->targets_down++;
             add_score(p, 500, 66, ty + 10, "RELAY", HEX(0xff8fdf));
             emit(p, 40, ty + 10, 12, HEX(0xff659d), 210, 0);
-            arcade_fx(&p->a, AFX_HIT0 + i);
+            pa_sfx(p, PA_BUMP0 + i, 85);
             if (!p->target[0] && !p->target[1] && !p->target[2]) {
                 add_score(p, 5000, 130, 380, "BANK CLEAR", HEX(0xfff282));
                 note(p, "RELAY BANK CLEARED  +5,000", HEX(0xfff282), 150);
                 for (int k = 0; k < 3; k++) { p->target[k] = true; p->target_flash[k] = 24; }
-                arcade_fx(&p->a, AFX_SUCCESS);
+                pa_sfx(p, PA_EXTRA, 92);
             }
         }
     }
@@ -212,13 +293,13 @@ static void physics(pin_t *p, float dt) {
             p->lane[i] = true; p->lane_flash[i] = 22;
             add_score(p, 250, lx + 30, 119, "LANE", HEX(0xb5ff77));
             emit(p, lx + 30, 93, 6, HEX(0x9aff88), 100, 1);
-            arcade_fx(&p->a, AFX_LANE);
+            pa_sfx(p, PA_LANE, 88);
             if (p->lane[0] && p->lane[1] && p->lane[2]) {
                 if (p->mult < 5) p->mult++;
                 char m[36]; snprintf(m, sizeof m, "ALL LANES - BONUS x%d", p->mult);
                 note(p, m, HEX(0xb5ff77), 150);
                 for (int k = 0; k < 3; k++) p->lane[k] = false;
-                arcade_fx(&p->a, AFX_SUCCESS);
+                pa_sfx(p, PA_EXTRA, 92);
             }
         }
     }
@@ -232,10 +313,10 @@ static void physics(pin_t *p, float dt) {
         hit_seg(p, f->px, f->py, tx, ty, .33f, svx, svy, 6 - t * 2);
     }
     if (p->by > PH + 12) {
-        emit(p, p->bx, PH - 2, 20, HEX(0xff739b), 170, 0); arcade_fx(&p->a, AFX_FAIL);
+        emit(p, p->bx, PH - 2, 20, HEX(0xff739b), 170, 0); pa_sfx(p, PA_DRAIN, 95);
         if (p->ball_save_ms > 0) {
             p->ball_save_ms = 0; note(p, "BALL SAVED - here it comes again", HEX(0xffa1c6), 150);
-            reset_ball(p); arcade_fx(&p->a, AFX_SUCCESS); return;
+            reset_ball(p); pa_sfx(p, PA_EXTRA, 88); return;
         }
         p->in_play = false;
         if (--p->balls <= 0) {
@@ -425,15 +506,15 @@ static void draw_pinball(pin_t *p, canvas_t *c) {
 static void pin_key(void *data, int key, bool down) {
     pin_t *p = data;
     if (key == 'z' || key == KEY_LSHIFT || key == KEY_LEFT) {
-        if (p->flipper[0].held != down) { p->flipper[0].held = down; if (down) arcade_fx(&p->a, AFX_FLIP); }
+        if (p->flipper[0].held != down) { p->flipper[0].held = down; if (down) pa_sfx(p, PA_FLIP0, 82); }
     } else if (key == '/' || key == KEY_RSHIFT || key == KEY_RIGHT) {
-        if (p->flipper[1].held != down) { p->flipper[1].held = down; if (down) arcade_fx(&p->a, AFX_FLIP); }
+        if (p->flipper[1].held != down) { p->flipper[1].held = down; if (down) pa_sfx(p, PA_FLIP1, 82); }
     } else if (key == ' ' || key == KEY_DOWN) {
         if (down) { if (p->in_lane && p->in_play) p->pulling = true; }
         else if (p->pulling) {
             p->pulling = false; p->plunging = true;
             p->vy = -(740 + p->plunge * 1330); p->by = 600; p->vx = 0;
-            arcade_fx(&p->a, AFX_LAUNCH); emit(p, 385, 623, 12, HEX(0xffdb72), 120, 1);
+            pa_sfx(p, PA_LAUNCH, 95); emit(p, 385, 623, 12, HEX(0xffdb72), 120, 1);
             p->plunge = 0;
         }
     }
@@ -441,12 +522,12 @@ static void pin_key(void *data, int key, bool down) {
 static void pin_release(void *data) {
     pin_t *p = data; p->flipper[0].held = p->flipper[1].held = false; p->pulling = false;
 }
-static void pin_free(void *data) { kfree(data); }
+static void pin_free(void *data) { pin_t *p = data; pa_audio_clear(p); kfree(data); }
 static void pin_mouse(void *data, int type, int x, int y, int btn) {
     pin_t *p = data; (void)x; (void)y;
     if (type == ME_DOWN) {
-        if (btn & MB_LEFT) { p->flipper[0].held = true; arcade_fx(&p->a, AFX_FLIP); }
-        if (btn & MB_RIGHT) { p->flipper[1].held = true; arcade_fx(&p->a, AFX_FLIP); }
+        if (btn & MB_LEFT) { p->flipper[0].held = true; pa_sfx(p, PA_FLIP0, 82); }
+        if (btn & MB_RIGHT) { p->flipper[1].held = true; pa_sfx(p, PA_FLIP1, 82); }
     } else if (type == ME_UP) {
         if (btn & MB_LEFT) p->flipper[0].held = false;
         if (btn & MB_RIGHT) p->flipper[1].held = false;
@@ -462,7 +543,8 @@ static const arcade_game_t pinball_game = {
                   { "P / ESC", "pause" }, { "F2", "new game" }, { "", "" } },
     .option = "Table rules", .choices = { "Relaxed 5 balls", "Classic 3 balls", "Tournament 2 balls" },
     .reset = pin_reset, .update = pin_update, .draw = (void (*)(void *, canvas_t *))draw_pinball,
-    .key = pin_key, .mouse = pin_mouse, .release = pin_release, .free = pin_free
+    .key = pin_key, .mouse = pin_mouse, .release = pin_release, .free = pin_free,
+    .audio_tick = pa_audio_tick_cb, .audio_stop = pa_audio_stop_cb, .audio_event = pa_audio_event
 };
 void pinball_open(void) {
     pin_t *p = kzalloc(sizeof *p); if (!p) return;

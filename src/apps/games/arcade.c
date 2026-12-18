@@ -36,6 +36,9 @@ static void save_best(arcade_t *a) {
     char text[20]; snprintf(text, sizeof text, "%d", a->best);
     settings_set(a->game->best_key, text); settings_save();
 }
+static void menu_sfx(arcade_t *a, int event) {
+    if (a->game && a->game->audio_event) a->game->audio_event(a, event);
+}
 static void save_audio(arcade_t *a) {
     char text[8];
     snprintf(text, sizeof text, "%d", a->music); settings_set("arcade_music", text);
@@ -49,7 +52,7 @@ static void change_mode(arcade_t *a, int mode) {
         a->window->cursor = (mode == ARC_PLAY && a->game->id == ARC_SENTINEL) ? CURSOR_NONE : CURSOR_ARROW;
         a->window->dirty = true;
     }
-    if (mode == ARC_PLAY) arcade_fx(a, AFX_START);
+    if (mode == ARC_PLAY) menu_sfx(a, ARC_SFX_START);
 }
 static void begin_run(arcade_t *a) {
     save_best(a);
@@ -61,7 +64,7 @@ static void begin_run(arcade_t *a) {
 void arcade_finish(arcade_t *a, bool won) {
     save_best(a); a->won = won;
     change_mode(a, ARC_OVER);
-    arcade_fx(a, won ? AFX_SUCCESS : AFX_FAIL);
+    menu_sfx(a, won ? ARC_SFX_SUCCESS : ARC_SFX_FAIL);
 }
 
 typedef struct { const int *act; int n, x, y, w, step; } menu_geometry_t;
@@ -90,7 +93,7 @@ static void select_item(arcade_t *a, int delta) {
     case ACT_DIFFICULTY: a->option = (a->option + delta + 3) % 3; break;
     default: break;
     }
-    arcade_fx(a, AFX_SELECT);
+    menu_sfx(a, ARC_SFX_SELECT);
     a->window->dirty = true;
 }
 
@@ -209,15 +212,16 @@ static void arcade_draw(window_t *w) {
         c = a->display;
     }
     if (a->mode == ARC_PLAY) a->game->draw(a, c); else menu_draw(a, c);
-    if (c != w->surf) blit_scaled_alpha(w->surf, R(0, 0, w->surf->w, w->surf->h), c, 255);
+    if (c != w->surf) blit_scaled_bilinear(w->surf, R(0, 0, w->surf->w, w->surf->h), c, 255);
 }
 static void arcade_tick(window_t *w) {
     arcade_t *a = w->data;
     uint32_t now = timer_ticks(), elapsed = now - a->last; a->last = now;
     if (!a->active) return;
-    arcade_music(a);
-    if (a->mode != ARC_PLAY) return;
     int ms = elapsed > 100 ? 100 : (int)elapsed;
+    /* Each game drives its own soundtrack and effects, including title and pause. */
+    if (a->game->audio_tick) a->game->audio_tick(a, ms);
+    if (a->mode != ARC_PLAY) return;
     if (ms > 0) a->game->update(a, ms);
     w->dirty = true;
 }
@@ -239,7 +243,7 @@ static void arcade_key(window_t *w, key_event_t *e) {
         else if (a->mode != ARC_TITLE) { save_best(a); change_mode(a, ARC_TITLE); }
     } else if (key == KEY_UP || key == KEY_DOWN || key == KEY_TAB) {
         a->selected = (a->selected + (key == KEY_UP ? m.n - 1 : 1)) % m.n;
-        arcade_fx(a, AFX_SELECT);
+        menu_sfx(a, ARC_SFX_SELECT);
     } else if (key == KEY_ENTER || (key == ' ' && a->panel != P_OPTIONS)) {
         select_item(a, 1);
     } else if (a->panel == P_OPTIONS && (key == KEY_LEFT || key == KEY_RIGHT)) {
@@ -271,12 +275,13 @@ static void arcade_focus(window_t *w, bool active) {
     arcade_t *a = w->data; a->active = active;
     if (!active) {
         if (a->mode == ARC_PLAY) change_mode(a, ARC_PAUSE);
-        arcade_silence(a);
+        if (a->game->audio_stop) a->game->audio_stop(a);
     }
 }
 static void arcade_destroy(window_t *w) {
     arcade_t *a = w->data;
-    arcade_silence(a); save_best(a);
+    if (a->game->audio_stop) a->game->audio_stop(a);
+    save_best(a);
     canvas_free(a->display); canvas_free(a->cover); canvas_free(a->logo);
     canvas_free(a->board); canvas_free(a->sprites);
     w->data = NULL;

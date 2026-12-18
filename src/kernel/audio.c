@@ -37,7 +37,7 @@ static int ring_bps = 2;
 int audio_fmt_rate = 48000, audio_fmt_bits = 16;
 static char fmt_note[160];
 #define LEAD 16                           /* buffers kept ahead of the hardware */
-#define NVOICE 4
+#define NVOICE 16
 
 enum { DEV_NONE, DEV_HDA, DEV_AC97, DEV_ES1370, DEV_ES1371, DEV_SB16, DEV_USB, DEV_WSS, DEV_VIA, DEV_CMI, DEV_VIRTIO };
 static int dev;
@@ -61,7 +61,7 @@ static struct { char name[56]; int kind, pin, devtype; } eps[MAX_EP];
 static int neps, ep_sel;
 enum { EP_CARD, EP_HDA, EP_USB, EP_USB_IDLE, EP_VJACK };
 
-typedef struct { const sound_t *s; uint32_t pos; bool active, paused; } voice_t;
+typedef struct { const sound_t *s; uint32_t pos; bool active, paused; int gain; } voice_t;
 static voice_t voices[NVOICE];
 void audio_disable(const char *why);
 
@@ -1141,7 +1141,12 @@ static void mix_into(int16_t *out, int frames) {
         if (!vc->active || vc->paused) continue;
         int n = MIN((uint32_t)frames, vc->s->frames - vc->pos);
         const int16_t *src = vc->s->pcm + vc->pos * 2;
-        for (int i = 0; i < n * 2; i++) acc[i] += src[i];
+        if (vc->gain >= 100) {
+            for (int i = 0; i < n * 2; i++) acc[i] += src[i];
+        } else if (vc->gain > 0) {
+            int g = vc->gain;
+            for (int i = 0; i < n * 2; i++) acc[i] += src[i] * g / 100;
+        }
         vc->pos += n;
         if (vc->pos >= vc->s->frames) vc->active = false;
     }
@@ -1678,15 +1683,23 @@ const char *audio_controller_name(void) {
     default: return "";
     }
 }
-int audio_play(const sound_t *s) {
+int audio_play_volume(const sound_t *s, int volume) {
     if (!dev || off_reason[0] || !s || !s->frames) return -1;
     uint32_t f = irq_save();
     int v = 0;
     while (v < NVOICE && voices[v].active) v++;
     if (v == NVOICE) v = 0;                                          /* all busy: replace the first */
     voices[v].s = s; voices[v].pos = 0; voices[v].paused = false; voices[v].active = true;
+    voices[v].gain = CLAMP(volume, 0, 100);
     irq_restore(f);
     return v;
+}
+int audio_play(const sound_t *s) { return audio_play_volume(s, 100); }
+void audio_voice_volume(int v, const sound_t *s, int volume) {
+    if (!s || v < 0 || v >= NVOICE || voices[v].s != s) return;
+    uint32_t f = irq_save();
+    voices[v].gain = CLAMP(volume, 0, 100);
+    irq_restore(f);
 }
 void audio_stop_all(void) { uint32_t f = irq_save(); for (int v = 0; v < NVOICE; v++) voices[v].active = false; irq_restore(f); }
 bool audio_busy(void) { for (int v = 0; v < NVOICE; v++) if (voices[v].active) return true; return false; }
@@ -1723,7 +1736,18 @@ void audio_voice_stop(int v, const sound_t *s) {
 }
 
 /* ======================= sound files ======================= */
-void sound_free(sound_t *s) { if (s) { kfree(s->pcm); kfree(s); } }
+void sound_free(sound_t *s) {
+    if (!s) return;
+    /* A game window may close while a short effect or its music loop is still
+     * queued in the mixer: silence every voice that references this buffer
+     * before releasing it, so the audio interrupt can never touch freed memory. */
+    uint32_t f = irq_save();
+    for (int v = 0; v < NVOICE; v++)
+        if (voices[v].s == s) { voices[v].active = false; voices[v].paused = false; voices[v].s = NULL; }
+    irq_restore(f);
+    kfree(s->pcm);
+    kfree(s);
+}
 
 /* A sound file in any format the media decoders read (WAV, AIFF and .au through
  * rust/src/pcm.rs; the system sounds are FLAC, a sixth of the WAV size): decoded whole,

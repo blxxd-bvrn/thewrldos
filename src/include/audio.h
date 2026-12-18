@@ -17,6 +17,8 @@ int audio_device_active(void);
 void audio_device_select(int i);            /* makes endpoint i the default */
 void audio_diag(char *buf, int cap);        /* device, codec route, whether playback advances */
 int audio_play(const sound_t *s);           /* voice number, or -1 */
+int audio_play_volume(const sound_t *s, int volume);  /* volume 0..100 for this voice */
+void audio_voice_volume(int v, const sound_t *s, int volume);
 /* a stream of 16-bit stereo frames at audio_rate(), written as it is produced (/dev/dsp) */
 int audio_stream_open(void);                 /* -1: no sound device */
 int audio_stream_write(int id, const int16_t *pcm, int frames);   /* frames taken (what fits) */

@@ -2,6 +2,7 @@
  * between cells, follows an input queue, and can collect glowing sunfruit
  * for a short-lived bonus. Three garden modes change pace and thickets. */
 #include "arcade.h"
+#include "audio.h"
 
 #define SW 28
 #define SH 20
@@ -14,8 +15,15 @@
 
 typedef struct { float x, y, vx, vy, life, max, size; uint32_t col; } leaf_t;
 typedef struct { float x, y; int life, total; char text[24]; uint32_t col; } spark_t;
+enum { SA_MUSIC, SA_SELECT, SA_START, SA_TURN, SA_FRUIT, SA_GOLD, SA_FAIL, SA_WIN, SA_COUNT };
+typedef struct {
+    sound_t *snd[SA_COUNT];
+    int music_voice, rate;
+    bool loaded, fail_played;
+} sn_audio_t;
 typedef struct {
     arcade_t a;
+    sn_audio_t audio;
     int x[SW * SH], y[SW * SH], oldx[SW * SH], oldy[SW * SH];
     int len, dir, pending[3], npending;
     int fx, fy, golden_x, golden_y, golden_ms, eaten, combo, combo_ms;
@@ -62,8 +70,83 @@ static void spark(snake_t *s, float x, float y, const char *text, uint32_t col) 
         s->spark[i].col = col; break;
     }
 }
+/* ---------------- Garden Serpent's own HD soundtrack and effects ---------------- */
+static const char *const sn_audio_files[SA_COUNT] = {
+    "snake-music.mp3", "snake-select.wav", "snake-start.wav", "snake-turn.wav",
+    "snake-fruit.wav", "snake-gold.wav", "snake-fail.wav", "snake-win.wav"
+};
+static sound_t *sn_load_sound(const char *name) {
+    char path[128], err[64];
+    snprintf(path, sizeof path, "C:\\WRLD\\Arcade\\Audio\\%s", name);
+    uint32_t len = 0;
+    uint8_t *data = vfs_read_file(path, &len);
+    if (!data) return NULL;
+    sound_t *snd = sound_load(data, len, NULL, err, sizeof err);
+    kfree(data);
+    return snd;
+}
+static void sn_audio_stop(snake_t *s) {
+    sn_audio_t *au = &s->audio;
+    if (au->snd[SA_MUSIC] && au->music_voice >= 0)
+        audio_voice_stop(au->music_voice, au->snd[SA_MUSIC]);
+    au->music_voice = -1;
+}
+static void sn_audio_clear(snake_t *s) {
+    sn_audio_stop(s);
+    for (int i = 0; i < SA_COUNT; i++) {
+        if (s->audio.snd[i]) sound_free(s->audio.snd[i]);
+        s->audio.snd[i] = NULL;
+    }
+    s->audio.loaded = false;
+    s->audio.rate = 0;
+}
+static void sn_audio_ensure(snake_t *s) {
+    if (!audio_present()) return;
+    sn_audio_t *au = &s->audio;
+    if (au->loaded && au->rate == audio_rate()) return;
+    sn_audio_clear(s);
+    for (int i = 0; i < SA_COUNT; i++) au->snd[i] = sn_load_sound(sn_audio_files[i]);
+    au->music_voice = -1;
+    au->rate = audio_rate();
+    au->loaded = true;
+}
+static void sn_sfx(snake_t *s, int id, int level) {
+    sn_audio_ensure(s);
+    sn_audio_t *au = &s->audio;
+    if (!au->loaded || id < 0 || id >= SA_COUNT || !au->snd[id]) return;
+    int gain = s->a.effects * 25 * level / 100;
+    if (gain > 0) audio_play_volume(au->snd[id], gain);
+}
+static void sn_audio_tick(snake_t *s, int ms) {
+    (void)ms;
+    if (!audio_present()) { sn_audio_stop(s); return; }
+    sn_audio_ensure(s);
+    sn_audio_t *au = &s->audio;
+    sound_t *mus = au->snd[SA_MUSIC];
+    if (!mus) return;
+    int gain = s->a.music * 25;
+    if (s->a.mode == ARC_PAUSE) gain = gain * 45 / 100;
+    if (gain <= 0) { sn_audio_stop(s); return; }
+    if (au->music_voice < 0 || !audio_voice_active(au->music_voice, mus))
+        au->music_voice = audio_play_volume(mus, gain);
+    else
+        audio_voice_volume(au->music_voice, mus, gain);
+}
+static void sn_audio_event(void *data, int event) {
+    snake_t *s = data;
+    switch (event) {
+    case ARC_SFX_SELECT: sn_sfx(s, SA_SELECT, 85); break;
+    case ARC_SFX_START: sn_sfx(s, SA_START, 95); break;
+    case ARC_SFX_FAIL:
+        if (!s->audio.fail_played) sn_sfx(s, SA_FAIL, 95);
+        s->audio.fail_played = false;
+        break;
+    case ARC_SFX_SUCCESS: sn_sfx(s, SA_WIN, 95); break;
+    }
+}
 static void sn_reset(void *data) {
     snake_t *s = data; arcade_t *a = &s->a;
+    s->audio.fail_played = false;
     memset(s->obstacles, 0, sizeof s->obstacles);
     s->len = 4; for (int i = 0; i < 4; i++) { s->x[i] = 8 - i; s->y[i] = 10; s->oldx[i] = s->x[i]; s->oldy[i] = s->y[i]; }
     s->dir = 0; s->npending = 0; s->score = 0; s->eaten = 0; s->combo = 0; s->combo_ms = 0;
@@ -89,7 +172,8 @@ static void die(snake_t *s) {
     for (int i = 0; i < MIN(s->len, 12); i++)
         burst(s, OX + s->x[i] * CELL + 11, OY + s->y[i] * CELL + 11, 5, i ? HEX(0xa5ee42) : HEX(0xffd968));
     snprintf(s->a.stats, sizeof s->a.stats, "Length %d  /  %d fruit  /  %d pts", s->len, s->eaten, s->score);
-    arcade_fx(&s->a, AFX_FAIL);
+    s->audio.fail_played = true;
+    sn_sfx(s, SA_FAIL, 95);
 }
 static void step_snake(snake_t *s) {
     if (s->npending > 0) { s->dir = s->pending[0]; for (int i = 1; i < s->npending; i++) s->pending[i - 1] = s->pending[i]; s->npending--; }
@@ -115,9 +199,9 @@ static void step_snake(snake_t *s) {
         spark(s, OX + nx * CELL + 10, OY + ny * CELL - 1, txt, gold ? HEX(0xfff47c) : HEX(0xe4ff7d));
         burst(s, OX + nx * CELL + 11, OY + ny * CELL + 11, gold ? 26 : 15, gold ? HEX(0xffe86a) : HEX(0xff7f4f));
         if (gold) {
-            s->golden = false; s->golden_ms = 0; spawn_food(s, &s->fx, &s->fy); arcade_fx(&s->a, AFX_GOLD);
+            s->golden = false; s->golden_ms = 0; spawn_food(s, &s->fx, &s->fy); sn_sfx(s, SA_GOLD, 100);
         } else {
-            spawn_food(s, &s->fx, &s->fy); arcade_fx(&s->a, AFX_FRUIT);
+            spawn_food(s, &s->fx, &s->fy); sn_sfx(s, SA_FRUIT, 90);
             if (s->eaten % 5 == 0 && !s->golden) {
                 int gx, gy;
                 for (int n = 0; n < 80; n++) { int x = 1 + rnd_sn(s) % (SW - 2), y = 1 + rnd_sn(s) % (SH - 2); if (!occupied(s, x, y) && !(x == s->fx && y == s->fy)) { gx = x; gy = y; s->golden = true; s->golden_x = gx; s->golden_y = gy; s->golden_ms = 7200; break; } }
@@ -159,7 +243,7 @@ static void add_dir(snake_t *s, int dir) {
     int last = s->npending ? s->pending[s->npending - 1] : s->dir;
     if (dir == last || (dir + 2) % 4 == last) return;
     if (s->npending < (int)ARRAY_LEN(s->pending)) {
-        s->pending[s->npending++] = dir; arcade_fx(&s->a, AFX_TURN);
+        s->pending[s->npending++] = dir; sn_sfx(s, SA_TURN, 70);
     }
 }
 static void sn_key(void *data, int key, bool down) {
@@ -172,7 +256,13 @@ static void sn_key(void *data, int key, bool down) {
 }
 static void sn_mouse(void *data, int type, int x, int y, int btn) { (void)data; (void)x; (void)y; (void)btn; (void)type; }
 static void sn_release(void *data) { (void)data; }
-static void sn_free(void *data) { kfree(data); }
+static void sn_audio_stop_cb(void *data) { sn_audio_stop(data); }
+static void sn_audio_tick_cb(void *data, int ms) { sn_audio_tick(data, ms); }
+static void sn_free(void *data) {
+    snake_t *s = data;
+    sn_audio_clear(s);
+    kfree(s);
+}
 
 static void circle_alpha(canvas_t *c, int cx, int cy, int r, uint32_t color, int alpha) {
     for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) {
@@ -286,7 +376,8 @@ static const arcade_game_t snake_game = {
                   { "F2", "new run" }, { "Menu arrows", "pick a mode at the title" }, { "", "" } },
     .option = "Garden", .choices = { "Gentle pace", "Garden classic", "Wild thicket" },
     .reset = sn_reset, .update = sn_update, .draw = (void (*)(void *, canvas_t *))draw_garden,
-    .key = sn_key, .mouse = sn_mouse, .release = sn_release, .free = sn_free
+    .key = sn_key, .mouse = sn_mouse, .release = sn_release, .free = sn_free,
+    .audio_tick = sn_audio_tick_cb, .audio_stop = sn_audio_stop_cb, .audio_event = sn_audio_event
 };
 void snake_open(void) {
     snake_t *s = kzalloc(sizeof *s); if (!s) return;

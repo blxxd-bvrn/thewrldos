@@ -4,6 +4,7 @@
  * pickups, tracers, rockets and particles are modelled procedurally. The
  * environment comes from the generated material atlas and sky matte. */
 #include "arcade.h"
+#include "audio.h"
 #include "r3d.h"
 
 extern void mouse_warp(int x, int y);
@@ -72,8 +73,18 @@ typedef struct { float x, y, z, nx, ny, nz, u, v; uint32_t color; } se_mvert_t;
 typedef struct { char name[20]; int nv, nt; uint32_t mats[SE_MESH_MATS]; se_mvert_t *v; uint32_t *idx; } se_mesh_t;
 typedef struct { int count; se_mesh_t mesh[SE_MAXMESH]; uint8_t *raw; uint32_t raw_len; } se_meshes_t;
 
+enum { SEA_MUSIC, SEA_SELECT, SEA_START, SEA_PISTOL, SEA_CARBINE, SEA_BREACHER, SEA_ARC,
+       SEA_ROCKET, SEA_EXPLODE, SEA_ENEMY, SEA_CHARGE, SEA_RELOAD, SEA_SWAP, SEA_JUMP,
+       SEA_HURT, SEA_PICKUP, SEA_CORE, SEA_SECTOR, SEA_OVER, SEA_HIT, SEA_FOOT, SEA_COUNT };
+typedef struct {
+    sound_t *snd[SEA_COUNT];
+    int music_voice, rate;
+    bool loaded;
+} se_audio_t;
+
 typedef struct {
     arcade_t a;
+    se_audio_t audio;
     uint8_t map[MH][MW];
     bool keys[512];
     bool inv, mouse_down, ads, jump_req, mouse_ready;
@@ -93,7 +104,7 @@ typedef struct {
     rocket_t rockets[6];
     se_trace_t tracers[MAXTRACER]; int tracer_head;
     se_part_t parts[MAXPART]; int part_head;
-    canvas_t *view, *atlas_img, *sky_img, *bloom_a, *bloom_b;
+    canvas_t *view, *atlas_img, *sky_img, *bloom_a, *bloom_b, *fxaa;
     canvas_t mat[6];
     se_meshes_t meshes;
     char message[96]; uint32_t msg_col;
@@ -193,6 +204,7 @@ static void load_art(sen_t *s) {
     s->sky_img = arcade_art("sentinel", "sky.jpg");
     s->bloom_a = canvas_new(VW / 4, VH / 4);
     s->bloom_b = canvas_new(VW / 4, VH / 4);
+    s->fxaa = canvas_new(VW, VH);
     if (s->atlas_img && s->atlas_img->w >= 3 && s->atlas_img->h >= 2) {
         int tw = s->atlas_img->w / 3, th = s->atlas_img->h / 2;
         for (int i = 0; i < 6; i++) {
@@ -204,6 +216,80 @@ static void load_art(sen_t *s) {
     load_meshes(s);
 }
 static canvas_t *material(sen_t *s, int i) { return s->atlas_img ? &s->mat[i] : NULL; }
+/* ---------------- Sentinel's own night score and HD effects ---------------- */
+static const char *const se_audio_files[SEA_COUNT] = {
+    "sentinel-music.mp3", "sentinel-select.wav", "sentinel-start.wav",
+    "sentinel-pistol.wav", "sentinel-carbine.wav", "sentinel-breacher.wav",
+    "sentinel-arc.wav", "sentinel-rocket.wav", "sentinel-explode.wav",
+    "sentinel-enemy.wav", "sentinel-charge.wav", "sentinel-reload.wav",
+    "sentinel-swap.wav", "sentinel-jump.wav", "sentinel-hurt.wav",
+    "sentinel-pickup.wav", "sentinel-core.wav", "sentinel-sector.wav",
+    "sentinel-over.wav", "sentinel-hit.wav", "sentinel-foot.wav"
+};
+static sound_t *se_load_sound(const char *name) {
+    char path[128], err[64];
+    snprintf(path, sizeof path, "C:\\WRLD\\Arcade\\Audio\\%s", name);
+    uint32_t len = 0;
+    uint8_t *data = vfs_read_file(path, &len);
+    if (!data) return NULL;
+    sound_t *snd = sound_load(data, len, NULL, err, sizeof err);
+    kfree(data);
+    return snd;
+}
+static void se_audio_stop(sen_t *s) {
+    if (s->audio.snd[SEA_MUSIC] && s->audio.music_voice >= 0)
+        audio_voice_stop(s->audio.music_voice, s->audio.snd[SEA_MUSIC]);
+    s->audio.music_voice = -1;
+}
+static void se_audio_clear(sen_t *s) {
+    se_audio_stop(s);
+    for (int i = 0; i < SEA_COUNT; i++) {
+        if (s->audio.snd[i]) sound_free(s->audio.snd[i]);
+        s->audio.snd[i] = NULL;
+    }
+    s->audio.loaded = false; s->audio.rate = 0;
+}
+static void se_audio_ensure(sen_t *s) {
+    if (!audio_present()) return;
+    se_audio_t *au = &s->audio;
+    if (au->loaded && au->rate == audio_rate()) return;
+    se_audio_clear(s);
+    for (int i = 0; i < SEA_COUNT; i++) au->snd[i] = se_load_sound(se_audio_files[i]);
+    au->music_voice = -1; au->rate = audio_rate(); au->loaded = true;
+}
+static void se_sfx(sen_t *s, int id, int level) {
+    se_audio_ensure(s);
+    se_audio_t *au = &s->audio;
+    if (!au->loaded || id < 0 || id >= SEA_COUNT || !au->snd[id]) return;
+    int gain = s->a.effects * 25 * level / 100;
+    if (gain > 0) audio_play_volume(au->snd[id], gain);
+}
+static void se_audio_tick(sen_t *s, int ms) {
+    (void)ms;
+    if (!audio_present()) { se_audio_stop(s); return; }
+    se_audio_ensure(s);
+    se_audio_t *au = &s->audio;
+    sound_t *mus = au->snd[SEA_MUSIC];
+    if (!mus) return;
+    int gain = s->a.music * 25;
+    if (s->a.mode == ARC_PAUSE) gain = gain * 45 / 100;
+    if (gain <= 0) { se_audio_stop(s); return; }
+    if (au->music_voice < 0 || !audio_voice_active(au->music_voice, mus))
+        au->music_voice = audio_play_volume(mus, gain);
+    else
+        audio_voice_volume(au->music_voice, mus, gain);
+}
+static void se_audio_event(void *data, int event) {
+    sen_t *s = data;
+    switch (event) {
+    case ARC_SFX_SELECT: se_sfx(s, SEA_SELECT, 85); break;
+    case ARC_SFX_START: se_sfx(s, SEA_START, 95); break;
+    case ARC_SFX_FAIL: se_sfx(s, SEA_OVER, 90); break;
+    case ARC_SFX_SUCCESS: se_sfx(s, SEA_SECTOR, 100); break;
+    }
+}
+static void se_audio_tick_cb(void *data, int ms) { se_audio_tick(data, ms); }
+static void se_audio_stop_cb(void *data) { se_audio_stop(data); }
 static uint32_t col_mul(uint32_t c, uint32_t t) {
     if (t == 0xFFFFFFFFu) return c;
     return RGB(C_R(c) * C_R(t) / 255, C_G(c) * C_G(t) / 255, C_B(c) * C_B(t) / 255);
@@ -383,11 +469,11 @@ static void init_weapons(sen_t *s) {
 static void start_reload(sen_t *s) {
     int w = s->weapon;
     if (s->reload_ms > 0 || s->mags[w] >= wdef[w].mag || s->reserves[w] <= 0) return;
-    s->reload_total = s->reload_ms = wdef[w].reload; arcade_fx(&s->a, AFX_RELOAD);
+    s->reload_total = s->reload_ms = wdef[w].reload; se_sfx(s, SEA_RELOAD, 80);
 }
 static void select_weapon(sen_t *s, int nw) {
     if (nw < 0 || nw >= NW || nw == s->next_weapon) return;
-    s->next_weapon = nw; s->switch_ms = 210; s->reload_ms = 0; arcade_fx(&s->a, AFX_SWAP);
+    s->next_weapon = nw; s->switch_ms = 210; s->reload_ms = 0; se_sfx(s, SEA_SWAP, 75);
 }
 
 static bool ray_wall_cells(sen_t *s, float ox, float oz, float dx, float dz, float maxd) {
@@ -560,7 +646,7 @@ static void level_new(sen_t *s) {
 static void hurt_player(sen_t *s, int amount) {
     if (s->a.mode != ARC_PLAY) return;
     if (s->shield > 0) { int absorb = MIN(s->shield, amount * 2 / 3); s->shield -= absorb; amount -= absorb; }
-    s->hp -= amount; s->hurt_ms = 280; arcade_fx(&s->a, AFX_HURT);
+    s->hp -= amount; s->hurt_ms = 280; se_sfx(s, SEA_HURT, 95);
     if (s->hp <= 0) {
         s->hp = 0;
         snprintf(s->a.stats, sizeof s->a.stats, "Sector %d  /  %d kills  /  %d pts", s->level, s->kills, s->score);
@@ -582,6 +668,7 @@ static void damage_enemy(sen_t *s, int idx, int dmg, float hx, float hy, float h
     e->hp -= dmg; e->flash = 150; e->alert = MAX(e->alert, 6000); e->repath_ms = 0; e->strafe_ms = 0;
     alert_near(s, e, 4000);
     s->hitmarker_ms = 130;
+    se_sfx(s, SEA_HIT, 42);
     burst(s, hx, hy, hz, 5, 0xFFFFC46A, 2.5f, .035f, 1);
     if (e->hp <= 0) {
         /* Destroy the drone outright: its mesh stops drawing this frame and the
@@ -594,12 +681,12 @@ static void damage_enemy(sen_t *s, int idx, int dmg, float hx, float hy, float h
         burst(s, ex, ey, ez, 16, 0xFFFFE4A1, 5.6f, .046f, 1);
         burst(s, ex, ey, ez, 14, 0xFF30323A, 2.0f, .12f, -1);
         burst(s, ex, ey, ez, 8, 0xFF1B242A, 1.1f, .16f, 1);
-        arcade_fx(&s->a, AFX_EXPLODE);
+        se_sfx(s, SEA_EXPLODE, 95);
     }
 }
 static void explode(sen_t *s, float x, float y, float z) {
     burst(s, x, y, z, 26, OR, 4.7f, .10f, 1); burst(s, x, y, z, 18, 0xFFFFDEA2, 5.8f, .06f, 1);
-    burst(s, x, y, z, 16, 0xFF343A40, 1.6f, .16f, -1); arcade_fx(&s->a, AFX_EXPLODE);
+    burst(s, x, y, z, 16, 0xFF343A40, 1.6f, .16f, -1); se_sfx(s, SEA_EXPLODE, 95);
     for (int i = 0; i < s->nenemies; i++) {
         enemy_t *e = &s->enemies[i]; if (e->dead) continue;
         float dx = cellw(e->x) - x, dy = 1.8f - y, dz = cellw(e->z) - z, d = sqrt_(dx*dx+dy*dy+dz*dz);
@@ -612,7 +699,7 @@ static void explode(sen_t *s, float x, float y, float z) {
 static void fire_weapon(sen_t *s) {
     if (s->a.mode != ARC_PLAY || s->cooldown > 0 || s->switch_ms > 0 || s->reload_ms > 0) return;
     int wi = s->weapon;
-    if (s->mags[wi] <= 0) { if (s->reserves[wi] > 0) start_reload(s); else arcade_fx(&s->a, AFX_FAIL); s->cooldown = 170; return; }
+    if (s->mags[wi] <= 0) { if (s->reserves[wi] > 0) start_reload(s); else se_sfx(s, SEA_SELECT, 55); s->cooldown = 170; return; }
     s->mags[wi]--; s->cooldown = s->cool_max = wdef[wi].delay; s->flash_ms = 85;
     s->fire_anim = MIN(180, wdef[wi].delay / 2 + 40); s->kick = minf_(.26f, s->kick + wdef[wi].kick);
     s->pitch = minf_(.98f, s->pitch + wdef[wi].kick * .55f); s->recoil_m += wdef[wi].kick * .55f;
@@ -630,7 +717,7 @@ static void fire_weapon(sen_t *s) {
             s->rockets[i] = (rocket_t){ mx, my, mz, sy*cp*15.5f, sp*15.5f, cy*cp*15.5f, 160 };
             break;
         }
-        arcade_fx(&s->a, AFX_ROCKET); alert_gunfire(s, 3000); return;
+        se_sfx(s, SEA_ROCKET, 100); alert_gunfire(s, 3000); return;
     }
     int pellets = wdef[wi].pellets;
     for (int p = 0; p < pellets; p++) {
@@ -673,10 +760,10 @@ static void fire_weapon(sen_t *s) {
         if (hit < 0 && best < maxt + .2f) burst(s, ex, ey, ez, 2, 0xFFFFD28A, 1.2f, .024f, 1);
         add_tracer(s, mx, my, mz, ex, ey, ez, wdef[wi].kind == 2 ? 0xFF7BF7FF : 0xFFFFD08A, wdef[wi].kind == 2 ? 160 : 70);
     }
-    if (wdef[wi].kind == 1) arcade_fx(&s->a, AFX_PELLET);
-    else if (wdef[wi].kind == 2) arcade_fx(&s->a, AFX_RAIL);
-    else if (wi == 0 && wdef[wi].pellets == 1) arcade_fx(&s->a, AFX_SHOT);
-    else arcade_fx(&s->a, AFX_SHOT);
+    if (wdef[wi].kind == 1) se_sfx(s, SEA_BREACHER, 100);
+    else if (wdef[wi].kind == 2) se_sfx(s, SEA_ARC, 100);
+    else if (wi == 0) se_sfx(s, SEA_PISTOL, 92);
+    else se_sfx(s, SEA_CARBINE, 92);
     alert_gunfire(s, 2400);
 }
 static void sentinel_reset(void *data) {
@@ -741,7 +828,7 @@ static void update_enemies(sen_t *s, float dt, int ms) {
             if (e->cool <= 0) {
                 if (e->charge <= 0) {
                     e->charge = MAX(260, (e->type ? 640 : 450) - s->diff * 25);
-                    arcade_fx(&s->a, AFX_RELOAD);
+                    se_sfx(s, SEA_CHARGE, 60);
                 }
                 e->charge -= ms;
                 if (e->charge <= 0) {
@@ -762,7 +849,7 @@ static void update_enemies(sen_t *s, float dt, int ms) {
                     }
                     e->charge = 0;
                     e->cool = MAX(540, (e->type ? 1250 : 980) + rnd_range(s, 650) - s->diff * 90 - (int)(d * 20.0f));
-                    arcade_fx(&s->a, AFX_ENEMY);
+                    se_sfx(s, SEA_ENEMY, 72);
                 }
             }
         } else {
@@ -858,7 +945,7 @@ static void update_objects(sen_t *s, int ms) {
             p->taken = true; s->cores++; add_score(s, 250); s->recoil_m = 0;
             burst(s, cellw(p->x), 1.15f, cellw(p->z), 24, GD, 3.4f, .06f, 1);
             char m[80]; snprintf(m, sizeof m, "DATA CORE  %d / 3%s", s->cores, s->cores >= 3 ? "  //  LIFT ONLINE" : "");
-            tell(s, m, GD, 2000); arcade_fx(&s->a, AFX_CORE);
+            tell(s, m, GD, 2000); se_sfx(s, SEA_CORE, 95);
             if (s->cores >= 3) { s->portal_active = true; add_score(s, 500); }
             continue;
         }
@@ -872,9 +959,9 @@ static void update_objects(sen_t *s, int ms) {
             s->level++; level_new(s);
             s->hp = MIN(s->maxhp, s->hp + 25); s->shield = MIN(s->maxshield, s->shield + 20);
             for (int w = 0; w < NW; w++) s->reserves[w] += MAX(2, wdef[w].reserve / 4);
-            s->portal_active = false; arcade_fx(&s->a, AFX_SECTOR); return;
+            s->portal_active = false; se_sfx(s, SEA_SECTOR, 100); return;
         }
-        arcade_fx(&s->a, AFX_PICKUP);
+        se_sfx(s, SEA_PICKUP, 85);
     }
 }
 static void sentinel_step(sen_t *s, int ms) {
@@ -921,7 +1008,7 @@ static void sentinel_step(sen_t *s, int ms) {
         float nz = s->pz + vz; if (can_stand(s, s->px, nz, .25f)) { moved += fabsf_(nz - s->pz); s->pz = nz; }
         s->bob_phase += moved * 9.0f;
         s->step_acc += moved;
-        if (s->step_acc > (sprint ? .42f : .55f)) { s->step_acc = 0; arcade_fx(&s->a, AFX_FOOT); }
+        if (s->step_acc > (sprint ? .42f : .55f)) { s->step_acc = 0; se_sfx(s, SEA_FOOT, 55); }
         if (s->keys[KEY_LSHIFT] || s->keys[KEY_RSHIFT]) {
             /* slight weapon sway while sprinting is included in the draw. */
         }
@@ -931,7 +1018,7 @@ static void sentinel_step(sen_t *s, int ms) {
     { float iv = dt > .0001f ? 1.0f / dt : 0.0f, tvx = (s->px - prev_px) * iv, tvz = (s->pz - prev_pz) * iv;
       float vk = minf_(1.0f, dt * 10.0f);
       s->pvx += (tvx - s->pvx) * vk; s->pvz += (tvz - s->pvz) * vk; }
-    if (s->jump_req) { if (s->jump <= 0) { s->vy = 3.0f; s->jump = .001f; arcade_fx(&s->a, AFX_JUMP); } s->jump_req = false; }
+    if (s->jump_req) { if (s->jump <= 0) { s->vy = 3.0f; s->jump = .001f; se_sfx(s, SEA_JUMP, 72); } s->jump_req = false; }
     if (s->jump > 0) { s->vy -= 8.4f * dt; s->jump += s->vy * dt; if (s->jump <= 0) { s->jump = 0; s->vy = 0; } }
     /* automatic fire */
     if (wdef[s->weapon].auto_fire && (s->mouse_down || s->keys[KEY_LCTRL])) fire_weapon(s);
@@ -972,7 +1059,7 @@ static uint32_t fog_tint(sen_t *s, uint32_t c, float x, float z) {
     float t = (d - 9.0f) * .020f;
     if (t < 0) t = 0; if (t > .58f) t = .58f;
     int ti = (int)(t * 255.0f);
-    const uint32_t f = 0x8A9AAA;
+    const uint32_t f = 0x0E1A2B; /* midnight blue distance haze */
     return RGB(C_R(c) + (C_R(f) - C_R(c)) * ti / 255,
                C_G(c) + (C_G(f) - C_G(c)) * ti / 255,
                C_B(c) + (C_B(f) - C_B(c)) * ti / 255);
@@ -1001,12 +1088,12 @@ static void draw_sky(sen_t *s, canvas_t *view) {
         uint32_t *dst = view->px + y * view->stride;
         for (int x = 0; x < VW; x++) dst[x] = src[us[x]] | 0xFF000000u;
     }
-    /* cool upper-sky falloff and a thin warm glow at the horizon */
-    for (int y = 0; y < VH / 5; y++) blend_rect(view, 0, y, VW, 1, HEX(0x10243a), (VH / 5 - y) * 20 / VH);
-    for (int k = 0; k < 22; k++) {
-        int y = (int)horizon - 12 + k;
+    /* cold midnight upper-sky falloff and a subtle blue moonlit horizon haze */
+    for (int y = 0; y < VH / 4; y++) blend_rect(view, 0, y, VW, 1, HEX(0x030812), (VH / 4 - y) * 28 / VH);
+    for (int k = 0; k < 18; k++) {
+        int y = (int)horizon - 9 + k;
         if (y < 0 || y >= VH) continue;
-        blend_rect(view, 0, y, VW, 1, HEX(0xB77850), 10 + (k > 11 ? 22 - k : k));
+        blend_rect(view, 0, y, VW, 1, HEX(0x2B4C68), 6 + (k > 9 ? 18 - k : k) / 2);
     }
 }
 static void draw_floor(sen_t *s, r3d_t *r) {
@@ -1014,8 +1101,8 @@ static void draw_floor(sen_t *s, r3d_t *r) {
     for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
         if (s->map[z][x]) continue;
         float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
-        uint32_t c0 = fog_tint(s, 0xFFDADFE1, x0, z0), c1 = fog_tint(s, 0xFFCED5D9, x1, z1);
-        uint32_t c2 = fog_tint(s, 0xFFCED5D9, x0, z1), c3 = fog_tint(s, 0xFFDADFE1, x1, z0);
+        uint32_t c0 = fog_tint(s, 0xFFBAC6D2, x0, z0), c1 = fog_tint(s, 0xFFAEBCD0, x1, z1);
+        uint32_t c2 = fog_tint(s, 0xFFAEBCD0, x0, z1), c3 = fog_tint(s, 0xFFBAC6D2, x1, z0);
         r3d_vertex_t q[4] = {
             { x0, 0, z0, 0, 1, 0,1,0, c0 }, { x0, 0, z1, 0, 0, 0,1,0, c2 },
             { x1, 0, z1, 1, 0, 0,1,0, c1 }, { x1, 0, z0, 1, 1, 0,1,0, c3 },
@@ -1042,7 +1129,7 @@ static void draw_walls(sen_t *s, r3d_t *r) {
     for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
         uint8_t m = s->map[z][x]; if (!m) continue;
         float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
-        uint32_t lo = 0xFFC2C8C8, hi = 0xFFEDE2D2;
+        uint32_t lo = 0xFFAAB6C2, hi = 0xFFE0DAD2;
         r->texture = wall_mat(s, m);
         if (z > 0 && !s->map[z-1][x]) wall_face(s, r, x0, z0, x1, z0, 0, -1, shade(lo, 86), shade(hi, 95));
         if (z < MH-1 && !s->map[z+1][x]) wall_face(s, r, x1, z1, x0, z1, 0, 1, lo, hi);
@@ -1163,7 +1250,7 @@ static void draw_drone(sen_t *s, r3d_t *r, enemy_t *e) {
     base = m4_mul(base, m4_rotate_y(e->angle));
     base = m4_mul(base, m4_rotate_z(sin_(e->phase * 1.4f) * .07f));
     base = m4_mul(base, m4_scale(sc, sc, sc));
-    scene_light(r, -.30f, .78f, -.55f, .38f, .84f);
+    scene_light(r, -.34f, .62f, -.70f, .26f, .72f);
     uint32_t emit = e->flash > 0 ? 0xFFFFF2DC : e->charge > 0 ? 0xFFFFDA92 : 0xFFFF5A30;
     mesh_draw(s, r, m, base, emit, 0xFFFFFFFFu, true);
     const se_mesh_t *rotor = mesh_find(s, "drone_rotor");
@@ -1172,7 +1259,7 @@ static void draw_drone(sen_t *s, r3d_t *r, enemy_t *e) {
         for (int side = -1; side <= 1; side += 2) {
             mat4 rm = m4_mul(base, m4_mul(m4_translate(side * .635f, .292f, .02f),
                                           m4_rotate_y(rp * (side > 0 ? 1.0f : -1.0f))));
-            scene_light(r, -.30f, .78f, -.55f, .38f, .84f);
+            scene_light(r, -.34f, .62f, -.70f, .26f, .72f);
             mesh_draw(s, r, rotor, rm, 0, 0xFFFFFFFFu, true);
         }
     }
@@ -1189,16 +1276,16 @@ static void draw_pickups_3d(sen_t *s, r3d_t *r) {
         mat4 model = m4_translate(x, y, z);
         model = m4_mul(model, m4_rotate_y(p->phase));
         if (p->kind == 3) model = m4_mul(model, m4_rotate_z(p->phase * .7f));
-        scene_light(r, -.28f, .80f, -.52f, .40f, .78f);
+        scene_light(r, -.32f, .64f, -.68f, .28f, .70f);
         mesh_draw(s, r, m, model, emitc[p->kind], 0xFFFFFFFFu, true);
     }
 }
 static void draw_world(sen_t *s, r3d_t *r) {
-    scene_light(r, -.28f, .78f, -.55f, .36f, .78f);
+    scene_light(r, -.34f, .60f, -.72f, .22f, .64f);
     r->lighting = true;
     draw_floor(s, r); draw_walls(s, r);
     draw_pickups_3d(s, r);
-    scene_light(r, -.30f, .78f, -.55f, .38f, .84f);
+    scene_light(r, -.34f, .62f, -.70f, .26f, .72f);
     r->lighting = true;
     for (int i = 0; i < s->nenemies; i++) if (!s->enemies[i].dead) draw_drone(s, r, &s->enemies[i]);
     r->model = m4_identity(); r->lighting = false;
@@ -1319,7 +1406,7 @@ static void draw_viewmodel(sen_t *s, canvas_t *view, r3d_t *world, float *muzzle
     gm = m4_mul(gm, m4_rotate_x(-dip * .72f + s->kick * .16f + sw * .2f));
     gm = m4_mul(gm, m4_rotate_z(ads * .0f + dip * .24f));
     gm = m4_mul(gm, m4_scale(gs, gs, gs));
-    scene_light(&g, -.35f, .80f, .50f, .34f, .90f);
+    scene_light(&g, -.35f, .72f, .55f, .26f, .82f);
     uint32_t emit = s->flash_ms > 0 ? 0xFFFFF2D8 : s->weapon == 3 ? 0xFF7CF5FF : 0xFF66EEFA;
     mesh_draw(s, &g, mesh, gm, emit, 0xFFFFFFFFu, true);
     mat4 mvp = m4_mul(g.proj, gm);
@@ -1626,7 +1713,7 @@ static bool se_post_ready;
 static void post_init(void) {
     if (se_post_ready) return;
     for (int i = 0; i < 512; i++) {
-        float x = (float)i / 255.0f * 1.15f;
+        float x = (float)i / 255.0f * 1.18f;
         float y = (x * (2.51f * x + .03f)) / (x * (2.43f * x + .59f) + .14f);
         if (y < 0) y = 0; if (y > 1) y = 1;
         se_tonemap[i] = (uint8_t)(y * 255.0f + .5f);
@@ -1670,6 +1757,55 @@ static void bloom_blur_v(const canvas_t *src, canvas_t *dst) {
         dst->px[y * dst->stride + x] = RGB(r >> 6, g >> 6, b >> 6);
     }
 }
+static float fxaa_luma(uint32_t c) {
+    return (C_R(c) * .299f + C_G(c) * .587f + C_B(c) * .114f) / 255.0f;
+}
+static uint32_t fxaa_sample(const canvas_t *v, float x, float y) {
+    if (x < 0) x = 0; else if (x > VW - 1) x = VW - 1;
+    if (y < 0) y = 0; else if (y > VH - 1) y = VH - 1;
+    int x0 = (int)x, y0 = (int)y;
+    float fx = x - x0, fy = y - y0;
+    if (x0 >= VW - 1) { x0 = VW - 1; fx = 0; }
+    if (y0 >= VH - 1) { y0 = VH - 1; fy = 0; }
+    int x1 = x0 + 1, y1 = y0 + 1;
+    if (x1 >= VW) x1 = VW - 1; if (y1 >= VH) y1 = VH - 1;
+    uint32_t c00 = v->px[y0 * v->stride + x0], c10 = v->px[y0 * v->stride + x1];
+    uint32_t c01 = v->px[y1 * v->stride + x0], c11 = v->px[y1 * v->stride + x1];
+    float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+    int r = (int)(C_R(c00) * w00 + C_R(c10) * w10 + C_R(c01) * w01 + C_R(c11) * w11 + .5f);
+    int g = (int)(C_G(c00) * w00 + C_G(c10) * w10 + C_G(c01) * w01 + C_G(c11) * w11 + .5f);
+    int b = (int)(C_B(c00) * w00 + C_B(c10) * w10 + C_B(c01) * w01 + C_B(c11) * w11 + .5f);
+    return RGB(r, g, b);
+}
+static void post_fxaa(canvas_t *dst, canvas_t *srcbuf) {
+    int stride = srcbuf->stride;
+    memcpy(srcbuf->px, dst->px, (size_t)VW * VH * 4);
+    for (int y = 0; y < VH; y++) for (int x = 0; x < VW; x++) {
+        int idx = y * stride + x;
+        uint32_t m = srcbuf->px[idx];
+        float lm = fxaa_luma(m);
+        float lnw = fxaa_luma(srcbuf->px[CLAMP(y - 1, 0, VH - 1) * stride + CLAMP(x - 1, 0, VW - 1)]);
+        float lne = fxaa_luma(srcbuf->px[CLAMP(y - 1, 0, VH - 1) * stride + CLAMP(x + 1, 0, VW - 1)]);
+        float lsw = fxaa_luma(srcbuf->px[CLAMP(y + 1, 0, VH - 1) * stride + CLAMP(x - 1, 0, VW - 1)]);
+        float lse = fxaa_luma(srcbuf->px[CLAMP(y + 1, 0, VH - 1) * stride + CLAMP(x + 1, 0, VW - 1)]);
+        float lmin = minf_(lm, minf_(minf_(lnw, lne), minf_(lsw, lse)));
+        float lmax = maxf_(lm, maxf_(maxf_(lnw, lne), maxf_(lsw, lse)));
+        if (lmax - lmin < .055f) { dst->px[y * dst->stride + x] = m; continue; }
+        float dx = -((lnw + lne) - (lsw + lse));
+        float dy = ((lnw + lsw) - (lne + lse));
+        float dir_reduce = maxf_((lnw + lne + lsw + lse) * .03125f, .0078125f);
+        float rcp = 1.0f / (minf_(fabsf_(dx), fabsf_(dy)) + dir_reduce);
+        dx = CLAMP(dx * rcp, -8.0f, 8.0f); dy = CLAMP(dy * rcp, -8.0f, 8.0f);
+        uint32_t a = fxaa_sample(srcbuf, x + dx * (1.0f / 3.0f - .5f), y + dy * (1.0f / 3.0f - .5f));
+        uint32_t b = fxaa_sample(srcbuf, x + dx * (2.0f / 3.0f - .5f), y + dy * (2.0f / 3.0f - .5f));
+        uint32_t rgbA = RGB((C_R(a) + C_R(b)) / 2, (C_G(a) + C_G(b)) / 2, (C_B(a) + C_B(b)) / 2);
+        uint32_t c = fxaa_sample(srcbuf, x - dx * .25f, y - dy * .25f);
+        uint32_t d = fxaa_sample(srcbuf, x + dx * .25f, y + dy * .25f);
+        uint32_t rgbB = RGB(C_R(rgbA) / 2 + (C_R(c) + C_R(d)) / 4, C_G(rgbA) / 2 + (C_G(c) + C_G(d)) / 4, C_B(rgbA) / 2 + (C_B(c) + C_B(d)) / 4);
+        float lb = fxaa_luma(rgbB);
+        dst->px[y * dst->stride + x] = (lb < lmin || lb > lmax) ? rgbA : rgbB;
+    }
+}
 static void post_process(sen_t *s) {
     post_init();
     canvas_t *v = s->view; if (!v) return;
@@ -1684,7 +1820,7 @@ static void post_process(sen_t *s) {
                 uint32_t c = px[(y * 4 + dy) * stride + x * 4 + dx];
                 int lum = (C_R(c) * 54 + C_G(c) * 183 + C_B(c) * 19) >> 8;
                 int mx = MAX(C_R(c), MAX(C_G(c), C_B(c)));
-                int k = (lum + mx * 2) / 3 - 190;
+                int k = (lum + mx * 2) / 3 - 175;
                 if (k > 0) {
                     if (k > 107) k = 107;
                     r += C_R(c) * k; g += C_G(c) * k; b += C_B(c) * k;
@@ -1697,7 +1833,6 @@ static void post_process(sen_t *s) {
             bloom_blur_v(bb, ba);
         }
     }
-    int tick = (int)(timer_ticks() & 0xFFFF);
     for (int y = 0; y < VH; y++) {
         uint32_t *row = px + y * stride;
         const uint8_t *vrow = se_vignette + y * VW;
@@ -1718,16 +1853,15 @@ static void post_process(sen_t *s) {
             b += (sh >> 5) - (lum >> 7);
             int vig = vrow[x];
             r = (r * vig) >> 8; g = (g * vig) >> 8; b = (b * vig) >> 8;
-            uint32_t h = ((uint32_t)x * 73856093u) ^ ((uint32_t)y * 19349663u) ^ ((uint32_t)tick * 83492791u);
-            h ^= h >> 13;
-            int gr = (int)(h & 7) - 4;
-            r += gr; g += gr; b += gr;
             if (r < 0) r = 0; else if (r > 255) r = 255;
             if (g < 0) g = 0; else if (g > 255) g = 255;
             if (b < 0) b = 0; else if (b > 255) b = 255;
             row[x] = RGB(r, g, b);
         }
     }
+    /* Spatial-only FXAA: smooth edges without temporal accumulation, subpixel
+     * jitter or ghosting; film grain was intentionally left out as well. */
+    if (s->fxaa && s->fxaa->w == VW && s->fxaa->h == VH) post_fxaa(v, s->fxaa);
 }
 static void sentinel_draw(void *data, canvas_t *c) {
     sen_t *s = data;
@@ -1754,7 +1888,7 @@ static void sentinel_draw(void *data, canvas_t *c) {
     draw_scene_fx(s, s->view);
     /* bloom, filmic tonemap, colour grade, vignette and grain, then scale up */
     post_process(s);
-    blit_scaled_alpha(c, R(0, 0, SVW, SVH), s->view, 255);
+    blit_scaled_bilinear(c, R(0, 0, SVW, SVH), s->view, 255);
     draw_hud(s, c);
 }
 
@@ -1818,8 +1952,9 @@ static void sentinel_release(void *data) {
 }
 static void sentinel_free(void *data) {
     sen_t *s = data;
+    se_audio_clear(s);
     canvas_free(s->view); canvas_free(s->atlas_img); canvas_free(s->sky_img);
-    canvas_free(s->bloom_a); canvas_free(s->bloom_b);
+    canvas_free(s->bloom_a); canvas_free(s->bloom_b); canvas_free(s->fxaa);
     kfree(s->meshes.raw);
     kfree(s);
 }
@@ -1834,14 +1969,15 @@ static const arcade_game_t sentinel_game = {
                   { "P / ESC", "pause" }, { "F2", "new operation" } },
     .option = "Threat", .choices = { "Vigil", "Hardened", "Nightmare" },
     .reset = sentinel_reset, .update = sentinel_update, .draw = sentinel_draw,
-    .key = sentinel_key, .mouse = sentinel_mouse, .release = sentinel_release, .free = sentinel_free
+    .key = sentinel_key, .mouse = sentinel_mouse, .release = sentinel_release, .free = sentinel_free,
+    .audio_tick = se_audio_tick_cb, .audio_stop = se_audio_stop_cb, .audio_event = se_audio_event
 };
 void sentinel_open(void) {
     sen_t *s = kzalloc(sizeof *s); if (!s) return;
     load_art(s);
     if (!arcade_open(&sentinel_game, s)) {
         canvas_free(s->atlas_img); canvas_free(s->sky_img);
-        canvas_free(s->bloom_a); canvas_free(s->bloom_b);
+        canvas_free(s->bloom_a); canvas_free(s->bloom_b); canvas_free(s->fxaa);
         kfree(s->meshes.raw); kfree(s);
     }
 }

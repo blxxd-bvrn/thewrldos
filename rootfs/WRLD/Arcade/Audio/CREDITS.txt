@@ -1,0 +1,8 @@
+Audio assets in this folder are processed from Pixabay Content License recordings.
+Music:
+  sentinel-music.mp3 - Cinematic Ambient 01 by tAUREON (Pixabay)
+  snake-music.mp3 - The Garden Wakes by StageEchoesMusic (Pixabay)
+  pinball-music.mp3 - Synthwave Arcade Retro Nights by alex-morgan (Pixabay)
+Sound effects: Pixabay community and studio contributors (Universfield, SoundReality,
+  Chisper, SoundShelfStudio, DRAGON-STUDIO, SOUND-WORK, DavidDumaisAudio, JCI21,
+  Sovetsky_Rastov72, freesound_community, Liecio, Alphix, JohnnyBacon156).
