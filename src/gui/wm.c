@@ -864,7 +864,14 @@ static void handle_mouse(mouse_state_t *ms) {
     if (capture) {
         window_t *w = capture;
         if (moved) deliver_mouse(w, ME_MOVE, mx, my, 0);
-        if (released & capture_btn) { capture = NULL; drag.mode = DRAG_NONE; if (wm_alive(w)) deliver_mouse(w, ME_UP, mx, my, released & capture_btn); }
+        /* A second button pressed during a capture (for example firing while
+         * aiming down sights) still belongs to the capturing window. */
+        int extra_down = pressed & ~capture_btn, extra_up = released & ~capture_btn;
+        if (extra_down && wm_alive(w)) deliver_mouse(w, ME_DOWN, mx, my, extra_down);
+        if (released & capture_btn) {
+            capture = NULL; drag.mode = DRAG_NONE;
+            if (wm_alive(w)) deliver_mouse(w, ME_UP, mx, my, released);
+        } else if (extra_up && wm_alive(w)) deliver_mouse(w, ME_UP, mx, my, extra_up);
         if (ms->wheel && wm_alive(w)) deliver_mouse(w, ME_WHEEL, mx, my, ms->wheel);
         return;
     }

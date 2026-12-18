@@ -247,6 +247,7 @@ limine-test: dual $(LIMINE_READY) limine/limine.conf
 	$(LIMINE_DIR)/limine bios-install wrldos.iso
 	cp wrldos.iso wrldos-limine.iso
 
+$(filter $(BUILD)/apps/games/%.o,$(patsubst src/%.c,$(BUILD)/%.o,$(CSRC))): $(wildcard src/apps/games/*.h)
 $(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc src/apps/*.h src/apps/admin/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@

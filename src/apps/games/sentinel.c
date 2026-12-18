@@ -1,401 +1,1361 @@
-/* WRLD Sentinel: a first-person maze shooter. Each level is a maze generated for the game (rooms
- * and loops cut into it), walled with textures drawn here; hovering security drones guard it and
- * fire energy bolts; a portal leads to the next level. All of it - levels, textures, drones,
- * the blaster - is made by this file; nothing comes from another game.
- *
- * Keys: W/S or Up/Down move, A/D step sideways, Left/Right turn, Space or Ctrl (or a click)
- * fires, M the map, P pauses, F2 starts again. Health cells (green) and energy cells (blue) lie
- * about; reaching the portal with every drone down gives a bonus.
- *
- * The view is cast at 320x200 (a ray per column, walls only, the floor and ceiling shaded by
- * distance) and drawn at twice the size. */
-#include "kernel.h"
-#include "gfx.h"
-#include "theme.h"
-#include "wm.h"
-#include "apps.h"
-#include "disk.h"
+/* WRLD SENTINEL — AEGIS RIDGE
+ * A true-3D, mid-poly alpine facility shooter drawn with the OS software 3D
+ * pipeline. Every level is generated; the sentinels, five-weapon loadout,
+ * pickups, tracers, rockets and particles are modelled procedurally. The
+ * environment comes from the generated material atlas and sky matte. */
+#include "arcade.h"
+#include "r3d.h"
 
-#define MW 21
-#define MH 21
-#define RW 320
-#define RH 200
-#define TS 64
-#define MAXE 24
-#define MAXP 24
-#define MAXB 32
+extern void mouse_warp(int x, int y);
 
-static float fabs_(float x) { return x < 0 ? -x : x; }
-static float fsqrt_(float x) { if (x <= 0) return 0; float r = x > 1 ? x / 2 : 1; for (int i = 0; i < 10; i++) r = 0.5f * (r + x / r); return r; }
-static float fsin_(float a) {
-    while (a > 3.14159265f) a -= 6.2831853f;
-    while (a < -3.14159265f) a += 6.2831853f;
-    float a2 = a * a;
-    return a * (1 - a2 / 6 * (1 - a2 / 20 * (1 - a2 / 42 * (1 - a2 / 72))));
-}
-static float fcos_(float a) { return fsin_(a + 1.5707963f); }
+#define SVW 880
+#define SVH 550
+#define VW 640
+#define VH 400
+#define MW 17
+#define MH 17
+#define CELL 2.4f
+#define WALLH 3.25f
+#define EYE 1.62f
+#define SE_LEVELS 3
+#define MAXE 16
+#define MAXBOLT 28
+#define MAXPART 160
+#define MAXPICK 16
+#define MAXTRACER 12
+#define NW 5
 
-typedef struct { float x, y; int hp, cool, hit, dead; float bob; } drone_t;
-typedef struct { float x, y; int kind; bool taken; } pick_t;          /* kind 0 health, 1 energy, 2 portal */
-typedef struct { float x, y, dx, dy; bool live; } bolt_t;
+#define RH 0xFFFF4A2D
+#define OR 0xFFF09B51
+#define WH 0xFFFFFFFF
+#define CY 0xFF62EEFA
+#define GD 0xFFFFD76A
+#define DK 0xFF15232B
+#define ST 0xFF5A6C76
+#define LT 0xFF9DB0B6
+
+typedef struct { float x, z, y, vx, vy, vz, life, max, size; uint32_t col; int gravity; } se_part_t;
+typedef struct { float x0,y0,z0, x1,y1,z1; int life, total; uint32_t col; } se_trace_t;
+typedef struct { int kind; } se_unused_t;
+
 typedef struct {
+    float x, y, z;        /* cells x/z, metres altitude */
+    float angle, phase;
+    int type, hp, maxhp, cool, charge, dead, dead_ms, flash, wander_ms;
+    float wx, wz;
+} enemy_t;
+
+typedef struct {
+    float x, z;
+    int kind;             /* 0 health, 1 shield, 2 ammunition, 3 core, 4 extraction lift */
+    bool taken;
+    float phase;
+} pickup_t;
+
+typedef struct {
+    float x, y, z, vx, vy, vz;
+    float damage;
+    int life;
+    uint32_t col;
+} bolt_t;
+
+typedef struct {
+    float x, y, z, vx, vy, vz;
+    int life;
+} rocket_t;
+
+typedef struct {
+    arcade_t a;
     uint8_t map[MH][MW];
-    float px, py, ang;
-    int hp, energy, level, score, best, kills;
-    drone_t e[MAXE]; int ne;
-    pick_t pk[MAXP]; int npk;
-    bolt_t b[MAXB];
     bool keys[512];
-    int fire_cool, flash, hurt, msg_t, over, won_level, paused; bool show_map;
-    char msg[80];
-    float zbuf[RW];
-    canvas_t *view;
+    bool inv, mouse_down, ads, jump_req, mouse_ready;
+    int last_mx, last_my;
+    uint32_t rng;
+    int level, diff, hp, maxhp, shield, maxshield, score, kills, cores;
+    int weapon, next_weapon, switch_ms, reload_ms, reload_total, cooldown, cool_max;
+    int flash_ms, fire_anim, hurt_ms, hitmarker_ms, killmarker_ms, msg_ms, intro_ms, step_ms, map_ms;
+    int mags[NW], reserves[NW];
+    float recoil_m, kick, bob_phase, step_acc, jump, vy;
+    float px, pz, yaw, pitch;
+    bool portal_active;
+    enemy_t enemies[MAXE]; int nenemies;
+    pickup_t pickups[MAXPICK]; int npickups;
+    bolt_t bolts[MAXBOLT];
+    rocket_t rockets[6];
+    se_trace_t tracers[MAXTRACER]; int tracer_head;
+    se_part_t parts[MAXPART]; int part_head;
+    canvas_t *view, *atlas_img, *sky_img;
+    canvas_t mat[6];
+    char message[96]; uint32_t msg_col;
 } sen_t;
-static window_t *sen_win;
-static uint32_t tex[4][TS * TS];                         /* wall textures 1..3 */
-static uint32_t spr[4][TS * TS];                         /* drone, health, energy, portal (alpha 0 = clear) */
-static bool made;
-static uint32_t rnd_state = 0x9E3779B9u;
-static uint32_t rnd(void) { rnd_state ^= rnd_state << 13; rnd_state ^= rnd_state >> 17; rnd_state ^= rnd_state << 5; return rnd_state; }
 
-/* ---------------- the art, drawn once ---------------- */
-static void make_art(void) {
-    if (made) return;
-    made = true;
-    for (int y = 0; y < TS; y++) for (int x = 0; x < TS; x++) {
-        /* 1: metal panels with seams and rivets */
-        int n = (int)(rnd() % 18);
-        uint32_t c = HEX(0x5A6A82);
-        if (y % 32 == 0 || x % 32 == 0) c = HEX(0x2A3240); else if (y % 32 == 1 || x % 32 == 1) c = HEX(0x8A9AB4);
-        if ((x % 32 == 5 || x % 32 == 27) && (y % 32 == 5 || y % 32 == 27)) c = HEX(0xC8D2E0);
-        tex[1][y * TS + x] = mix(c, n > 9 ? HEX(0x6A7A92) : HEX(0x4A5A72), 40);
-        /* 2: a dark wall with glowing circuit lines */
-        uint32_t d = HEX(0x161C28);
-        if ((y == 20 && x > 8 && x < 40) || (x == 40 && y > 20 && y < 50) || (y == 50 && x > 40 && x < 60) || (x == 12 && y > 30)) d = HEX(0x30E0F0);
-        if (ABSDIFF(x, 40) + ABSDIFF(y, 50) < 3) d = HEX(0xA0FFFF);
-        tex[2][y * TS + x] = mix(d, HEX(0x0A0E16), n * 4);
-        /* 3: rough stone */
-        int k = (x * 7 + y * 13 + (int)(rnd() % 9)) % 23;
-        uint32_t st = mix(HEX(0x6B5640), HEX(0x8A7258), k * 11);
-        if ((y + (x / 16) * 8) % 16 == 0) st = HEX(0x3E3226);
-        tex[3][y * TS + x] = st;
-    }
-    for (int k = 0; k < 4; k++) for (int i = 0; i < TS * TS; i++) spr[k][i] = 0;
-    for (int y = 0; y < TS; y++) for (int x = 0; x < TS; x++) {
-        int dx = x - 32, dy = y - 30, d2 = dx * dx + dy * dy;
-        uint32_t *o = &spr[0][y * TS + x];
-        if (d2 < 20 * 20) *o = mix(HEX(0xB0B8C8), HEX(0x505868), (dy + 20) * 6);            /* the drone's shell */
-        if (d2 < 9 * 9) *o = HEX(0x200808);                                               /* its eye */
-        if (d2 < 6 * 6) *o = HEX(0xFF3020);
-        if (d2 < 2 * 2) *o = HEX(0xFFE0A0);
-        if (ABSDIFF(y, 30) < 2 && ABSDIFF(x, 32) > 18 && ABSDIFF(x, 32) < 30) *o = HEX(0x707888);   /* fins */
-        if (y > 50 && y < 54 && ABSDIFF(x, 32) < 8) *o = HEX(0x40C0FF);                   /* thruster glow */
-        /* health: a green cell with a cross; energy: a blue cell with a bolt */
-        bool cell = x > 20 && x < 44 && y > 36 && y < 62;
-        if (cell) {
-            spr[1][y * TS + x] = HEX(0x2E9E3E); spr[2][y * TS + x] = HEX(0x2D6BD0);
-            if ((ABSDIFF(x, 32) < 3 && y > 41 && y < 57) || (ABSDIFF(y, 49) < 3 && x > 24 && x < 40)) spr[1][y * TS + x] = WHITE;
-            if (ABSDIFF(x - 32, (49 - y) / 2) < 2 && y > 40 && y < 58) spr[2][y * TS + x] = HEX(0xFFE36A);
+static const struct {
+    const char *name, *tag; int kind, mag, reserve, damage, delay, pellets, auto_fire, reload, icon;
+    float spread, kick, splash;
+} wdef[NW] = {
+    { "VK-9 SIDEARM",      "SIDEARM",  0, 12, 48, 27, 285, 1, 0, 1250, 0, .003f, .023f, 0 },
+    { "M7 CARBINE",        "CARBINE",  0, 30, 120, 18, 96, 1, 1, 1550, 1, .010f, .013f, 0 },
+    { "BREACHER 12",       "BREACHER", 1, 6, 24, 13, 700, 9, 0, 1700, 2, .095f, .043f, 0 },
+    { "ARC LANCE",         "ARC",      2, 5, 15, 74, 830, 1, 0, 1800, 3, .002f, .047f, 0 },
+    { "HAILSTORM",         "LAUNCHER", 3, 2, 8, 150, 1120, 1, 0, 1950, 4, .008f, .057f, 3.2f },
+};
+static const char *sector_names[SE_LEVELS] = { "PUMP STATION", "CABLE GALLERY", "CONTROL TOWER" };
+
+static float fabsf_(float x) { return x < 0 ? -x : x; }
+static float maxf_(float a, float b) { return a > b ? a : b; }
+static float minf_(float a, float b) { return a < b ? a : b; }
+static float sqrt_(float x) { return r3d_sqrt(x); }
+static float sin_(float x) { return r3d_sin(x); }
+static float cos_(float x) { return r3d_cos(x); }
+static float atan2_(float y, float x) {
+    if (x == 0 && y == 0) return 0;
+    float ax = fabsf_(x), ay = fabsf_(y), a = ay > ax ? ax / ay : ay / ax, a2 = a * a;
+    float r = a * (0.9998660f + a2 * (-0.3302995f + a2 * (0.1801410f + a2 * (-0.0851330f + a2 * 0.0208351f))));
+    if (ay > ax) r = 1.57079633f - r;
+    if (x < 0) r = 3.14159265f - r;
+    return y < 0 ? -r : r;
+}
+static float dir_delta(float a, float b) { while (a - b > 3.14159265f) a -= 6.2831853f; while (a - b < -3.14159265f) a += 6.2831853f; return a - b; }
+static uint32_t rnd_seed(sen_t *s) { s->rng ^= s->rng << 13; s->rng ^= s->rng >> 17; s->rng ^= s->rng << 5; return s->rng; }
+static int rnd_range(sen_t *s, int n) { return (int)(rnd_seed(s) % (uint32_t)MAX(1, n)); }
+static float rnd_unit(sen_t *s) { return (rnd_seed(s) & 0xFFFF) / 65535.0f; }
+static uint32_t shade(uint32_t c, int pct) {
+    return (c & 0xFF000000u) | ((uint32_t)(((c >> 16) & 255) * pct / 100) << 16) |
+           ((uint32_t)(((c >> 8) & 255) * pct / 100) << 8) | (uint32_t)((c & 255) * pct / 100);
+}
+/* Gameplay points are in continuous grid space: a cell's centre is i + 0.5. */
+static float cellw(float c) { return (c - MW * 0.5f) * CELL; }
+static float worldc(float w) { return w / CELL + MW * 0.5f; }
+static float cell_iw(int i) { return (i - (MW - 1) * 0.5f) * CELL; }
+static bool solid_cell(sen_t *s, int x, int z) { return x < 0 || z < 0 || x >= MW || z >= MH || s->map[z][x] != 0; }
+static bool solid_at(sen_t *s, float x, float z) { return solid_cell(s, (int)x, (int)z); }
+static bool can_stand(sen_t *s, float x, float z, float r) {
+    return !solid_at(s, x - r, z - r) && !solid_at(s, x + r, z - r) && !solid_at(s, x - r, z + r) && !solid_at(s, x + r, z + r);
+}
+
+/* ---------------- generated art, loaded once with the window ---------------- */
+static void load_art(sen_t *s) {
+    s->atlas_img = arcade_art("sentinel", "materials.jpg");
+    s->sky_img = arcade_art("sentinel", "sky.jpg");
+    if (s->atlas_img && s->atlas_img->w >= 3 && s->atlas_img->h >= 2) {
+        int tw = s->atlas_img->w / 3, th = s->atlas_img->h / 2;
+        for (int i = 0; i < 6; i++) {
+            s->mat[i] = *s->atlas_img;
+            s->mat[i].w = tw; s->mat[i].h = th;
+            s->mat[i].px = s->atlas_img->px + (i % 3) * tw + (i / 3) * th * s->atlas_img->stride;
         }
-        /* the portal: rings */
-        int r = (int)fsqrt_((float)((x - 32) * (x - 32) + (y - 32) * (y - 32)));
-        if (r < 30 && r > 4) spr[3][y * TS + x] = (r / 4) & 1 ? HEX(0x9C6CFF) : HEX(0x30E0F0);
     }
 }
+static canvas_t *material(sen_t *s, int i) { return s->atlas_img ? &s->mat[i] : NULL; }
 
-/* ---------------- a level ---------------- */
-static bool solid(sen_t *s, float x, float y) { int ix = (int)x, iy = (int)y; return ix < 0 || iy < 0 || ix >= MW || iy >= MH || s->map[iy][ix]; }
-static void level_new(sen_t *s) {
-    rnd_state ^= timer_ticks() * 2654435761u;
-    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) s->map[y][x] = 1 + (rnd() % 7 == 0 ? 1 : 0) + (rnd() % 11 == 0 ? 1 : 0);
-    /* a maze: depth first from (1,1) on the odd cells */
-    int stack[MW * MH], sp = 0; bool seen[MH][MW] = { { false } };
-    stack[sp++] = 1 * MW + 1; seen[1][1] = true; s->map[1][1] = 0;
-    while (sp) {
-        int cur = stack[sp - 1], cx = cur % MW, cy = cur / MW, opts[4], no = 0;
-        static const int dx[4] = { 2, -2, 0, 0 }, dy[4] = { 0, 0, 2, -2 };
-        for (int k = 0; k < 4; k++) { int nx = cx + dx[k], ny = cy + dy[k]; if (nx > 0 && ny > 0 && nx < MW - 1 && ny < MH - 1 && !seen[ny][nx]) opts[no++] = k; }
-        if (!no) { sp--; continue; }
-        int k = opts[rnd() % no], nx = cx + dx[k], ny = cy + dy[k];
-        s->map[cy + dy[k] / 2][cx + dx[k] / 2] = 0; s->map[ny][nx] = 0; seen[ny][nx] = true;
-        stack[sp++] = ny * MW + nx;
-    }
-    /* loops and a few rooms, so it is not one corridor */
-    for (int i = 0; i < 30; i++) { int x = 1 + rnd() % (MW - 2), y = 1 + rnd() % (MH - 2); if ((x + y) % 2) s->map[y][x] = 0; }
-    for (int r = 0; r < 3; r++) { int x = 2 + rnd() % (MW - 6), y = 2 + rnd() % (MH - 6); for (int yy = y; yy < y + 3; yy++) for (int xx = x; xx < x + 3; xx++) s->map[yy][xx] = 0; }
-    /* the start, and the farthest place from it for the portal */
-    s->px = 1.5f; s->py = 1.5f;
-    s->ang = !s->map[1][2] ? 0 : 1.5707963f;           /* facing down the open passage */
-    int dist[MH][MW], q[MW * MH], qh = 0, qt = 0, far = MW + 1;
-    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) dist[y][x] = -1;
-    dist[1][1] = 0; q[qt++] = MW + 1;
-    while (qh < qt) {
-        int c = q[qh++], x = c % MW, y = c / MW;
-        static const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
-        for (int k = 0; k < 4; k++) { int nx = x + dx[k], ny = y + dy[k]; if (!s->map[ny][nx] && dist[ny][nx] < 0) { dist[ny][nx] = dist[y][x] + 1; q[qt++] = ny * MW + nx; if (dist[ny][nx] > dist[far / MW][far % MW]) far = ny * MW + nx; } }
-    }
-    s->npk = 0;
-    s->pk[s->npk++] = (pick_t){ far % MW + 0.5f, far / MW + 0.5f, 2, false };
-    /* drones away from the start; cells */
-    s->ne = MIN(MAXE, 4 + s->level * 3);
-    for (int i = 0; i < s->ne; i++) {
-        int x, y, tries = 0;
-        do { x = 1 + rnd() % (MW - 2); y = 1 + rnd() % (MH - 2); } while ((s->map[y][x] || dist[y][x] < 6) && ++tries < 500);
-        s->e[i] = (drone_t){ x + 0.5f, y + 0.5f, 3, 30 + rnd() % 60, 0, 0, (float)(rnd() % 100) };
-    }
-    for (int i = 0; i < 8 && s->npk < MAXP; i++) {
-        int x, y, tries = 0;
-        do { x = 1 + rnd() % (MW - 2); y = 1 + rnd() % (MH - 2); } while (s->map[y][x] && ++tries < 500);
-        s->pk[s->npk++] = (pick_t){ x + 0.5f, y + 0.5f, i % 2, false };
-    }
-    for (int i = 0; i < MAXB; i++) s->b[i].live = false;
-    s->won_level = 0;
-    snprintf(s->msg, sizeof s->msg, "Level %d: find the portal", s->level); s->msg_t = 120;
+/* ---------------- vectors, camera and geometry helpers ---------------- */
+static void camera_axes(sen_t *s, float *fx, float *fy, float *fz, float *rx, float *ry, float *rz, float *ux, float *uy, float *uz) {
+    float sy = sin_(s->yaw), cy = cos_(s->yaw), sp = sin_(s->pitch), cp = cos_(s->pitch);
+    *fx = sy * cp; *fy = sp; *fz = cy * cp;
+    *rx = cy; *ry = 0; *rz = -sy;
+    *ux = -sy * sp; *uy = cp; *uz = -cy * sp;
 }
-static void game_new(sen_t *s) { s->hp = 100; s->energy = 40; s->level = 1; s->score = 0; s->kills = 0; s->over = 0; level_new(s); }
-static bool sight(sen_t *s, float x0, float y0, float x1, float y1) {
-    float dx = x1 - x0, dy = y1 - y0, d = fsqrt_(dx * dx + dy * dy);
-    int n = (int)(d * 8) + 1;
-    for (int i = 1; i < n; i++) if (solid(s, x0 + dx * i / n, y0 + dy * i / n)) return false;
+static float eye_y(sen_t *s) { return EYE + s->jump + sin_(s->bob_phase * 2) * .022f; }
+static mat4 camera_matrix(sen_t *s) {
+    float fx,fy,fz, rx,ry,rz, ux,uy,uz; camera_axes(s, &fx,&fy,&fz,&rx,&ry,&rz,&ux,&uy,&uz);
+    float ex = cellw(s->px), ey = eye_y(s), ez = cellw(s->pz);
+    mat4 m = m4_identity();
+    m.m[0] = rx; m.m[4] = ry; m.m[8] = rz; m.m[12] = -(rx*ex + ry*ey + rz*ez);
+    m.m[1] = ux; m.m[5] = uy; m.m[9] = uz; m.m[13] = -(ux*ex + uy*ey + uz*ez);
+    m.m[2] = -fx; m.m[6] = -fy; m.m[10] = -fz; m.m[14] = fx*ex + fy*ey + fz*ez;
+    m.m[15] = 1;
+    return m;
+}
+static float fov_rad(sen_t *s) { return s->ads ? .93f : 1.21f; }
+static float focal_px(sen_t *s) { float h = fov_rad(s) * .5f; return ((VH * .5f) * cos_(h)) / maxf_(.001f, sin_(h)); }
+static bool project_point(sen_t *s, float x, float y, float z, float *sx, float *sy, float *depth) {
+    float fx,fy,fz, rx,ry,rz, ux,uy,uz; camera_axes(s, &fx,&fy,&fz,&rx,&ry,&rz,&ux,&uy,&uz);
+    float dx = x - cellw(s->px), dy = y - eye_y(s), dz = z - cellw(s->pz);
+    float cz = dx*fx + dy*fy + dz*fz; if (cz <= .06f) return false;
+    float cx = dx*rx + dy*ry + dz*rz, cy = dx*ux + dy*uy + dz*uz;
+    float f = focal_px(s);
+    *sx = VW * .5f + cx / cz * f; *sy = VH * .5f - cy / cz * f; *depth = cz;
     return true;
 }
+static void project_local(mat4 mvp, float x, float y, float z, float *sx, float *sy) {
+    float a = mvp.m[0]*x + mvp.m[4]*y + mvp.m[8]*z + mvp.m[12];
+    float b = mvp.m[1]*x + mvp.m[5]*y + mvp.m[9]*z + mvp.m[13];
+    float w = mvp.m[3]*x + mvp.m[7]*y + mvp.m[11]*z + mvp.m[15];
+    if (w < .001f) w = .001f;
+    *sx = (a / w * .5f + .5f) * VW; *sy = (.5f - b / w * .5f) * VH;
+}
+static void se_glow(canvas_t *c, int cx, int cy, int radius, uint32_t col, int alpha) {
+    if (radius < 1) radius = 1;
+    for (int y = -radius; y <= radius; y++) for (int x = -radius; x <= radius; x++) {
+        int d2 = x*x + y*y; if (d2 > radius*radius) continue;
+        int al = alpha * (radius*radius - d2) / (radius*radius);
+        blend_pixel(c, cx+x, cy+y, col, al);
+    }
+}
+static void se_circle(canvas_t *c, int cx, int cy, int r, uint32_t col, int alpha) {
+    if (r < 1) return;
+    for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) if (x*x + y*y <= r*r) blend_pixel(c, cx+x, cy+y, col, alpha);
+}
+static void se_ellipse(canvas_t *c, int cx, int cy, int rx, int ry, uint32_t col, int thick) {
+    int steps = 40; int px = cx + rx, py = cy;
+    for (int i = 1; i <= steps; i++) {
+        float a = i * 6.2831853f / steps; int nx = cx + (int)(rx * cos_(a)), ny = cy + (int)(ry * sin_(a));
+        draw_thick_line(c, px, py, nx, ny, thick, col); px = nx; py = ny;
+    }
+}
+/* Local-space cuboid. Faces are pre-shaded so no per-vertex light is needed. */
+static void box(r3d_t *r, float x, float y, float z, float hx, float hy, float hz, uint32_t col, canvas_t *tex, int bright) {
+    r->texture = tex;
+    int pct[6] = { 99, 66, 78, 78, 72, 102 }; /* +z, -z, +x, -x, -y, +y */
+    static const float face[6][4][3] = {
+        { {-1,-1, 1}, { 1,-1, 1}, { 1, 1, 1}, {-1, 1, 1} },
+        { { 1,-1,-1}, {-1,-1,-1}, {-1, 1,-1}, { 1, 1,-1} },
+        { { 1,-1, 1}, { 1,-1,-1}, { 1, 1,-1}, { 1, 1, 1} },
+        { {-1,-1,-1}, {-1,-1, 1}, {-1, 1, 1}, {-1, 1,-1} },
+        { {-1,-1,-1}, { 1,-1,-1}, { 1,-1, 1}, {-1,-1, 1} },
+        { {-1, 1, 1}, { 1, 1, 1}, { 1, 1,-1}, {-1, 1,-1} },
+    };
+    static const float uv[4][2] = { {0,1}, {1,1}, {1,0}, {0,0} };
+    for (int f = 0; f < 6; f++) {
+        r3d_vertex_t q[4]; uint32_t fc = bright ? col : shade(col, pct[f]);
+        for (int k = 0; k < 4; k++) {
+            q[k] = (r3d_vertex_t){ x + face[f][k][0]*hx, y + face[f][k][1]*hy, z + face[f][k][2]*hz,
+                                   uv[k][0], uv[k][1], 0, 0, 0, fc };
+        }
+        r3d_quad(r, q);
+    }
+}
+/* Local-space octagonal prism along Z. */
+static void cylinder_z(r3d_t *r, float x, float y, float z, float rx, float ry, float hz, uint32_t col, canvas_t *tex, int bright) {
+    r->texture = tex;
+    enum { N = 8 };
+    for (int i = 0; i < N; i++) {
+        float a0 = i * 6.2831853f / N + .3927f, a1 = (i + 1) * 6.2831853f / N + .3927f;
+        float c0 = cos_(a0), s0 = sin_(a0), c1 = cos_(a1), s1 = sin_(a1);
+        uint32_t fc = bright ? col : shade(col, 68 + (i == 1 || i == 2 ? 25 : i == 5 || i == 6 ? 8 : 0));
+        r3d_vertex_t q[4] = {
+            { x + rx*c0, y + ry*s0, z + hz, 0, 1, 0, 0, 0, fc },
+            { x + rx*c1, y + ry*s1, z + hz, 1, 1, 0, 0, 0, fc },
+            { x + rx*c1, y + ry*s1, z - hz, 1, 0, 0, 0, 0, fc },
+            { x + rx*c0, y + ry*s0, z - hz, 0, 0, 0, 0, 0, fc },
+        };
+        r3d_quad(r, q);
+    }
+    uint32_t cap = bright ? col : shade(col, 84);
+    for (int side = 0; side < 2; side++) {
+        r3d_vertex_t tri[N*3]; int n = 0; float zz = z + (side ? hz : -hz);
+        for (int i = 0; i < N; i++) {
+            float a0 = i * 6.2831853f / N + .3927f, a1 = (i + 1) * 6.2831853f / N + .3927f;
+            tri[n++] = (r3d_vertex_t){ x, y, zz, .5f, .5f, 0,0,0, cap };
+            tri[n++] = (r3d_vertex_t){ x + rx*cos_(a0), y + ry*sin_(a0), zz, 0, 0, 0,0,0, cap };
+            tri[n++] = (r3d_vertex_t){ x + rx*cos_(a1), y + ry*sin_(a1), zz, 1, 0, 0,0,0, cap };
+        }
+        r3d_triangles(r, tri, n);
+    }
+}
+static void sub_model(r3d_t *out, r3d_t *base, mat4 local) { *out = *base; out->model = m4_mul(base->model, local); }
 
-/* ---------------- the world moving ---------------- */
-static bool key(sen_t *s, int k) { return k >= 0 && k < 512 && s->keys[k]; }
-static void fire(sen_t *s) {
-    if (s->fire_cool || s->energy <= 0) return;
-    s->energy--; s->fire_cool = 8; s->flash = 4;
-    speaker_beep(880, 20);
-    /* the nearest drone near the middle of the view, nearer than the wall there */
-    float dirx = fcos_(s->ang), diry = fsin_(s->ang), best = 1e9f; int hit = -1;
-    for (int i = 0; i < s->ne; i++) {
-        drone_t *e = &s->e[i];
-        if (e->dead) continue;
-        float rx = e->x - s->px, ry = e->y - s->py;
-        float depth = rx * dirx + ry * diry, side = -rx * diry + ry * dirx;
-        if (depth < 0.2f || fabs_(side) > 0.35f || depth > s->zbuf[RW / 2] + 0.2f) continue;
-        if (depth < best) { best = depth; hit = i; }
-    }
-    if (hit >= 0) {
-        drone_t *e = &s->e[hit];
-        e->hit = 6;
-        if (--e->hp <= 0) { e->dead = 1; s->score += 100; s->kills++; speaker_beep(220, 60); }
+/* ---------------- particles, score and loadout ---------------- */
+static void add_part(sen_t *s, float x, float y, float z, float vx, float vy, float vz, float size, int life, uint32_t col, int gravity) {
+    se_part_t *p = &s->parts[s->part_head]; s->part_head = (s->part_head + 1) % MAXPART;
+    p->x = x; p->y = y; p->z = z; p->vx = vx; p->vy = vy; p->vz = vz;
+    p->size = size; p->life = p->max = (float)life; p->col = col; p->gravity = gravity;
+}
+static void burst(sen_t *s, float x, float y, float z, int count, uint32_t col, float speed, float size, int gravity) {
+    for (int i = 0; i < count; i++) {
+        float a = (rnd_seed(s) & 65535) * 6.2831853f / 65536.0f, b = ((rnd_seed(s) & 65535) / 65535.0f - .5f) * 3.14f;
+        float sp = speed * (.25f + (rnd_seed(s) & 1023) / 1023.0f * .95f);
+        add_part(s, x, y, z, cos_(a)*cos_(b)*sp, sin_(b)*sp + speed*.18f, sin_(a)*cos_(b)*sp,
+                 size * (.6f + (rnd_seed(s) & 255) / 420.0f), 280 + rnd_range(s, 360), col, gravity);
     }
 }
-static void move(sen_t *s, float dx, float dy) {
-    float r = 0.22f;
-    if (!solid(s, s->px + dx + (dx > 0 ? r : -r), s->py)) s->px += dx;
-    if (!solid(s, s->px, s->py + dy + (dy > 0 ? r : -r))) s->py += dy;
+static void add_tracer(sen_t *s, float x0, float y0, float z0, float x1, float y1, float z1, uint32_t col, int life) {
+    se_trace_t *t = &s->tracers[s->tracer_head]; s->tracer_head = (s->tracer_head + 1) % MAXTRACER;
+    t->x0=x0; t->y0=y0; t->z0=z0; t->x1=x1; t->y1=y1; t->z1=z1; t->life=t->total=life; t->col=col;
 }
-static void sen_tick(window_t *w) {
-    sen_t *s = w->data;
-    w->dirty = true;
-    if (s->msg_t > 0) s->msg_t--;
-    if (s->paused || s->over) return;
-    float dt = 0.033f, sp = 3.0f * dt, rot = 2.4f * dt;
-    float dirx = fcos_(s->ang), diry = fsin_(s->ang);
-    if (key(s, KEY_LEFT)) s->ang -= rot;
-    if (key(s, KEY_RIGHT)) s->ang += rot;
-    if (key(s, 'w') || key(s, KEY_UP)) move(s, dirx * sp, diry * sp);
-    if (key(s, 's') || key(s, KEY_DOWN)) move(s, -dirx * sp, -diry * sp);
-    if (key(s, 'a')) move(s, diry * sp, -dirx * sp);
-    if (key(s, 'd')) move(s, -diry * sp, dirx * sp);
-    if (key(s, ' ') || key(s, KEY_LCTRL)) fire(s);
-    if (s->fire_cool) s->fire_cool--;
-    if (s->flash) s->flash--;
-    if (s->hurt) s->hurt--;
-    int alive = 0;
-    for (int i = 0; i < s->ne; i++) {
-        drone_t *e = &s->e[i];
-        if (e->dead) continue;
-        alive++;
-        e->bob += 0.12f; if (e->hit) e->hit--;
-        float rx = s->px - e->x, ry = s->py - e->y, d = fsqrt_(rx * rx + ry * ry);
-        if (d < 9 && sight(s, e->x, e->y, s->px, s->py)) {
-            if (d > 1.6f) {                              /* closer, round the walls */
-                float vx = rx / d * 1.1f * dt, vy = ry / d * 1.1f * dt;
-                if (!solid(s, e->x + vx * 3, e->y)) e->x += vx;
-                if (!solid(s, e->x, e->y + vy * 3)) e->y += vy;
-            }
-            if (--e->cool <= 0) {                        /* a bolt */
-                e->cool = 45 + rnd() % 40 - s->level * 4;
-                for (int k = 0; k < MAXB; k++) if (!s->b[k].live) { s->b[k] = (bolt_t){ e->x, e->y, rx / d * 5 * dt, ry / d * 5 * dt, true }; break; }
-            }
-        }
-    }
-    for (int k = 0; k < MAXB; k++) {
-        bolt_t *b = &s->b[k];
-        if (!b->live) continue;
-        b->x += b->dx; b->y += b->dy;
-        if (solid(s, b->x, b->y)) { b->live = false; continue; }
-        float dx = b->x - s->px, dy = b->y - s->py;
-        if (dx * dx + dy * dy < 0.09f) {
-            b->live = false; s->hp -= 8 + s->level * 2; s->hurt = 8; speaker_beep(140, 40);
-            if (s->hp <= 0) {
-                s->hp = 0; s->over = 1;
-                if (s->score > s->best) { s->best = s->score; char bb[16]; snprintf(bb, sizeof bb, "%d", s->best); settings_set("sentinel_best", bb); settings_save(); }
-                strcpy(s->msg, "You were stopped. F2 to start again."); s->msg_t = 1 << 30;
-            }
-        }
-    }
-    for (int i = 0; i < s->npk; i++) {
-        pick_t *p = &s->pk[i];
-        if (p->taken) continue;
-        float dx = p->x - s->px, dy = p->y - s->py;
-        if (dx * dx + dy * dy > 0.25f) continue;
-        if (p->kind == 0 && s->hp < 100) { p->taken = true; s->hp = MIN(100, s->hp + 30); speaker_beep(1000, 30); }
-        else if (p->kind == 1) { p->taken = true; s->energy += 20; speaker_beep(1200, 30); }
-        else if (p->kind == 2) {                         /* the portal */
-            int bonus = alive ? 500 : 2000 + s->level * 500;
-            s->score += bonus; s->level++;
-            level_new(s);
-            snprintf(s->msg, sizeof s->msg, "Level %d (+%d%s)", s->level, bonus, alive ? "" : ", all drones down");
-            s->msg_t = 120;
-            return;
-        }
-    }
+static void add_score(sen_t *s, int n) { s->score += n; s->a.score = s->score; }
+static void tell(sen_t *s, const char *text, uint32_t col, int ms) {
+    strlcpy(s->message, text, sizeof s->message); s->msg_col = col; s->msg_ms = ms;
+}
+static void init_weapons(sen_t *s) {
+    for (int i = 0; i < NW; i++) { s->mags[i] = wdef[i].mag; s->reserves[i] = wdef[i].reserve; }
+    s->weapon = 1; s->next_weapon = 1; s->switch_ms = 0; s->reload_ms = 0; s->cooldown = 0;
+}
+static void start_reload(sen_t *s) {
+    int w = s->weapon;
+    if (s->reload_ms > 0 || s->mags[w] >= wdef[w].mag || s->reserves[w] <= 0) return;
+    s->reload_total = s->reload_ms = wdef[w].reload; arcade_fx(&s->a, AFX_RELOAD);
+}
+static void select_weapon(sen_t *s, int nw) {
+    if (nw < 0 || nw >= NW || nw == s->next_weapon) return;
+    s->next_weapon = nw; s->switch_ms = 210; s->reload_ms = 0; arcade_fx(&s->a, AFX_SWAP);
 }
 
-/* ---------------- drawing ---------------- */
-static void cast(sen_t *s) {
-    canvas_t *v = s->view;
-    float dirx = fcos_(s->ang), diry = fsin_(s->ang), plx = -diry * 0.66f, ply = dirx * 0.66f;
-    uint32_t sky = s->level % 3 == 1 ? HEX(0x101826) : s->level % 3 == 2 ? HEX(0x1A1020) : HEX(0x0C1A16);
-    for (int y = 0; y < RH / 2; y++) { uint32_t c = mix(sky, HEX(0x000000), y * 255 / (RH / 2)); for (int x = 0; x < RW; x++) v->px[y * v->stride + x] = c; }
-    for (int y = RH / 2; y < RH; y++) { uint32_t c = mix(HEX(0x000000), HEX(0x3A3A40), (y - RH / 2) * 255 / (RH / 2)); for (int x = 0; x < RW; x++) v->px[y * v->stride + x] = c; }
-    for (int x = 0; x < RW; x++) {
-        float cam = 2.0f * x / RW - 1, rx = dirx + plx * cam, ry = diry + ply * cam;
-        int mx = (int)s->px, my = (int)s->py;
-        float ddx = rx == 0 ? 1e30f : fabs_(1 / rx), ddy = ry == 0 ? 1e30f : fabs_(1 / ry), sdx, sdy;
-        int stx, sty, side = 0, t = 1;
-        if (rx < 0) { stx = -1; sdx = (s->px - mx) * ddx; } else { stx = 1; sdx = (mx + 1 - s->px) * ddx; }
-        if (ry < 0) { sty = -1; sdy = (s->py - my) * ddy; } else { sty = 1; sdy = (my + 1 - s->py) * ddy; }
-        for (int n = 0; n < 64; n++) {
-            if (sdx < sdy) { sdx += ddx; mx += stx; side = 0; } else { sdy += ddy; my += sty; side = 1; }
-            if (mx < 0 || my < 0 || mx >= MW || my >= MH) break;
-            if (s->map[my][mx]) { t = s->map[my][mx]; break; }
-        }
-        float dist = side ? sdy - ddy : sdx - ddx;
-        if (dist < 0.05f) dist = 0.05f;
-        s->zbuf[x] = dist;
-        int h = (int)(RH / dist), y0 = RH / 2 - h / 2;
-        float wx = side ? s->px + dist * rx : s->py + dist * ry; wx -= (int)wx;
-        int tx = (int)(wx * TS) & (TS - 1);
-        int shade = MIN(230, (int)(dist * 22)) + (side ? 30 : 0);
-        for (int y = MAX(0, y0); y < MIN(RH, y0 + h); y++) {
-            int ty = ((y - y0) * TS / MAX(1, h)) & (TS - 1);
-            v->px[y * v->stride + x] = mix(tex[t > 3 ? 1 : t][ty * TS + tx], HEX(0x000000), MIN(255, shade));
+static bool ray_wall_cells(sen_t *s, float ox, float oz, float dx, float dz, float maxd) {
+    if (fabsf_(dx) < .00001f && fabsf_(dz) < .00001f) return maxd;
+    int mx = (int)ox, mz = (int)oz; if (solid_cell(s, mx, mz)) return 0;
+    float ddx = fabsf_(dx) < .00001f ? 1e20f : fabsf_(1.0f / dx), ddz = fabsf_(dz) < .00001f ? 1e20f : fabsf_(1.0f / dz);
+    int sx = dx < 0 ? -1 : 1, sz = dz < 0 ? -1 : 1;
+    float sdx = dx < 0 ? (ox - mx) * ddx : (mx + 1 - ox) * ddx;
+    float sdz = dz < 0 ? (oz - mz) * ddz : (mz + 1 - oz) * ddz;
+    float t = 0;
+    for (int n = 0; n < 64; n++) {
+        if (sdx < sdz) { t = sdx; sdx += ddx; mx += sx; } else { t = sdz; sdz += ddz; mz += sz; }
+        if (t > maxd) return maxd;
+        if (solid_cell(s, mx, mz)) return t;
+    }
+    return maxd;
+}
+static bool line_clear(sen_t *s, float x0, float z0, float x1, float z1) {
+    float dx = x1-x0, dz = z1-z0, d = sqrt_(dx*dx + dz*dz); if (d < .001f) return true;
+    return ray_wall_cells(s, x0, z0, dx/d, dz/d, d + .1f) >= d - .08f;
+}
+static bool ray_sphere(float ox,float oy,float oz,float dx,float dy,float dz,float cx,float cy,float cz,float rad,float *out) {
+    float ax=cx-ox, ay=cy-oy, az=cz-oz, tca=ax*dx+ay*dy+az*dz; if (tca < 0) return false;
+    float d2 = ax*ax+ay*ay+az*az - tca*tca, r2=rad*rad; if (d2 > r2) return false;
+    float t = tca - sqrt_(r2 - d2); if (t < 0) return false; *out = t; return true;
+}
+
+/* ---------------- level generation ---------------- */
+static void add_pickup(sen_t *s, int x, int z, int kind) {
+    if (s->npickups >= MAXPICK) return;
+    s->pickups[s->npickups++] = (pickup_t){ x + .5f, z + .5f, kind, false, rnd_range(s, 628) / 100.0f };
+}
+static void level_new(sen_t *s) {
+    memset(s->map, 1, sizeof s->map);
+    for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
+        uint32_t r = rnd_seed(s);
+        s->map[z][x] = (x == 0 || z == 0 || x == MW-1 || z == MH-1) ? (uint8_t)(1 + (r % 3)) : (uint8_t)(1 + r % 4);
+    }
+    int stack[MW * MH], sp = 0; bool seen[MH][MW]; memset(seen, 0, sizeof seen);
+    stack[sp++] = MW + 1; seen[1][1] = true; s->map[1][1] = 0;
+    static const int ddx[4] = { 2, -2, 0, 0 }, ddz[4] = { 0, 0, 2, -2 };
+    while (sp) {
+        int cur = stack[sp-1], cx = cur % MW, cz = cur / MW, opts[4], no = 0;
+        for (int k = 0; k < 4; k++) { int nx = cx+ddx[k], nz = cz+ddz[k]; if (nx > 0 && nz > 0 && nx < MW-1 && nz < MH-1 && !seen[nz][nx]) opts[no++] = k; }
+        if (!no) { sp--; continue; }
+        int k = opts[rnd_range(s, no)], nx = cx+ddx[k], nz = cz+ddz[k];
+        s->map[cz + ddz[k]/2][cx + ddx[k]/2] = 0; s->map[nz][nx] = 0; seen[nz][nx] = true; stack[sp++] = nz*MW + nx;
+    }
+    for (int i = 0; i < 28; i++) {
+        int x = 1 + rnd_range(s, MW-2), z = 1 + rnd_range(s, MH-2);
+        if ((x + z) & 1) s->map[z][x] = 0;
+    }
+    for (int i = 0; i < 3; i++) {
+        int rx = 2 + rnd_range(s, MW-7), rz = 2 + rnd_range(s, MH-7);
+        for (int z = rz; z < rz+3; z++) for (int x = rx; x < rx+3; x++) s->map[z][x] = 0;
+    }
+    int dist[MH][MW]; memset(dist, -1, sizeof dist);
+    int q[MW*MH], qh = 0, qt = 0; dist[1][1] = 0; q[qt++] = MW + 1;
+    static const int ax[4] = { 1,-1,0,0 }, az[4] = { 0,0,1,-1 };
+    int far = MW + 1;
+    while (qh < qt) {
+        int c = q[qh++], x = c % MW, z = c / MW;
+        for (int k = 0; k < 4; k++) { int nx = x+ax[k], nz = z+az[k]; if (nx >= 0 && nz >= 0 && nx < MW && nz < MH && !s->map[nz][nx] && dist[nz][nx] < 0) { dist[nz][nx] = dist[z][x] + 1; q[qt++] = nz*MW + nx; if (dist[nz][nx] > dist[far/MW][far%MW]) far = nz*MW + nx; } }
+    }
+    s->px = 1.5f; s->pz = 1.5f; s->jump = 0; s->vy = 0; s->yaw = !s->map[1][2] ? 1.5707963f : 0;
+    s->pitch = 0; s->cores = 0; s->portal_active = false; s->nenemies = 0; s->npickups = 0;
+    memset(s->bolts, 0, sizeof s->bolts); memset(s->rockets, 0, sizeof s->rockets);
+    memset(s->tracers, 0, sizeof s->tracers); memset(s->parts, 0, sizeof s->parts);
+    add_pickup(s, far % MW, far / MW, 4);
+    /* Three data cores in rooms away from the insertion point. */
+    int cores_added = 0;
+    for (int n = 0; n < 3; n++) {
+        for (int tries = 0; tries < 300; tries++) {
+            int x = 1 + rnd_range(s, MW-2), z = 1 + rnd_range(s, MH-2);
+            if (s->map[z][x] || dist[z][x] < 8 || (x == far % MW && z == far / MW)) continue;
+            bool unique = true; for (int j = 0; j < s->npickups; j++) if ((int)s->pickups[j].x == x && (int)s->pickups[j].z == z) unique = false;
+            if (unique) { add_pickup(s, x, z, 3); cores_added++; break; }
         }
     }
-    /* sprites, far to near */
-    struct { float x, y; int k; int hit; float bob; } sp[MAXE + MAXP + MAXB]; int ns = 0;
-    for (int i = 0; i < s->ne; i++) if (!s->e[i].dead) { sp[ns].x = s->e[i].x; sp[ns].y = s->e[i].y; sp[ns].k = 0; sp[ns].hit = s->e[i].hit; sp[ns].bob = s->e[i].bob; ns++; }
-    for (int i = 0; i < s->npk; i++) if (!s->pk[i].taken) { sp[ns].x = s->pk[i].x; sp[ns].y = s->pk[i].y; sp[ns].k = s->pk[i].kind + 1; sp[ns].hit = 0; sp[ns].bob = 0; ns++; }
-    for (int i = 0; i < MAXB; i++) if (s->b[i].live) { sp[ns].x = s->b[i].x; sp[ns].y = s->b[i].y; sp[ns].k = 9; sp[ns].hit = 0; sp[ns].bob = 0; ns++; }
-    float inv = 1.0f / (plx * diry - dirx * ply);
-    for (int a = 1; a < ns; a++) for (int b = a; b > 0; b--) {
-        float d0 = (sp[b].x - s->px) * (sp[b].x - s->px) + (sp[b].y - s->py) * (sp[b].y - s->py);
-        float d1 = (sp[b - 1].x - s->px) * (sp[b - 1].x - s->px) + (sp[b - 1].y - s->py) * (sp[b - 1].y - s->py);
-        if (d0 > d1) { __typeof__(sp[0]) t = sp[b]; sp[b] = sp[b - 1]; sp[b - 1] = t; } else break;
+    if (cores_added < 3) {
+        for (int z = 1; z < MH - 1 && cores_added < 3; z++) for (int x = 1; x < MW - 1 && cores_added < 3; x++) {
+            if (s->map[z][x] || dist[z][x] < 3) continue;
+            bool unique = true; for (int j = 0; j < s->npickups; j++) if ((int)s->pickups[j].x == x && (int)s->pickups[j].z == z) unique = false;
+            if (unique) { add_pickup(s, x, z, 3); cores_added++; }
+        }
     }
-    for (int i = 0; i < ns; i++) {
-        float rx = sp[i].x - s->px, ry = sp[i].y - s->py;
-        float tx = inv * (diry * rx - dirx * ry), ty = inv * (-ply * rx + plx * ry);
-        if (ty < 0.1f) continue;
-        int sx = (int)((RW / 2) * (1 + tx / ty));
-        if (sp[i].k == 9) {                              /* a bolt: a bright dot */
-            int r = MAX(1, (int)(6 / ty));
-            if (sx >= 0 && sx < RW && ty < s->zbuf[sx]) for (int yy = -r; yy <= r; yy++) for (int xx = -r; xx <= r; xx++) {
-                int px = sx + xx, py = RH / 2 + yy; if (px >= 0 && px < RW && py >= 0 && py < RH && xx * xx + yy * yy <= r * r) v->px[py * v->stride + px] = HEX(0xFFB040);
+    for (int n = 0; n < 5; n++) {
+        for (int tries = 0; tries < 100; tries++) {
+            int x = 1 + rnd_range(s, MW-2), z = 1 + rnd_range(s, MH-2);
+            if (s->map[z][x] || dist[z][x] < 3) continue;
+            bool unique = true; for (int j = 0; j < s->npickups; j++) if ((int)s->pickups[j].x == x && (int)s->pickups[j].z == z) unique = false;
+            if (unique) { add_pickup(s, x, z, n < 2 ? 0 : n < 3 ? 1 : 2); break; }
+        }
+    }
+    int want = MIN(MAXE, 4 + s->level * 2 + s->diff);
+    for (int n = 0; n < want; n++) {
+        for (int tries = 0; tries < 300; tries++) {
+            int x = 1 + rnd_range(s, MW-2), z = 1 + rnd_range(s, MH-2);
+            if (s->map[z][x] || dist[z][x] < 5) continue;
+            bool clash = false; for (int j = 0; j < s->npickups; j++) if (s->pickups[j].kind == 4 && (int)s->pickups[j].x == x && (int)s->pickups[j].z == z) clash = true;
+            if (clash) continue;
+            int type = (s->level >= 2 && n == 0) || (n > 2 && rnd_range(s, 5) == 0) ? 1 : 0;
+            enemy_t *e = &s->enemies[s->nenemies++];
+            memset(e, 0, sizeof *e); e->x = x + .5f; e->z = z + .5f; e->type = type; e->maxhp = e->hp = type ? 260 : 92 + s->level * 14;
+            e->phase = rnd_range(s, 628) / 100.0f; e->cool = 700 + rnd_range(s, 1200); e->angle = rnd_range(s, 628) / 100.0f;
+            break;
+        }
+    }
+    snprintf(s->message, sizeof s->message, "SECTOR %02d // %s", s->level, sector_names[(s->level-1) % SE_LEVELS]);
+    s->msg_col = OR; s->msg_ms = 3000; s->intro_ms = 3400;
+}
+
+/* ---------------- player and weapons ---------------- */
+static void hurt_player(sen_t *s, int amount) {
+    if (s->a.mode != ARC_PLAY) return;
+    if (s->shield > 0) { int absorb = MIN(s->shield, amount * 2 / 3); s->shield -= absorb; amount -= absorb; }
+    s->hp -= amount; s->hurt_ms = 280; arcade_fx(&s->a, AFX_HURT);
+    if (s->hp <= 0) {
+        s->hp = 0;
+        snprintf(s->a.stats, sizeof s->a.stats, "Sector %d  /  %d kills  /  %d pts", s->level, s->kills, s->score);
+        arcade_finish(&s->a, false);
+    }
+}
+static void damage_enemy(sen_t *s, int idx, int dmg, float hx, float hy, float hz) {
+    if (idx < 0 || idx >= s->nenemies) return;
+    enemy_t *e = &s->enemies[idx]; if (e->dead) return;
+    e->hp -= dmg; e->flash = 150;
+    s->hitmarker_ms = 130;
+    burst(s, hx, hy, hz, 5, 0xFFFFC46A, 2.5f, .035f, 1);
+    if (e->hp <= 0) {
+        e->dead = 1; e->dead_ms = 0; e->cool = 0;
+        int reward = e->type ? 350 : 140; add_score(s, reward);
+        s->kills++; s->killmarker_ms = 260;
+        burst(s, cellw(e->x), 1.8f, cellw(e->z), 28, OR, 4.2f, .075f, 1);
+        burst(s, cellw(e->x), 1.8f, cellw(e->z), 14, 0xFFFFE4A1, 5.3f, .045f, 1);
+        burst(s, cellw(e->x), 1.8f, cellw(e->z), 10, 0xFF30323A, 1.8f, .12f, -1);
+        arcade_fx(&s->a, AFX_EXPLODE);
+    }
+}
+static void explode(sen_t *s, float x, float y, float z) {
+    burst(s, x, y, z, 26, OR, 4.7f, .10f, 1); burst(s, x, y, z, 18, 0xFFFFDEA2, 5.8f, .06f, 1);
+    burst(s, x, y, z, 16, 0xFF343A40, 1.6f, .16f, -1); arcade_fx(&s->a, AFX_EXPLODE);
+    for (int i = 0; i < s->nenemies; i++) {
+        enemy_t *e = &s->enemies[i]; if (e->dead) continue;
+        float dx = cellw(e->x) - x, dy = 1.8f - y, dz = cellw(e->z) - z, d = sqrt_(dx*dx+dy*dy+dz*dz);
+        if (d < wdef[4].splash) {
+            int dmg = (int)(wdef[4].damage * (1.0f - d / wdef[4].splash * .62f));
+            if (dmg > 0) damage_enemy(s, i, dmg, x, y, z);
+        }
+    }
+}
+static void fire_weapon(sen_t *s) {
+    if (s->a.mode != ARC_PLAY || s->cooldown > 0 || s->switch_ms > 0 || s->reload_ms > 0) return;
+    int wi = s->weapon;
+    if (s->mags[wi] <= 0) { if (s->reserves[wi] > 0) start_reload(s); else arcade_fx(&s->a, AFX_FAIL); s->cooldown = 170; return; }
+    s->mags[wi]--; s->cooldown = s->cool_max = wdef[wi].delay; s->flash_ms = 85;
+    s->fire_anim = MIN(180, wdef[wi].delay / 2 + 40); s->kick = minf_(.26f, s->kick + wdef[wi].kick);
+    s->pitch = minf_(.98f, s->pitch + wdef[wi].kick * .55f); s->recoil_m += wdef[wi].kick * .55f;
+    float fx,fy,fz, rx,ry,rz, ux,uy,uz; camera_axes(s, &fx,&fy,&fz,&rx,&ry,&rz,&ux,&uy,&uz);
+    float ox = cellw(s->px), oy = eye_y(s), oz = cellw(s->pz);
+    float muzzle_fwd = .48f, muzzle_right = .19f, muzzle_up = -.16f;
+    float mx = ox + fx*muzzle_fwd + rx*muzzle_right + ux*muzzle_up;
+    float my = oy + fy*muzzle_fwd + ry*muzzle_right + uy*muzzle_up;
+    float mz = oz + fz*muzzle_fwd + rz*muzzle_right + uz*muzzle_up;
+    if (wdef[wi].kind == 3) {
+        /* Rocket: a live projectile with splash. */
+        float yaw = s->yaw + (rnd_unit(s)-.5f) * .015f, pitch = s->pitch + (rnd_unit(s)-.5f) * .015f;
+        float sy = sin_(yaw), cy = cos_(yaw), sp = sin_(pitch), cp = cos_(pitch);
+        for (int i = 0; i < 6; i++) if (s->rockets[i].life <= 0) {
+            s->rockets[i] = (rocket_t){ mx, my, mz, sy*cp*15.5f, sp*15.5f, cy*cp*15.5f, 160 };
+            break;
+        }
+        arcade_fx(&s->a, AFX_ROCKET); return;
+    }
+    int pellets = wdef[wi].pellets;
+    for (int p = 0; p < pellets; p++) {
+        float jy = (rnd_unit(s) + rnd_unit(s) - 1.0f) * wdef[wi].spread;
+        float jp = (rnd_unit(s) + rnd_unit(s) - 1.0f) * wdef[wi].spread;
+        /* camera basis after a tiny yaw/pitch spread */
+        float yaw = s->yaw + jy, pitch = s->pitch + jp;
+        float sy = sin_(yaw), cy = cos_(yaw), sp = sin_(pitch), cp = cos_(pitch);
+        float dx = sy * cp, dy = sp, dz = cy * cp;
+        float hlen = sqrt_(dx*dx + dz*dz); if (hlen < .001f) hlen = .001f;
+        float wallc = ray_wall_cells(s, s->px, s->pz, dx/hlen, dz/hlen, 18.0f);
+        float maxt = minf_(32.0f, wallc * CELL / maxf_(.2f, cp));
+        float best = maxt; int hit = -1;
+        for (int i = 0; i < s->nenemies; i++) {
+            enemy_t *e = &s->enemies[i]; if (e->dead) continue;
+            float ex = cellw(e->x), ez = cellw(e->z), ey = 1.78f + e->type * .20f;
+            float t;
+            if (ray_sphere(ox, oy, oz, dx, dy, dz, ex, ey, ez, e->type ? .63f : .48f, &t) && t < best) {
+                if (line_clear(s, e->x, e->z, s->px, s->pz)) { best = t; hit = i; }
             }
+        }
+        if (wdef[wi].kind == 2) {
+            /* rail pierces up to three targets in order */
+            int n = 0; float ts[4]; int ids[4];
+            for (int i = 0; i < s->nenemies; i++) {
+                enemy_t *e = &s->enemies[i]; if (e->dead) continue;
+                float t; if (ray_sphere(ox,oy,oz,dx,dy,dz,cellw(e->x),1.78f+e->type*.20f,cellw(e->z),.62f,&t) && t < maxt && line_clear(s,e->x,e->z,s->px,s->pz)) {
+                    if (n < 4) { int j = n++; while (j > 0 && ts[j-1] > t) { ts[j] = ts[j-1]; ids[j] = ids[j-1]; j--; } ts[j]=t; ids[j]=i; }
+                }
+            }
+            for (int k = 0; k < n && k < 3; k++)
+                damage_enemy(s, ids[k], wdef[wi].damage - k * 18, ox+dx*ts[k], oy+dy*ts[k], oz+dz*ts[k]);
+            /* The beam keeps going through its targets and ends at the wall. */
+            best = maxt;
+            hit = n > 0 ? ids[0] : -1;
+        } else if (hit >= 0) {
+            damage_enemy(s, hit, wdef[wi].damage, ox+dx*best, oy+dy*best, oz+dz*best);
+        }
+        float ex = ox + dx*best, ey = oy + dy*best, ez = oz + dz*best;
+        if (hit < 0 && best < maxt + .2f) burst(s, ex, ey, ez, 2, 0xFFFFD28A, 1.2f, .024f, 1);
+        add_tracer(s, mx, my, mz, ex, ey, ez, wdef[wi].kind == 2 ? 0xFF7BF7FF : 0xFFFFD08A, wdef[wi].kind == 2 ? 160 : 70);
+    }
+    if (wdef[wi].kind == 1) arcade_fx(&s->a, AFX_PELLET);
+    else if (wdef[wi].kind == 2) arcade_fx(&s->a, AFX_RAIL);
+    else if (wi == 0 && wdef[wi].pellets == 1) arcade_fx(&s->a, AFX_SHOT);
+    else arcade_fx(&s->a, AFX_SHOT);
+}
+static void sentinel_reset(void *data) {
+    sen_t *s = data; arcade_t *a = &s->a;
+    s->rng = timer_ticks() ^ 0xA5E61D3Bu; s->diff = a->option;
+    s->level = 1; s->hp = s->maxhp = 100; s->shield = s->maxshield = 60; s->score = 0; s->kills = 0;
+    s->weapon = s->next_weapon = 1; s->reload_ms = s->switch_ms = s->cooldown = 0;
+    s->flash_ms = s->fire_anim = s->hurt_ms = s->hitmarker_ms = s->killmarker_ms = s->map_ms = 0;
+    s->recoil_m = s->kick = 0; s->bob_phase = s->step_acc = 0; s->jump = s->vy = 0;
+    s->inv = false; s->mouse_down = s->ads = false; s->mouse_ready = false;
+    memset(s->keys, 0, sizeof s->keys);
+    init_weapons(s); level_new(s);
+    if (a->window) a->window->cursor = CURSOR_NONE;
+    snprintf(a->stats, sizeof a->stats, "AEGIS RIDGE  /  sector 1  /  %s", a->option == 0 ? "Vigil" : a->option == 1 ? "Hardened" : "Nightmare");
+}
+
+/* ---------------- simulation ---------------- */
+static void update_enemies(sen_t *s, float dt, int ms) {
+    float pwx = cellw(s->px), pwz = cellw(s->pz), pw = s->px, pw2 = s->pz;
+    (void)pwx; (void)pwz;
+    for (int i = 0; i < s->nenemies; i++) {
+        enemy_t *e = &s->enemies[i];
+        if (e->dead >= 2) continue;
+        if (e->dead) { e->dead_ms += ms; if (e->dead_ms > 760) e->dead = 2; e->phase += dt * 3; continue; }
+        if (e->flash > 0) e->flash -= ms;
+        e->phase += dt * 1.6f;
+        float dx = pw - e->x, dz = pw2 - e->z, d = sqrt_(dx*dx + dz*dz);
+        bool sees = d < 13 && line_clear(s, e->x, e->z, pw, pw2);
+        if (sees) {
+            float want = atan2_(dx, dz); e->angle += dir_delta(want, e->angle) * minf_(1.0f, dt * 5.5f);
+            if (d > 1.75f && d < 9.5f) {
+                float speed = (e->type ? .62f : .92f) * dt * (s->diff == 2 ? 1.15f : 1.0f);
+                float mx = dx / d * speed, mz = dz / d * speed;
+                if (can_stand(s, e->x + mx, e->z, .23f)) e->x += mx;
+                if (can_stand(s, e->x, e->z + mz, .23f)) e->z += mz;
+            }
+            if (e->cool > 0) e->cool -= ms;
+            if (e->cool <= 0) {
+                if (e->charge <= 0) { e->charge = e->type ? 580 : 400; arcade_fx(&s->a, AFX_RELOAD); }
+                e->charge -= ms;
+                if (e->charge <= 0) {
+                    float ox = cellw(e->x), oy = 1.78f + e->type * .20f, oz = cellw(e->z);
+                    float tx = cellw(s->px), ty = eye_y(s) - .22f + s->jump * .2f, tz = cellw(s->pz);
+                    float bx = tx - ox, by = ty - oy, bz = tz - oz, bl = sqrt_(bx*bx + by*by + bz*bz); if (bl < .01f) bl = .01f;
+                    int count = e->type ? 2 : 1;
+                    for (int k = 0; k < count; k++) for (int b = 0; b < MAXBOLT; b++) if (s->bolts[b].life <= 0) {
+                        float spread = .06f + s->diff * .018f;
+                        float vx = bx / bl + (rnd_unit(s)-.5f)*spread*2, vy = by / bl + (rnd_unit(s)-.5f)*spread, vz = bz / bl + (rnd_unit(s)-.5f)*spread*2;
+                        float vl = sqrt_(vx*vx + vy*vy + vz*vz); if (vl < .01f) vl = .01f;
+                        float sp = e->type ? 8.2f : 7.0f;
+                        s->bolts[b] = (bolt_t){ ox + bx/bl*.5f, oy, oz + bz/bl*.5f, vx/vl*sp, vy/vl*sp, vz/vl*sp,
+                                               (e->type ? 12.0f : 7.5f) * (1.0f + s->diff * .16f), 420, e->type ? 0xFFFF6B3F : 0xFFFF8D4C };
+                        break;
+                    }
+                    e->charge = 0; e->cool = 1350 + rnd_range(s, 950) - s->diff * 140;
+                    arcade_fx(&s->a, AFX_ENEMY);
+                }
+            }
+        } else {
+            e->charge = 0; if (e->cool > 0) e->cool -= ms * .35f; if (e->cool < 450) e->cool = 450;
+            if (e->wander_ms <= 0) {
+                e->wander_ms = 900 + rnd_range(s, 1600);
+                static const int wx[4] = {1,-1,0,0}, wz[4] = {0,0,1,-1};
+                int k = rnd_range(s, 4); e->wx = (float)wx[k]; e->wz = (float)wz[k];
+            } else e->wander_ms -= ms;
+            if (e->wander_ms > 0) {
+                float speed = .34f * dt;
+                if (can_stand(s, e->x + e->wx * speed, e->z, .23f)) e->x += e->wx * speed;
+                if (can_stand(s, e->x, e->z + e->wz * speed, .23f)) e->z += e->wz * speed;
+                if (fabsf_(e->wx) + fabsf_(e->wz) > .1f) e->angle += dir_delta(atan2_(e->wx, e->wz), e->angle) * minf_(1.0f, dt * 2.0f);
+            }
+        }
+    }
+}
+static void update_objects(sen_t *s, int ms) {
+    float dt = ms * .001f;
+    float py = eye_y(s) - .30f;
+    for (int b = 0; b < MAXBOLT; b++) {
+        bolt_t *q = &s->bolts[b]; if (q->life <= 0) continue;
+        q->x += q->vx * dt; q->y += q->vy * dt; q->z += q->vz * dt; q->life -= ms;
+        float cx = worldc(q->x), cz = worldc(q->z);
+        if (solid_at(s, cx, cz) || q->y < .05f || q->y > 5.0f) {
+            burst(s, q->x, q->y, q->z, 5, q->col, 1.7f, .03f, 1); q->life = 0; continue;
+        }
+        float ppx = cellw(s->px), ppz = cellw(s->pz), dx = q->x - ppx, dz = q->z - ppz;
+        if (dx*dx + dz*dz < .16f && q->y > EYE + s->jump - 1.35f && q->y < EYE + s->jump + .62f) {
+            burst(s, q->x, q->y, q->z, 8, q->col, 2.3f, .035f, 1); hurt_player(s, (int)q->damage); q->life = 0;
+            if (s->a.mode != ARC_PLAY) return;
+        }
+    }
+    for (int r = 0; r < 6; r++) {
+        rocket_t *q = &s->rockets[r]; if (q->life <= 0) continue;
+        int sub = 3;
+        bool blew = false;
+        for (int k = 0; k < sub && !blew; k++) {
+            q->x += q->vx * dt / sub; q->y += q->vy * dt / sub; q->z += q->vz * dt / sub;
+            q->vy -= 1.1f * dt / sub;
+            if (solid_at(s, worldc(q->x), worldc(q->z)) || q->y < .08f) { explode(s, q->x, q->y, q->z); blew = true; break; }
+            for (int i = 0; i < s->nenemies; i++) {
+                enemy_t *e = &s->enemies[i]; if (e->dead) continue;
+                float dx = q->x - cellw(e->x), dy = q->y - (1.78f + e->type * .20f), dz = q->z - cellw(e->z);
+                if (dx*dx + dy*dy + dz*dz < .55f) { explode(s, q->x, q->y, q->z); blew = true; break; }
+            }
+        }
+        q->life--;
+        if (q->life <= 0 && !blew) { explode(s, q->x, q->y, q->z); blew = true; }
+        if (!blew) {
+            add_part(s, q->x, q->y, q->z, q->vx*.06f + (rnd_unit(s)-.5f)*.4f, q->vy*.06f + .15f, q->vz*.06f + (rnd_unit(s)-.5f)*.4f, .08f, 320, 0xFF7C858A, -1);
+            add_part(s, q->x, q->y, q->z, 0, 0, 0, .055f, 110, 0xFFFFB458, 0);
+        }
+        if (blew) q->life = 0;
+    }
+    (void)py;
+    /* collectible fields: spin, glow, pickup. */
+    for (int i = 0; i < s->npickups; i++) {
+        pickup_t *p = &s->pickups[i]; if (p->taken) continue;
+        p->phase += dt * (p->kind == 3 ? 1.9f : 2.5f);
+        float dx = p->x - s->px, dz = p->z - s->pz, d2 = dx*dx + dz*dz;
+        if (d2 > .60f) continue;
+        if (p->kind == 0) { if (s->hp >= s->maxhp) continue; s->hp = MIN(s->maxhp, s->hp + 30); p->taken = true; tell(s,"TRAUMA KIT  +30",0xFF9BEF9D,1200); }
+        else if (p->kind == 1) { if (s->shield >= s->maxshield) continue; s->shield = MIN(s->maxshield, s->shield + 30); p->taken = true; tell(s,"AEGIS CELL  +30",CY,1200); }
+        else if (p->kind == 2) { p->taken = true; for (int w = 0; w < NW; w++) s->reserves[w] += MAX(2, wdef[w].reserve / 4); tell(s,"ORDNANCE CRATE  restocked",0xFFFFC56D,1200); }
+        else if (p->kind == 3) {
+            p->taken = true; s->cores++; add_score(s, 250); s->recoil_m = 0;
+            burst(s, cellw(p->x), 1.15f, cellw(p->z), 24, GD, 3.4f, .06f, 1);
+            char m[80]; snprintf(m, sizeof m, "DATA CORE  %d / 3%s", s->cores, s->cores >= 3 ? "  //  LIFT ONLINE" : "");
+            tell(s, m, GD, 2000); arcade_fx(&s->a, AFX_CORE);
+            if (s->cores >= 3) { s->portal_active = true; add_score(s, 500); }
             continue;
         }
-        float scale = sp[i].k == 0 ? 0.7f : sp[i].k == 3 ? 1.0f : 0.6f;
-        int h = (int)(RH / ty * scale), wdt = h;
-        int lift = sp[i].k == 0 ? (int)(RH / ty * (0.1f + 0.05f * fsin_(sp[i].bob))) : sp[i].k == 3 ? 0 : -(int)(RH / ty * 0.2f);
-        int y0 = RH / 2 - h / 2 - lift, x0 = sx - wdt / 2;
-        const uint32_t *img = spr[sp[i].k == 0 ? 0 : sp[i].k == 1 ? 1 : sp[i].k == 2 ? 2 : 3];
-        for (int x = MAX(0, x0); x < MIN(RW, x0 + wdt); x++) {
-            if (ty >= s->zbuf[x]) continue;
-            int u = (x - x0) * TS / MAX(1, wdt);
-            for (int y = MAX(0, y0); y < MIN(RH, y0 + h); y++) {
-                uint32_t c = img[((y - y0) * TS / MAX(1, h)) * TS + u];
-                if (!c) continue;
-                if (sp[i].hit) c = HEX(0xFFFFFF);
-                v->px[y * v->stride + x] = mix(c, HEX(0x000000), MIN(200, (int)(ty * 18)));
+        else if (p->kind == 4) {
+            if (!s->portal_active) { if (s->msg_ms <= 0) tell(s,"EXTRACTION LIFT LOCKED - recover 3 data cores",OR,1600); continue; }
+            add_score(s, 1000 + s->level * 500);
+            if (s->level >= SE_LEVELS) {
+                snprintf(s->a.stats, sizeof s->a.stats, "Aegis Ridge secured  /  %d kills  /  %d pts", s->kills, s->score);
+                arcade_finish(&s->a, true); return;
             }
+            s->level++; level_new(s);
+            s->hp = MIN(s->maxhp, s->hp + 25); s->shield = MIN(s->maxshield, s->shield + 20);
+            for (int w = 0; w < NW; w++) s->reserves[w] += MAX(2, wdef[w].reserve / 4);
+            s->portal_active = false; arcade_fx(&s->a, AFX_SECTOR); return;
+        }
+        arcade_fx(&s->a, AFX_PICKUP);
+    }
+}
+static void sentinel_step(sen_t *s, int ms) {
+    if (s->a.mode != ARC_PLAY || s->inv) return;
+    float dt = ms * .001f;
+    if (s->intro_ms > 0) s->intro_ms -= ms;
+    if (s->msg_ms > 0) s->msg_ms -= ms;
+    if (s->map_ms > 0) s->map_ms -= ms;
+    if (s->flash_ms > 0) s->flash_ms -= ms;
+    if (s->fire_anim > 0) s->fire_anim -= ms;
+    if (s->hurt_ms > 0) s->hurt_ms -= ms;
+    if (s->hitmarker_ms > 0) s->hitmarker_ms -= ms;
+    if (s->killmarker_ms > 0) s->killmarker_ms -= ms;
+    if (s->cooldown > 0) s->cooldown -= ms;
+    if (s->switch_ms > 0) { s->switch_ms -= ms; if (s->switch_ms <= 0) { s->weapon = s->next_weapon; s->switch_ms = 0; } }
+    if (s->reload_ms > 0) {
+        s->reload_ms -= ms;
+        if (s->reload_ms <= 0) {
+            int w = s->weapon, need = wdef[w].mag - s->mags[w], take = MIN(need, s->reserves[w]);
+            s->mags[w] += take; s->reserves[w] -= take; s->reload_ms = 0;
+        }
+    }
+    if (s->kick > 0) s->kick = maxf_(0, s->kick - dt * 1.8f);
+    if (s->recoil_m > 0) {
+        float back = minf_(s->recoil_m, dt * .95f + .001f);
+        s->pitch = maxf_(-.98f, s->pitch - back); s->recoil_m -= back;
+    }
+    if (s->a.mode != ARC_PLAY) return;
+    /* keyboard look, WASD, sprint and jump */
+    float look = (s->keys[KEY_RIGHT] - s->keys[KEY_LEFT]) * 1.85f * dt;
+    s->yaw += look;
+    s->pitch = CLAMP(s->pitch + (s->keys[KEY_UP] - s->keys[KEY_DOWN]) * 1.35f * dt, -.98f, .98f);
+    if (s->yaw > 3.14159265f || s->yaw < -3.14159265f) { while (s->yaw > 3.14159265f) s->yaw -= 6.2831853f; while (s->yaw < -3.14159265f) s->yaw += 6.2831853f; }
+    float fwd = s->keys['w'] - s->keys['s'], side = s->keys['d'] - s->keys['a'];
+    float len = sqrt_(fwd*fwd + side*side); if (len > .01f) { fwd /= len; side /= len; }
+    bool sprint = s->keys[KEY_LSHIFT] || s->keys[KEY_RSHIFT];
+    float speed = (sprint ? 3.25f : 2.18f) * (s->ads ? .64f : 1.0f);
+    float fx = sin_(s->yaw), fz = cos_(s->yaw), rx = cos_(s->yaw), rz = -sin_(s->yaw);
+    float vx = (fx * fwd + rx * side) * speed * dt, vz = (fz * fwd + rz * side) * speed * dt;
+    float moved = 0;
+    if (fabsf_(vx) + fabsf_(vz) > .0001f) {
+        float nx = s->px + vx; if (can_stand(s, nx, s->pz, .25f)) { moved += fabsf_(nx - s->px); s->px = nx; }
+        float nz = s->pz + vz; if (can_stand(s, s->px, nz, .25f)) { moved += fabsf_(nz - s->pz); s->pz = nz; }
+        s->bob_phase += moved * 9.0f;
+        s->step_acc += moved;
+        if (s->step_acc > (sprint ? .42f : .55f)) { s->step_acc = 0; arcade_fx(&s->a, AFX_FOOT); }
+        if (s->keys[KEY_LSHIFT] || s->keys[KEY_RSHIFT]) {
+            /* slight weapon sway while sprinting is included in the draw. */
+        }
+    }
+    if (s->jump_req) { if (s->jump <= 0) { s->vy = 3.0f; s->jump = .001f; arcade_fx(&s->a, AFX_JUMP); } s->jump_req = false; }
+    if (s->jump > 0) { s->vy -= 8.4f * dt; s->jump += s->vy * dt; if (s->jump <= 0) { s->jump = 0; s->vy = 0; } }
+    /* automatic fire */
+    if (wdef[s->weapon].auto_fire && (s->mouse_down || s->keys[KEY_LCTRL])) fire_weapon(s);
+    update_enemies(s, dt, ms);
+    update_objects(s, ms);
+    if (s->a.mode != ARC_PLAY) return;
+    /* particles */
+    for (int i = 0; i < MAXPART; i++) {
+        se_part_t *p = &s->parts[i]; if (p->life <= 0) continue;
+        p->x += p->vx * dt; p->y += p->vy * dt; p->z += p->vz * dt; p->life -= ms;
+        if (p->gravity > 0) p->vy -= 3.6f * dt;
+        else if (p->gravity < 0) { p->vx *= .97f; p->vz *= .97f; p->vy += .35f * dt; }
+        else { p->vx *= .98f; p->vy *= .98f; p->vz *= .98f; }
+    }
+    for (int i = 0; i < MAXTRACER; i++) if (s->tracers[i].life > 0) s->tracers[i].life -= ms;
+    /* count remaining threats for the objective strip */
+    snprintf(s->a.stats, sizeof s->a.stats, "Sector %d  /  %d cores  /  %d kills  /  %d pts", s->level, s->cores, s->kills, s->score);
+}
+static void sentinel_update(void *data, int ms) {
+    sen_t *s = data;
+    if (s->a.mode != ARC_PLAY || s->inv) return;
+    /* Keep real-time pace on slower software-rendered frames by splitting
+     * long timer intervals into <=50 ms simulation steps. */
+    int left = MIN(ms, 100);
+    while (left > 0) {
+        int step = MIN(left, 50);
+        sentinel_step(s, step);
+        left -= step;
+        if (s->a.mode != ARC_PLAY || s->inv) break;
+    }
+}
+
+/* ---------------- 3D scene ---------------- */
+static void draw_sky(sen_t *s, canvas_t *view) {
+    if (!s->sky_img) { gfx_clear(view, HEX(0x3b556d)); return; }
+    canvas_t *im = s->sky_img; float focal = focal_px(s);
+    float pitch_px = sin_(s->pitch) * focal;
+    float horizon = VH * .5f + pitch_px;
+    float yaw_u = (-s->yaw / 6.2831853f) * im->w * 0.70f; while (yaw_u < 0) yaw_u += im->w; while (yaw_u >= im->w) yaw_u -= im->w;
+    for (int y = 0; y < VH; y++) {
+        float t = (y - horizon) / VH; /* below horizon gives positive */
+        float vf = im->h * (.61f + t * 1.14f);
+        int sy = (int)vf; if (sy < 0) sy = 0; if (sy >= im->h) sy = im->h - 1;
+        const uint32_t *src = im->px + sy * im->stride; uint32_t *dst = view->px + y * view->stride;
+        float uf = yaw_u;
+        for (int x = 0; x < VW; x++) {
+            int ux = (int)uf; if (ux >= im->w) ux %= im->w;
+            dst[x] = src[ux] | 0xFF000000u;
+            uf += im->w * .46f / VW;
+        }
+    }
+    for (int y = 0; y < VH/5; y++) blend_rect(view,0,y,VW,1,HEX(0x10243a), (VH/5-y)*18/VH);
+}
+static void draw_floor(sen_t *s, r3d_t *r) {
+    r->texture = material(s, 3); r->model = m4_identity();
+    for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
+        if (s->map[z][x]) continue;
+        float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
+        r3d_vertex_t q[4] = {
+            { x0, 0, z0, 0, 1, 0,0,0, 0xFFECEEEE }, { x0, 0, z1, 0, 0, 0,0,0, 0xFFECEEEE },
+            { x1, 0, z1, 1, 0, 0,0,0, 0xFFDDE3E5 }, { x1, 0, z0, 1, 1, 0,0,0, 0xFFDDE3E5 },
+        };
+        r3d_quad(r, q);
+    }
+}
+static canvas_t *wall_mat(sen_t *s, uint8_t m) {
+    switch (m) { case 1: return material(s,0); case 2: return material(s,1); case 3: return material(s,2); default: return material(s,5); }
+}
+static void wall_face(r3d_t *r, float ax,float az,float bx,float bz, uint32_t lo, uint32_t hi) {
+    float y0 = 0, y1 = WALLH;
+    r3d_vertex_t q[4] = {
+        { ax,y0,az, 0,1, 0,0,0,lo }, { bx,y0,bz, 1,1, 0,0,0,lo },
+        { bx,y1,bz, 1,0, 0,0,0,hi }, { ax,y1,az, 0,0,0,0,0,hi },
+    };
+    r3d_quad(r, q);
+}
+static void draw_walls(sen_t *s, r3d_t *r) {
+    r->model = m4_identity();
+    for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
+        uint8_t m = s->map[z][x]; if (!m) continue;
+        float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
+        uint32_t lo = 0xFFC2CACE, hi = 0xFFFFF4E8;
+        r->texture = wall_mat(s, m);
+        if (z > 0 && !s->map[z-1][x]) wall_face(r, x0, z0, x1, z0, shade(lo, 76), shade(hi, 88));
+        if (z < MH-1 && !s->map[z+1][x]) wall_face(r, x1, z1, x0, z1, shade(lo, 100), hi);
+        if (x > 0 && !s->map[z][x-1]) wall_face(r, x0, z1, x0, z0, shade(lo, 82), shade(hi, 91));
+        if (x < MW-1 && !s->map[z][x+1]) wall_face(r, x1, z0, x1, z1, shade(lo, 93), shade(hi, 96));
+    }
+    /* thin orange datum line along the base of each visible wall. */
+    r->texture = NULL;
+    for (int z = 0; z < MH; z++) for (int x = 0; x < MW; x++) {
+        if (!s->map[z][x]) continue;
+        float x0 = cell_iw(x) - CELL*.5f, x1 = x0 + CELL, z0 = cell_iw(z) - CELL*.5f, z1 = z0 + CELL;
+        uint32_t c = 0xFFE59A59;
+        r3d_vertex_t q[4];
+        #define BAND(ax,az,bx,bz) do { r3d_vertex_t v[4] = { {(ax),.12f,(az),0,1,0,0,0,c}, {(bx),.12f,(bz),1,1,0,0,0,c}, {(bx),.27f,(bz),1,0,0,0,0,c}, {(ax),.27f,(az),0,0,0,0,0,c} }; memcpy(q,v,sizeof v); r3d_quad(r,q); } while(0)
+        if (z > 0 && !s->map[z-1][x]) BAND(x0+.02f, z0-.016f, x1-.02f, z0-.016f);
+        if (z < MH-1 && !s->map[z+1][x]) BAND(x1-.02f, z1+.016f, x0+.02f, z1+.016f);
+        if (x > 0 && !s->map[z][x-1]) BAND(x0-.016f, z1-.02f, x0-.016f, z0+.02f);
+        if (x < MW-1 && !s->map[z][x+1]) BAND(x1+.016f, z0+.02f, x1+.016f, z1-.02f);
+        #undef BAND
+    }
+}
+static void draw_drone(sen_t *s, r3d_t *r, enemy_t *e) {
+    float cx = cellw(e->x), cz = cellw(e->z), czbase = 1.78f + e->type * .20f;
+    float bob = sin_(e->phase) * .075f; if (e->dead == 1) bob = -e->dead_ms * .003f;
+    float sc = e->type ? 1.34f : 1.0f;
+    mat4 base = m4_translate(cx, czbase + bob, cz);
+    base = m4_mul(base, m4_rotate_y(e->angle));
+    float roll = e->dead == 1 ? e->dead_ms * .004f : sin_(e->phase * 1.4f) * .07f;
+    base = m4_mul(base, m4_rotate_z(roll));
+    base = m4_mul(base, m4_scale(sc, sc, sc));
+    r->model = base;
+    uint32_t shell = e->flash > 0 ? 0xFFFFF4DE : (e->type ? 0xFFD8D2BF : OR);
+    uint32_t trim = e->type ? 0xFF323D42 : 0xFFADBEC5;
+    box(r, 0, .03f, 0, .42f, .22f, .34f, shell, material(s, 1), 0);
+    box(r, 0, -.115f, .045f, .29f, .14f, .26f, trim, material(s, 2), 0);
+    box(r, 0, -.16f, -.06f, .18f, .07f, .24f, 0xFF232C31, NULL, 0);
+    for (int side = -1; side <= 1; side += 2) {
+        box(r, side * .56f, .0f, .01f, .155f, .17f, .29f, trim, material(s, 2), 0);
+        box(r, side * .56f, .02f, .28f, .13f, .135f, .07f, shell, NULL, 0);
+        box(r, side * .56f, .205f, 0, .12f, .05f, .13f, 0xFF2B353C, NULL, 0);
+        r3d_t p; sub_model(&p, r, m4_mul(m4_translate(side * .56f, .27f, 0), m4_rotate_y(e->phase * (e->dead ? 2 : 13))));
+        box(&p, -.32f, 0, 0, .31f, .018f, .045f, 0xFF51616A, NULL, 0);
+        box(&p, .32f, 0, 0, .31f, .018f, .045f, 0xFF51616A, NULL, 0);
+        box(&p, 0, 0, -.32f, .045f, .018f, .31f, 0xFF51616A, NULL, 0);
+        box(&p, 0, 0, .32f, .045f, .018f, .31f, 0xFF51616A, NULL, 0);
+    }
+    /* front gimbal ring and red cyclopean optic */
+    box(r, 0, -.035f, .365f, .185f, .185f, .075f, 0xFF19252B, NULL, 0);
+    box(r, 0, -.035f, .415f, .14f, .14f, .04f, 0xFF7E8F95, NULL, 0);
+    uint32_t eye = e->flash > 0 ? 0xFFFFF4E0 : e->charge > 0 ? 0xFFFFE19F : 0xFFFF5B35;
+    cylinder_z(r, 0, -.035f, .455f, .095f, .095f, .034f, eye, NULL, 1);
+    if (e->type) {
+        box(r, -.23f, .19f, .13f, .11f, .07f, .16f, 0xFF3A4449, NULL, 0);
+        cylinder_z(r, -.23f, .19f, .30f, .055f, .055f, .025f, eye, NULL, 1);
+        box(r, .23f, .19f, .13f, .11f, .07f, .16f, 0xFF3A4449, NULL, 0);
+        cylinder_z(r, .23f, .19f, .30f, .055f, .055f, .025f, eye, NULL, 1);
+    }
+    box(r, 0, .25f, -.05f, .045f, .05f, .14f, 0xFF34434B, NULL, 0);
+    box(r, 0, .31f, -.09f, .025f, .09f, .025f, 0xFF9BAEB3, NULL, 0);
+    box(r, 0, -.28f, 0, .20f, .034f, .16f, e->dead ? 0xFF393E43 : 0xFF65E8F4, NULL, 1);
+}
+static void draw_pickups_3d(sen_t *s, r3d_t *r) {
+    r->model = m4_identity();
+    for (int i = 0; i < s->npickups; i++) {
+        pickup_t *p = &s->pickups[i]; if (p->taken || p->kind == 4) continue;
+        float x = cellw(p->x), z = cellw(p->z), y = p->kind == 3 ? 1.08f + sin_(p->phase) * .1f : .68f + sin_(p->phase) * .06f;
+        r->model = m4_mul(m4_translate(x, y, z), m4_rotate_y(p->phase));
+        if (p->kind == 0) {
+            box(r, 0, 0, 0, .20f, .17f, .15f, 0xFFE4E7DA, NULL, 0);
+            box(r, 0, 0, .155f, .035f, .12f, .014f, 0xFFE85C45, NULL, 1);
+            box(r, 0, 0, .155f, .12f, .035f, .014f, 0xFFE85C45, NULL, 1);
+        } else if (p->kind == 1) {
+            box(r, 0, 0, 0, .18f, .2f, .16f, 0xFF35576B, NULL, 0);
+            box(r, 0, 0, .165f, .105f, .11f, .02f, CY, NULL, 1);
+            box(r, 0, 0, .165f, .045f, .065f, .025f, 0xFFECFFFF, NULL, 1);
+        } else if (p->kind == 2) {
+            box(r, 0, 0, 0, .25f, .16f, .18f, 0xFFB77B45, material(s, 1), 0);
+            box(r, 0, .17f, 0, .255f, .025f, .185f, 0xFF2A353B, NULL, 0);
+            box(r, 0, 0, .19f, .12f, .035f, .02f, 0xFF2C373D, NULL, 0);
+        } else {
+            r->model = m4_mul(r->model, m4_rotate_z(p->phase * .7f));
+            box(r, 0, 0, 0, .22f, .30f, .22f, GD, NULL, 0);
+            box(r, 0, 0, 0, .14f, .37f, .14f, 0xFFFFF0AE, NULL, 1);
+            box(r, 0, 0, 0, .31f, .13f, .31f, 0xFFF0A840, NULL, 0);
         }
     }
 }
-static void sen_paint(window_t *w) {
-    sen_t *s = w->data; canvas_t *c = w->surf;
-    if (!s->view) s->view = canvas_new(RW, RH);
-    if (!s->view) { gfx_clear(c, BLACK); return; }
-    cast(s);
-    int vh = c->h - 40;
-    blit_scaled_alpha(c, R(0, 0, c->w, vh), s->view, 255);
-    if (s->hurt) blend_rect(c, 0, 0, c->w, vh, HEX(0xC00000), s->hurt * 12);
-    /* the blaster */
-    int gx = c->w / 2, gy = vh;
-    fill_round_rect(c, gx - 30, gy - 70, 60, 80, 10, HEX(0x2A3240));
-    fill_round_rect(c, gx - 22, gy - 90, 44, 40, 8, HEX(0x5A6A82));
-    fill_rect(c, gx - 8, gy - 110, 16, 30, HEX(0x8A9AB4));
-    fill_rect(c, gx - 12, gy - 60, 24, 6, HEX(0x30E0F0));
-    if (s->flash) { fill_circle(c, gx, gy - 116, 14 + s->flash * 2, HEX(0xFFE36A)); fill_circle(c, gx, gy - 116, 8, WHITE); }
-    /* the crosshair */
-    hline(c, c->w / 2 - 10, vh / 2, 7, HEX(0x9CFF9C)); hline(c, c->w / 2 + 4, vh / 2, 7, HEX(0x9CFF9C));
-    vline(c, c->w / 2, vh / 2 - 10, 7, HEX(0x9CFF9C)); vline(c, c->w / 2, vh / 2 + 4, 7, HEX(0x9CFF9C));
-    /* the status bar */
-    gradient_v(c, 0, vh, c->w, 40, HEX(0x1A2230), HEX(0x0A0E16));
-    char b[120];
-    int alive = 0; for (int i = 0; i < s->ne; i++) alive += !s->e[i].dead;
-    draw_text(c, FONT_UI_BOLD, 12, vh + 6, "HEALTH", HEX(0x9CFF9C));
-    fill_rect(c, 12, vh + 24, 120, 8, HEX(0x203020)); fill_rect(c, 12, vh + 24, s->hp * 120 / 100, 8, s->hp > 30 ? HEX(0x40D040) : HEX(0xE04040));
-    snprintf(b, sizeof b, "ENERGY %d", s->energy); draw_text(c, FONT_UI_BOLD, 150, vh + 12, b, HEX(0x7CD0FF));
-    snprintf(b, sizeof b, "LEVEL %d   DRONES %d   SCORE %d   BEST %d", s->level, alive, s->score, s->best);
-    draw_text(c, FONT_UI_BOLD, 260, vh + 12, b, WHITE);
-    /* the map */
-    if (s->show_map) {
-        int cs = 6, ox = c->w - MW * cs - 10, oy = 10;
-        blend_rect(c, ox - 4, oy - 4, MW * cs + 8, MH * cs + 8, BLACK, 150);
-        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (s->map[y][x]) fill_rect(c, ox + x * cs, oy + y * cs, cs, cs, HEX(0x5A6A82));
-        for (int i = 0; i < s->npk; i++) if (s->pk[i].kind == 2) fill_circle(c, ox + (int)(s->pk[i].x * cs), oy + (int)(s->pk[i].y * cs), 3, HEX(0x9C6CFF));
-        for (int i = 0; i < s->ne; i++) if (!s->e[i].dead) fill_rect(c, ox + (int)(s->e[i].x * cs) - 1, oy + (int)(s->e[i].y * cs) - 1, 3, 3, HEX(0xFF4030));
-        int ppx = ox + (int)(s->px * cs), ppy = oy + (int)(s->py * cs);
-        fill_circle(c, ppx, ppy, 3, HEX(0x9CFF9C));
-        draw_line(c, ppx, ppy, ppx + (int)(fcos_(s->ang) * 8), ppy + (int)(fsin_(s->ang) * 8), HEX(0x9CFF9C));
+static void draw_world(sen_t *s, r3d_t *r) {
+    draw_floor(s, r); draw_walls(s, r);
+    draw_pickups_3d(s, r);
+    r->model = m4_identity();
+    for (int i = 0; i < s->nenemies; i++) draw_drone(s, r, &s->enemies[i]);
+    r->model = m4_identity();
+}
+static void draw_viewmodel(sen_t *s, canvas_t *view, r3d_t *world, float *muzzle_x, float *muzzle_y) {
+    r3d_t g;
+    if (!r3d_begin_with(&g, view, R(0, 0, VW, VH), world->depth, true)) return;
+    g.cull_back = false; g.lighting = false; g.blend = false; g.bilinear = true; g.alpha = 255;
+    g.proj = m4_perspective(s->ads ? .86f : .90f, (float)VW / VH, .025f, 4.0f);
+    g.view_m = m4_identity();
+    int wi = s->weapon;
+    float bobx = sin_(s->bob_phase) * .009f, boby = fabsf_(sin_(s->bob_phase)) * .008f;
+    float relT = s->reload_ms > 0 ? 1.0f - (float)s->reload_ms / s->reload_total : 0.0f;
+    float dip = s->reload_ms > 0 ? sin_(relT * 3.14159265f) : 0.0f;
+    float rec = s->fire_anim > 0 ? (float)s->fire_anim / 180.0f : 0.0f;
+    float sw = s->switch_ms > 0 ? sin_((1.0f - s->switch_ms / 210.0f) * 3.14159265f) : 0.0f;
+    float ads = s->ads ? 1.0f : 0.0f, gs = .72f;
+    float gx = .30f + bobx - ads * .155f, gy = -.255f - boby + ads * .035f - dip * .20f - sw * .28f, gz = -.80f + rec * .040f;
+    mat4 gm = m4_translate(gx, gy, gz);
+    gm = m4_mul(gm, m4_rotate_x(-dip * .72f + s->kick * .16f + sw * .2f));
+    gm = m4_mul(gm, m4_rotate_z(ads * .0f + dip * .24f));
+    gm = m4_mul(gm, m4_scale(gs, gs, gs));
+    g.model = gm;
+    uint32_t steel = 0xFF536570, light = 0xFF8B9DA4, charcoal = 0xFF202D34, orange = 0xFFE19854, pale = 0xFFEADFCB, cyan = 0xFF66EDF6;
+    float mx = 0, my = .03f, mz = -.95f;
+    if (wi == 0) { /* VK-9 sidearm */
+        box(&g, 0, .03f, -.12f, .052f, .072f, .19f, steel, material(s, 2), 0);
+        box(&g, 0, .088f, -.13f, .043f, .022f, .18f, light, NULL, 0);
+        box(&g, 0, .105f, .02f, .022f, .022f, .035f, cyan, NULL, 1);
+        box(&g, 0, -.09f, .045f, .048f, .115f, .055f, charcoal, NULL, 0);
+        box(&g, 0, -.13f, .085f, .052f, .04f, .075f, orange, NULL, 0);
+        cylinder_z(&g, 0, .03f, -.38f, .032f, .032f, .095f, charcoal, NULL, 0);
+        cylinder_z(&g, 0, .03f, -.468f, .042f, .042f, .018f, light, NULL, 0);
+        box(&g, 0, -.03f, -.23f, .018f, .035f, .03f, pale, NULL, 0);
+        mx = 0; my = .03f; mz = -.48f;
+    } else if (wi == 1) { /* M7 pulse carbine */
+        box(&g, 0, 0, -.09f, .065f, .082f, .31f, steel, material(s, 2), 0);
+        box(&g, 0, .055f, -.20f, .072f, .04f, .18f, orange, material(s, 1), 0);
+        box(&g, 0, .035f, -.46f, .042f, .045f, .24f, charcoal, NULL, 0);
+        cylinder_z(&g, 0, .035f, -.70f, .035f, .035f, .12f, light, NULL, 0);
+        box(&g, 0, .11f, -.13f, .07f, .025f, .045f, charcoal, NULL, 0);
+        box(&g, 0, .13f, -.13f, .03f, .014f, .012f, cyan, NULL, 1);
+        box(&g, 0, -.13f, -.14f, .045f, .105f, .075f, charcoal, NULL, 0);
+        box(&g, 0, -.19f, -.17f, .04f, .06f, .04f, orange, NULL, 0);
+        box(&g, 0, -.02f, .23f, .05f, .07f, .14f, charcoal, NULL, 0);
+        box(&g, 0, .015f, .35f, .06f, .08f, .035f, steel, NULL, 0);
+        box(&g, .075f, 0, -.17f, .015f, .035f, .085f, light, NULL, 0);
+        mx = 0; my = .035f; mz = -.80f;
+    } else if (wi == 2) { /* Breacher 12, twin barrels and pump */
+        box(&g, 0, .02f, -.07f, .100f, .078f, .20f, orange, material(s, 1), 0);
+        box(&g, 0, .0f, .19f, .065f, .075f, .16f, charcoal, NULL, 0);
+        box(&g, 0, .04f, .36f, .07f, .085f, .045f, steel, NULL, 0);
+        for (int sd = -1; sd <= 1; sd += 2) {
+            cylinder_z(&g, sd * .043f, .06f, -.40f, .040f, .043f, .28f, charcoal, NULL, 0);
+            cylinder_z(&g, sd * .043f, .06f, -.665f, .045f, .045f, .018f, light, NULL, 0);
+        }
+        box(&g, 0, -.02f, -.32f, .088f, .058f, .105f, 0xFF8A6847, NULL, 0);
+        box(&g, 0, .10f, -.25f, .105f, .026f, .035f, charcoal, NULL, 0);
+        box(&g, 0, -.105f, .02f, .048f, .10f, .058f, charcoal, NULL, 0);
+        box(&g, 0, .002f, -.08f, .015f, .07f, .11f, orange, NULL, 0);
+        mx = 0; my = .06f; mz = -.70f;
+    } else if (wi == 3) { /* Arc Lance with twin rails and coils */
+        box(&g, 0, .015f, -.06f, .078f, .072f, .28f, charcoal, material(s, 2), 0);
+        box(&g, 0, .02f, -.33f, .072f, .055f, .20f, orange, NULL, 0);
+        for (int sd = -1; sd <= 1; sd += 2) {
+            box(&g, sd * .055f, .04f, -.62f, .022f, .022f, .25f, cyan, NULL, 1);
+            cylinder_z(&g, sd * .055f, .04f, -.83f, .022f, .022f, .04f, light, NULL, 0);
+        }
+        for (int j = 0; j < 4; j++) box(&g, 0, .04f, -.42f - j * .115f, .095f, .075f, .024f, j & 1 ? charcoal : light, NULL, 0);
+        box(&g, 0, .135f, -.20f, .045f, .05f, .14f, steel, NULL, 0);
+        cylinder_z(&g, 0, .135f, -.34f, .045f, .045f, .016f, cyan, NULL, 1);
+        box(&g, 0, -.10f, -.04f, .048f, .09f, .06f, charcoal, NULL, 0);
+        box(&g, 0, -.015f, .25f, .062f, .077f, .035f, orange, NULL, 0);
+        mx = 0; my = .04f; mz = -.89f;
+    } else { /* Hailstorm launcher */
+        cylinder_z(&g, 0, .015f, -.21f, .105f, .105f, .30f, charcoal, material(s, 2), 0);
+        cylinder_z(&g, 0, .015f, -.53f, .132f, .132f, .048f, orange, NULL, 0);
+        cylinder_z(&g, 0, .015f, -.578f, .087f, .087f, .012f, 0xFF0D171C, NULL, 0);
+        cylinder_z(&g, 0, .015f, .10f, .088f, .088f, .028f, light, NULL, 0);
+        box(&g, 0, .14f, -.05f, .045f, .045f, .17f, steel, NULL, 0);
+        box(&g, 0, .19f, -.16f, .037f, .025f, .04f, cyan, NULL, 1);
+        box(&g, 0, -.115f, -.00f, .048f, .105f, .064f, charcoal, NULL, 0);
+        box(&g, -.125f, .005f, -.04f, .035f, .09f, .09f, 0xFFCC8A47, NULL, 0);
+        box(&g, .11f, .10f, -.21f, .022f, .045f, .12f, light, NULL, 0);
+        mx = 0; my = .015f; mz = -.595f;
     }
-    if (s->msg_t > 0 || s->paused) {
-        const char *m = s->paused ? "Paused - P to go on" : s->msg;
-        int tw = text_width(FONT_LARGE_BOLD, m);
-        fill_round_rect_blend(c, (c->w - tw) / 2 - 14, 30, tw + 28, 38, 8, BLACK, 160);
-        draw_text(c, FONT_LARGE_BOLD, (c->w - tw) / 2, 38, m, HEX(0xFFE36A));
+    mat4 mvp = m4_mul(g.proj, g.model);
+    if (muzzle_x) project_local(mvp, mx, my, mz, muzzle_x, muzzle_y);
+    if (s->reload_ms > 0) {
+        /* magazine drop shadow shape during the central reload dip */
+        float pr = sin_(relT * 3.14159265f);
+        r3d_t mr = g; mr.model = m4_mul(g.model, m4_translate(0, -pr * .30f, .02f));
+        box(&mr, 0, 0, 0, .036f, .075f, .045f, orange, NULL, 0);
+    }
+    /* weapon light accents: always-on diode pulse while ready, white when firing. */
+    uint32_t gl = s->flash_ms > 0 ? 0xFFFFFAE5 : cyan;
+    r3d_t m = g; m.model = m4_mul(g.model, m4_translate(-.04f, .095f, .10f));
+    box(&m, 0, 0, 0, .012f, .012f, .016f, gl, NULL, 1);
+}
+
+/* ---------------- view effects and HUD ---------------- */
+static void draw_scene_fx(sen_t *s, canvas_t *view) {
+    /* tracer beams over the scene (they can cross the view model). */
+    for (int i = 0; i < MAXTRACER; i++) {
+        se_trace_t *t = &s->tracers[i]; if (t->life <= 0) continue;
+        float ax,ay,ad,bx,by,bd; if (!project_point(s,t->x0,t->y0,t->z0,&ax,&ay,&ad) || !project_point(s,t->x1,t->y1,t->z1,&bx,&by,&bd)) continue;
+        int alpha = CLAMP(t->life * 220 / MAX(1,t->total), 35, 255);
+        (void)alpha;
+        draw_thick_line(view, (int)(ax+1), (int)ay, (int)(bx+1), (int)by, 3, shade(t->col, 48));
+        draw_thick_line(view, (int)ax, (int)ay, (int)bx, (int)by, 2, t->col);
+        if (t->total > 130) draw_thick_line(view, (int)ax, (int)ay, (int)bx, (int)by, 1, 0xFFFFFFFF);
+    }
+    /* enemy plasma and player rockets */
+    for (int i = 0; i < MAXBOLT; i++) if (s->bolts[i].life > 0) {
+        bolt_t *q = &s->bolts[i]; float x,y,d; if (!project_point(s,q->x,q->y,q->z,&x,&y,&d)) continue;
+        int r = MAX(2, MIN(10, (int)(.17f * focal_px(s) / d)));
+        se_glow(view, (int)x, (int)y, r*2+1, q->col, 120);
+        se_circle(view, (int)x, (int)y, r, q->col, 235);
+        se_circle(view, (int)x, (int)y, MAX(1,r/2), 0xFFFFF3D2, 250);
+    }
+    for (int r = 0; r < 6; r++) if (s->rockets[r].life > 0) {
+        rocket_t *q = &s->rockets[r]; float x,y,d; if (!project_point(s,q->x,q->y,q->z,&x,&y,&d)) continue;
+        int rr = MAX(3, MIN(11, (int)(.24f * focal_px(s) / d)));
+        se_glow(view,(int)x,(int)y,rr*2,0xFFFF9A46,140); se_circle(view,(int)x,(int)y,rr,0xFFD8D7CA,255);
+        se_circle(view,(int)x,(int)y+1,rr/2,0xFFFFC262,255);
+    }
+    /* pickups and the extraction lift as projected glyphs */
+    for (int i = 0; i < s->npickups; i++) {
+        pickup_t *p = &s->pickups[i]; if (p->taken) continue;
+        if (p->kind != 4 && !line_clear(s, s->px, s->pz, p->x, p->z)) continue;
+        if (p->kind == 4 && !line_clear(s, s->px, s->pz, p->x, p->z)) continue;
+        float wx = cellw(p->x), wz = cellw(p->z), x,y,d;
+        if (p->kind == 4) {
+            float basey = 1.42f;
+            if (!project_point(s, wx, basey, wz, &x, &y, &d)) continue;
+            float rx = 150.0f / d, ry = 215.0f / d; if (rx < 4) rx = 4; if (ry < 6) ry = 6; if (rx > 170) rx = 170;
+            uint32_t c1 = s->portal_active ? 0xFF72F8E0 : 0xFFE88A51;
+            uint32_t c2 = s->portal_active ? 0xFFB9FFF1 : 0xFFC3573C;
+            se_glow(view,(int)x,(int)y, (int)rx, c1, 36);
+            se_ellipse(view,(int)x,(int)y,(int)rx,(int)ry,c2,3);
+            se_ellipse(view,(int)x,(int)y,(int)(rx*.69f),(int)(ry*.69f),c1,2);
+            se_ellipse(view,(int)x,(int)y,(int)(rx*.38f),(int)(ry*.38f),0xFFFFFFFF,1);
+            /* rising portal motes */
+            for (int k = 0; k < 5; k++) {
+                float ay = sin_((timer_ticks() % 1800) / 400.0f + k * 1.3f);
+                se_circle(view,(int)(x + (k-2)*rx*.27f), (int)(y + ay*ry*.58f), 2, c1, 220);
+            }
+        } else {
+            float py = p->kind == 3 ? 1.1f : .69f;
+            if (!project_point(s, wx, py, wz, &x, &y, &d)) continue;
+            if (d > 24) continue;
+            uint32_t c = p->kind == 0 ? 0xFFFF775B : p->kind == 1 ? CY : p->kind == 2 ? 0xFFFFB463 : GD;
+            int r = MAX(2, MIN(15, (int)(.34f * focal_px(s) / d)));
+            se_glow(view,(int)x,(int)y,r, c, 70);
+            se_ellipse(view,(int)x,(int)y,r,r*.30f, c, 1);
+        }
+    }
+    /* atmospheric particles, with a soft full-sprite halo for embers. */
+    for (int i = 0; i < MAXPART; i++) {
+        se_part_t *p = &s->parts[i]; if (p->life <= 0) continue;
+        float x,y,d; if (!project_point(s,p->x,p->y,p->z,&x,&y,&d)) continue;
+        if (x < -12 || x > VW+12 || y < -12 || y > VH+12) continue;
+        int r = (int)(p->size * focal_px(s) / d); if (r < 1) r = 1; if (r > 9) r = 9;
+        int al = CLAMP((int)(p->life * 255 / p->max), 0, 255);
+        if (p->gravity >= 0) se_glow(view,(int)x,(int)y,r+1,p->col,al*75/255);
+        se_circle(view,(int)x,(int)y,r,p->col,al);
     }
 }
-static void sen_key(window_t *w, key_event_t *e) {
-    sen_t *s = w->data;
-    int k = e->key;
-    if (k >= 'A' && k <= 'Z') k += 32;
-    if (k >= 0 && k < 512) s->keys[k] = e->pressed;
-    if (!e->pressed) return;
-    if (k == KEY_F2) game_new(s);
-    else if (k == 'm') s->show_map = !s->show_map;
-    else if (k == 'p' || k == KEY_ESC) s->paused = !s->paused;
-    w->dirty = true;
+static void world_to_screen_pickup(sen_t *s, canvas_t *c, float wx, float wy, float wz, int *ox, int *oy, int *vis) {
+    float x,y,d; *vis = project_point(s,wx,wy,wz,&x,&y,&d);
+    if (*vis) { *ox = (int)(x * SVW / VW); *oy = (int)(y * SVH / VH); }
 }
-static void sen_mouse(window_t *w, int type, int x, int y, int btn) { (void)x; (void)y; sen_t *s = w->data; if (type == ME_DOWN && (btn & MB_LEFT)) fire(s); }
-static void sen_activate(window_t *w, bool on) { sen_t *s = w->data; if (!on) memset(s->keys, 0, sizeof s->keys); }   /* no key stays held */
-static void sen_destroy(window_t *w) { sen_t *s = w->data; if (s->view) canvas_free(s->view); kfree(s); w->data = NULL; sen_win = NULL; }
+static void hud_panel(canvas_t *c, int x, int y, int w, int h, int cut) {
+    /* Custom chamfered translucent plate. */
+    int corner = cut;
+    for (int j = 0; j < h; j++) {
+        int inset = 0;
+        if (j < corner) inset = corner - j;
+        else if (j >= h - corner) inset = j - (h - corner - 1);
+        blend_rect(c, x + inset, y + j, w - inset, 1, HEX(0x07151d), 184);
+    }
+    draw_thick_line(c, x + corner, y, x + w - 1, y, 1, HEX(0x71848a));
+    draw_thick_line(c, x + w - 1, y + corner, x + w - 1, y + h - 1, 1, HEX(0x40565e));
+    draw_thick_line(c, x, y + corner, x + corner, y, 2, OR);
+}
+static void draw_minimap(sen_t *s, canvas_t *c, int x, int y, int size) {
+    hud_panel(c, x, y, size, size, 14);
+    int cell = (size - 24) / MW, ox = x + (size - cell * MW) / 2, oy = y + (size - cell * MH) / 2;
+    for (int z = 0; z < MH; z++) for (int mx = 0; mx < MW; mx++) {
+        if (s->map[z][mx]) blend_rect(c, ox + mx*cell, oy + z*cell, cell-1, cell-1, HEX(0x60787d), 130);
+        else if ((mx + z) & 1) blend_rect(c, ox + mx*cell, oy + z*cell, cell-1, cell-1, HEX(0x18363d), 170);
+    }
+    for (int i = 0; i < s->npickups; i++) {
+        pickup_t *p = &s->pickups[i]; if (p->taken) continue;
+        uint32_t col = p->kind == 4 ? (s->portal_active ? 0xFF6FF3D9 : HEX(0xD67954)) : p->kind == 3 ? GD : p->kind == 2 ? 0xFFFFAE5A : p->kind == 1 ? CY : 0xFF9CF08E;
+        fill_circle(c, ox + (int)(p->x * cell), oy + (int)(p->z * cell), p->kind == 4 ? 4 : 2, col);
+    }
+    for (int i = 0; i < s->nenemies; i++) if (!s->enemies[i].dead) fill_circle(c, ox + (int)(s->enemies[i].x * cell), oy + (int)(s->enemies[i].z * cell), 2, HEX(0xff745d));
+    int ppx = ox + (int)(s->px * cell), ppy = oy + (int)(s->pz * cell);
+    draw_line(c, ppx, ppy, ppx + (int)(sin_(s->yaw) * 8), ppy + (int)(cos_(s->yaw) * 8), WHITE);
+    fill_circle(c, ppx, ppy, 2, CY);
+}
+static void draw_radar(sen_t *s, canvas_t *c, int cx, int cy) {
+    int r = 55;
+    for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) if (x*x + y*y <= r*r) blend_pixel(c, cx+x, cy+y, HEX(0x061b24), 184);
+    draw_circle(c, cx, cy, r, HEX(0x6f8d95)); draw_circle(c, cx, cy, r*2/3, HEX(0x273e45)); draw_circle(c, cx, cy, r/3, HEX(0x273e45));
+    draw_line(c, cx-r, cy, cx+r, cy, HEX(0x243f47)); draw_line(c, cx, cy-r, cx, cy+r, HEX(0x243f47));
+    int sw = (int)((timer_ticks() / 24) % 360);
+    for (int k = 0; k < 14; k++) { float a = (sw + k*2) * 1.745329e-2f; draw_line(c, cx, cy, cx + (int)(cos_(a)*r), cy + (int)(sin_(a)*r), mix(HEX(0x0e2a32), HEX(0x68edf3), k*18)); }
+    float range = 11.0f;
+    for (int i = 0; i < s->nenemies; i++) if (!s->enemies[i].dead) {
+        float dx = s->enemies[i].x - s->px, dz = s->enemies[i].z - s->pz;
+        float rx = dx*cos_(s->yaw) - dz*sin_(s->yaw), rz = dz*cos_(s->yaw) + dx*sin_(s->yaw);
+        int px = cx + (int)(rx/range*r), py = cy + (int)(rz/range*r);
+        if (px*px + py*py <= (r-2)*(r-2)) fill_circle(c, px, py, s->enemies[i].type ? 4 : 3, 0xFFFF745A);
+    }
+    pickup_t *lift = NULL; for (int i = 0; i < s->npickups; i++) if (s->pickups[i].kind == 4) lift = &s->pickups[i];
+    if (lift) {
+        float dx = lift->x - s->px, dz = lift->z - s->pz, rx = dx*cos_(s->yaw) - dz*sin_(s->yaw), rz = dz*cos_(s->yaw) + dx*sin_(s->yaw);
+        int px = cx + (int)(rx/range*r), py = cy + (int)(rz/range*r);
+        if (r*r - 100 > px*px + py*py) { draw_circle(c, px, py, 5, s->portal_active ? HEX(0x72f5de) : HEX(0xd77756)); fill_circle(c, px, py, 2, WHITE); }
+    }
+    fill_circle(c, cx, cy, 3, CY);
+    draw_text(c, FONT_SMALL, cx - r + 3, cy + r - 14, "TAC", HEX(0x759b9d));
+}
+static void draw_weapon_panel(sen_t *s, canvas_t *c) {
+    int x = SVW - 306, y = SVH - 112, w = 282, h = 88;
+    hud_panel(c, x, y, w, h, 16);
+    int wi = s->weapon, nw = s->next_weapon;
+    char ammo[28]; snprintf(ammo, sizeof ammo, "%02d", s->mags[nw]);
+    draw_text(c, FONT_UI_BOLD, x + 18, y + 13, wdef[nw].name, OR);
+    const char *wstate = nw != wi ? "CHANGING" : s->reload_ms > 0 ? "RELOADING" : "READY";
+    draw_text(c, arc_mono(11), x + w - 99, y + 16, wstate, (nw != wi || s->reload_ms > 0) ? OR : HEX(0x86b4b8));
+    draw_text(c, font_sized(FAM_SANS, 37, true, false), x + 18, y + 30, ammo, s->mags[nw] ? WHITE : 0xFFFF6D52);
+    int aw = text_width(font_sized(FAM_SANS, 37, true, false), ammo);
+    snprintf(ammo, sizeof ammo, "/ %03d", s->reserves[nw]);
+    draw_text(c, arc_mono(16), x + 26 + aw, y + 49, ammo, HEX(0xb8c8c9));
+    /* weapon selector strip */
+    for (int i = 0; i < NW; i++) {
+        int bx = x + 146 + i * 25, by = y + 37;
+        bool on = i == nw;
+        fill_rect(c, bx, by, 19, 22, on ? OR : HEX(0x23353c));
+        draw_text(c, arc_mono(12), bx + 5, by + 4, i == 0 ? "1" : i == 1 ? "2" : i == 2 ? "3" : i == 3 ? "4" : "5", on ? DK : HEX(0x92a9ac));
+        if (s->mags[i] + s->reserves[i] == 0) blend_rect(c, bx, by, 19, 22, DK, 150);
+    }
+    if (s->reload_ms > 0) {
+        int rw = (w - 34) * (s->reload_total - s->reload_ms) / MAX(1, s->reload_total);
+        fill_rect(c, x + 18, y + h - 16, w - 36, 3, HEX(0x263c42)); fill_rect(c, x + 18, y + h - 16, rw, 3, OR);
+    } else {
+        int reserve = s->reserves[nw] + s->mags[nw]; const char *status = s->mags[nw] == 0 ? "EMPTY - R TO RELOAD" : s->mags[nw] <= wdef[nw].mag / 4 ? "LOW AMMUNITION" : "INVENTORY 1-5  /  Q E  /  WHEEL";
+        draw_text(c, arc_mono(9), x + 18, y + h - 17, status, s->mags[nw] == 0 ? 0xFFFF8064 : HEX(0x7b989c));
+        (void)reserve;
+    }
+}
+static void draw_hud(sen_t *s, canvas_t *c) {
+    /* low health and hit vignettes */
+    if (s->hurt_ms > 0) {
+        int a = s->hurt_ms * 110 / 280;
+        blend_rect(c, 0, 0, SVW, 22, 0xFF8D241C, a); blend_rect(c, 0, SVH-22, SVW, 22, 0xFF8D241C, a);
+        blend_rect(c, 0, 0, 20, SVH, 0xFF8D241C, a); blend_rect(c, SVW-20, 0, 20, SVH, 0xFF8D241C, a);
+    }
+    if (s->hp < 32 && s->a.mode == ARC_PLAY) {
+        int a = 35 + (int)(sin_(timer_ticks() * .006f) * 24);
+        blend_rect(c, 0, 0, SVW, 13, 0xFF741F1C, a); blend_rect(c, 0, SVH-13, SVW, 13, 0xFF741F1C, a);
+        blend_rect(c, 0, 0, 13, SVH, 0xFF741F1C, a); blend_rect(c, SVW-13, 0, 13, SVH, 0xFF741F1C, a);
+    }
+    /* top-left operation plate */
+    hud_panel(c, 24, 23, 290, 58, 16);
+    fill_rect(c, 25, 25, 3, 41, OR);
+    draw_text(c, arc_mono(10), 42, 31, "WRLD SENTINEL  //  AEGIS RIDGE", OR);
+    char line[90]; snprintf(line, sizeof line, "SECTOR %02d  %s", s->level, sector_names[(s->level-1)%SE_LEVELS]);
+    draw_text(c, arc_font(16), 42, 45, line, WHITE);
+    int alive = 0; for (int i = 0; i < s->nenemies; i++) if (!s->enemies[i].dead) alive++;
+    snprintf(line, sizeof line, "CORES %d/3   HOSTILES %02d", s->cores, alive);
+    draw_text(c, arc_mono(10), 42, 68, line, s->cores >= 3 ? HEX(0xffdc73) : HEX(0xa5c1c4));
+    /* radar */
+    draw_radar(s, c, SVW - 94, 89);
+    /* score right of op plate */
+    snprintf(line, sizeof line, "%06d", s->score);
+    draw_text(c, arc_mono(12), 335, 31, "SCORE", HEX(0x8ca8ab)); draw_text(c, arc_font(19), 335, 45, line, WHITE);
+    /* lower-left vitals: layered hull + shield bars */
+    int x = 24, y = SVH - 112;
+    hud_panel(c, x, y, 280, 88, 16);
+    fill_rect(c, x + 18, y + 16, 3, 19, 0xFFE76A55);
+    draw_text(c, arc_mono(11), x + 29, y + 15, "BIOMETRIC", HEX(0x9dafb1));
+    snprintf(line, sizeof line, "%03d", s->hp);
+    draw_text(c, arc_font(27), x + 18, y + 27, line, s->hp < 32 ? 0xFFFF6F58 : WHITE);
+    int bw = 180, by = y + 57;
+    fill_rect(c, x + 18, by, bw, 6, HEX(0x223940));
+    for (int k = 0; k < 10; k++) if (s->hp > k * 10) fill_rect(c, x + 18 + k * bw / 10, by, bw / 10 - 2, 6, k < 3 ? 0xFFD45647 : 0xFFCFE1D9);
+    draw_text(c, arc_mono(10), x + 18, y + 68, "VITAL", HEX(0xa1b4b7));
+    draw_text(c, arc_font(15), x + 110, y + 14, "SHIELD", HEX(0x8adbe5));
+    snprintf(line, sizeof line, "%03d", s->shield);
+    draw_text(c, arc_font(27), x + 128, y + 27, line, s->shield ? CY : HEX(0x637c82));
+    fill_rect(c, x + 110, by, 153, 6, HEX(0x1a3139));
+    fill_rect(c, x + 110, by, 153 * s->shield / s->maxshield, 6, CY);
+    draw_text(c, arc_mono(10), x + 110, y + 68, "AEGIS", HEX(0x8ab4bc));
+    /* weapon plate lower-right */
+    draw_weapon_panel(s, c);
+    /* crosshair and hit confirmation */
+    int cx = SVW / 2, cy = SVH / 2;
+    int gap = 6 + (int)(s->kick * 38) + (s->ads ? -2 : 0);
+    uint32_t cc = s->hitmarker_ms > 0 ? 0xFFFFF0CF : s->ads ? 0xFFFFC784 : HEX(0xD1E9E5);
+    int th = s->ads ? 1 : 2;
+    draw_thick_line(c, cx-gap-5, cy, cx-gap+1, cy, th, cc); draw_thick_line(c, cx+gap, cy, cx+gap+6, cy, th, cc);
+    draw_thick_line(c, cx, cy-gap-5, cx, cy-gap+1, th, cc); draw_thick_line(c, cx, cy+gap, cx, cy+gap+6, th, cc);
+    fill_circle(c, cx, cy, 2, cc);
+    if (s->hitmarker_ms > 0) {
+        draw_thick_line(c, cx-9, cy-9, cx-4, cy-4, 2, 0xFFFFDCB1); draw_thick_line(c, cx+4, cy-4, cx+9, cy-9, 2, 0xFFFFDCB1);
+        draw_thick_line(c, cx-9, cy+9, cx-4, cy+4, 2, 0xFFFFDCB1); draw_thick_line(c, cx+4, cy+4, cx+9, cy+9, 2, 0xFFFFDCB1);
+    }
+    if (s->killmarker_ms > 0) {
+        draw_text(c, arc_mono(11), cx - 25, cy - 49, "NEUTRALIZED", 0xFFFF8A69);
+    }
+    /* contextual interaction prompt near extraction lift */
+    for (int i = 0; i < s->npickups; i++) if (s->pickups[i].kind == 4) {
+        float wx = cellw(s->pickups[i].x), wz = cellw(s->pickups[i].z), sx, sy, d;
+        if (project_point(s, wx, 1.5f, wz, &sx, &sy, &d) && d < 21 && line_clear(s, s->px, s->pz, s->pickups[i].x, s->pickups[i].z)) {
+            int fx = (int)(sx * SVW / VW), fy = (int)(sy * SVH / VH);
+            if (fx > 25 && fx < SVW-25 && fy > 25 && fy < SVH-25) {
+                const char *lab = s->portal_active ? "EXTRACTION LIFT" : "LIFT LOCKED";
+                int tw = text_width(arc_mono(10), lab);
+                blend_rect(c, fx - tw/2 - 6, fy - 127, tw + 12, 17, HEX(0x07151d), 200);
+                draw_text(c, arc_mono(10), fx - tw/2, fy - 123, lab, s->portal_active ? 0xFF9AFFEA : OR);
+            }
+        }
+    }
+    /* mission banner */
+    if (s->intro_ms > 0 && s->msg_ms > 0) {
+        int tw = text_width(arc_font(23), s->message);
+        int bx = (SVW - tw) / 2;
+        blend_rect(c, 0, 110, SVW, 56, HEX(0x05131a), 130);
+        hline(c, bx - 28, 124, tw + 56, OR); hline(c, bx - 28, 153, tw + 56, HEX(0x40565e));
+        draw_text(c, arc_font(23), bx, 128, s->message, WHITE);
+    } else if (s->msg_ms > 0) {
+        int tw = text_width(arc_font(15), s->message);
+        blend_rect(c, (SVW - tw)/2 - 14, 110, tw + 28, 27, HEX(0x05131a), 194);
+        draw_text(c, arc_font(15), (SVW - tw)/2, 115, s->message, s->msg_col);
+    }
+    /* subtle film grain/frame corners */
+    for (int i = 0; i < 5; i++) {
+        int len = 25 - i*4;
+        draw_line(c, 16+i, 16+i, 16+i+len, 16+i, HEX(0x81a4aa)); draw_line(c, 16+i, 16+i, 16+i, 16+i+len, HEX(0x81a4aa));
+        draw_line(c, SVW-17-i, 16+i, SVW-17-i-len, 16+i, HEX(0x81a4aa)); draw_line(c, SVW-17-i, 16+i, SVW-17-i, 16+i+len, HEX(0x81a4aa));
+    }
+    if (s->inv) {
+        /* inventory / field manual overlay */
+        blend_rect(c, 0, 0, SVW, SVH, HEX(0x041017), 242);
+        hud_panel(c, 37, 35, SVW - 74, SVH - 70, 22);
+        draw_text(c, arc_mono(12), 64, 57, "FIELD INVENTORY  //  WRLD SENTINEL", OR);
+        draw_text(c, arc_font(29), 64, 77, "LOADOUT", WHITE);
+        draw_text(c, arc_mono(10), SVW - 246, 58, "TAB TO CLOSE", HEX(0xb0c5c7));
+        for (int i = 0; i < NW; i++) {
+            int yy = 132 + i * 55; bool active = i == s->weapon;
+            fill_rect(c, 64, yy, 442, 47, active ? HEX(0x27414a) : HEX(0x102a32));
+            fill_rect(c, 64, yy, active ? 5 : 2, 47, active ? OR : HEX(0x4f6d74));
+            char idx[8]; snprintf(idx, sizeof idx, "0%d", i + 1); draw_text(c, arc_mono(13), 80, yy + 13, idx, active ? OR : HEX(0x99b3b7));
+            draw_text(c, arc_font(16), 118, yy + 6, wdef[i].name, WHITE);
+            draw_text(c, arc_mono(10), 118, yy + 27, wdef[i].tag, HEX(0x98b0b6));
+            char a[40]; snprintf(a, sizeof a, "%02d / %03d", s->mags[i], s->reserves[i]);
+            draw_text(c, arc_mono(15), 411, yy + 14, a, s->mags[i] ? WHITE : 0xFFFF7D62);
+        }
+        draw_minimap(s, c, 518, 112, 292);
+        float px = 64, py = 434;
+        draw_text(c, arc_font(14), px, py, "SECTOR BRIEF", OR);
+        char line[120];
+        snprintf(line, sizeof line, "Lift %s. Recover the three data cores from the alpine relay.", s->portal_active ? "ready" : "locked");
+        draw_text(c, font_sized(FAM_SANS, 12, false, false), px, py + 21, line, HEX(0xc7d5d5));
+        draw_text(c, arc_mono(9), px, py + 42, "WASD move   MOUSE look   LMB fire   RMB aim   R reload   SPACE jump", HEX(0x8faeb2));
+        draw_text(c, arc_mono(9), px, py + 56, "1-5 / Q E / wheel   select weapon      TAB close loadout      M tactical map", HEX(0x8faeb2));
+    } else if (s->keys['m'] || s->map_ms > 0) {
+        draw_minimap(s, c, SVW - 278, 174, 240);
+        draw_text(c, arc_mono(9), SVW - 274, 419, "TACTICAL MAP  //  M TO CLOSE", HEX(0x8faeb2));
+    }
+    if (s->a.mode == ARC_PLAY && !s->inv && s->intro_ms <= 0 && s->msg_ms <= 0 && s->flash_ms <= 0) {
+        draw_text(c, arc_mono(9), 327, SVH - 23, "TAB  LOADOUT", HEX(0x6d8b90));
+    }
+}
+static void sentinel_draw(void *data, canvas_t *c) {
+    sen_t *s = data;
+    if (!s->view) s->view = canvas_new(VW, VH);
+    if (!s->view) { gfx_clear(c, HEX(0x051017)); return; }
+    draw_sky(s, s->view);
+    r3d_t r; if (!r3d_begin(&r, s->view, R(0, 0, VW, VH))) { blit_scaled_alpha(c, R(0, 0, SVW, SVH), s->view, 255); draw_hud(s, c); return; }
+    r.cull_back = false; r.lighting = false; r.blend = false; r.bilinear = true;
+    r.proj = m4_perspective(fov_rad(s), (float)VW / VH, .06f, 46.0f);
+    r.view_m = camera_matrix(s); r.model = m4_identity();
+    draw_world(s, &r);
+    float mx = VW * .70f, my = VH * .55f;
+    draw_viewmodel(s, s->view, &r, &mx, &my);
+    if (s->flash_ms > 0) {
+        uint32_t fc = s->flash_ms > 45 ? 0xFFFFF4D2 : OR;
+        int r1 = 7 + s->flash_ms / 8;
+        se_glow(s->view, (int)mx, (int)my, r1 + 5, OR, 110);
+        draw_thick_line(s->view, (int)mx, (int)my, (int)mx - r1*2, (int)my - r1, 3, fc);
+        draw_thick_line(s->view, (int)mx, (int)my, (int)mx + r1, (int)my - r1*2, 3, fc);
+        draw_thick_line(s->view, (int)mx, (int)my, (int)mx - r1, (int)my + r1*2, 3, fc);
+        draw_thick_line(s->view, (int)mx, (int)my, (int)mx + r1*2, (int)my + r1/2, 3, fc);
+        se_circle(s->view, (int)mx, (int)my, MAX(2, r1/2), 0xFFFFFAEA, 255);
+    }
+    draw_scene_fx(s, s->view);
+    /* fine grade and scaling to the arcade's 880x550 output */
+    blit_scaled_alpha(c, R(0, 0, SVW, SVH), s->view, 255);
+    blend_rect(c, 0, 0, SVW, SVH, 0xFF192c35, 10);
+    draw_hud(s, c);
+}
+
+/* ---------------- input ---------------- */
+static void recenter_mouse(sen_t *s) {
+    window_t *w = s->a.window; if (!w) return;
+    rect_t cr = wm_client_rect(w);
+    mouse_warp(cr.x + cr.w / 2, cr.y + cr.h / 2);
+    /* The next pointer event reports the centre of the view; measuring from
+     * there keeps real motion instead of throwing away the first delta. */
+    s->last_mx = SVW / 2; s->last_my = SVH / 2;
+}
+static void sentinel_key(void *data, int key, bool down) {
+    sen_t *s = data;
+    if (key >= 0 && key < 512) s->keys[key] = down;
+    if (!down) return;
+    if (key == KEY_TAB) {
+        s->inv = !s->inv; s->mouse_down = false; s->ads = false;
+        if (s->a.window) s->a.window->cursor = s->inv ? CURSOR_ARROW : CURSOR_NONE;
+        s->mouse_ready = false;
+        if (!s->inv) { memset(s->keys, 0, sizeof s->keys); recenter_mouse(s); }
+        return;
+    }
+    if (s->inv) return;
+    if (key >= '1' && key <= '5') select_weapon(s, key - '1');
+    else if (key == 'q') select_weapon(s, (s->next_weapon + NW - 1) % NW);
+    else if (key == 'e') select_weapon(s, (s->next_weapon + 1) % NW);
+    else if (key == 'r') start_reload(s);
+    else if (key == 'm') s->map_ms = s->map_ms > 0 ? 0 : 6000;
+    else if (key == ' ' && s->a.mode == ARC_PLAY) s->jump_req = true;
+    else if (key == KEY_LCTRL && !wdef[s->weapon].auto_fire) fire_weapon(s);
+}
+static void sentinel_mouse(void *data, int type, int x, int y, int btn) {
+    sen_t *s = data;
+    if (s->inv) return;
+    if (type == ME_DOWN) {
+        if (btn & MB_LEFT) {
+            s->mouse_down = true;
+            if (!s->mouse_ready) { s->mouse_ready = true; recenter_mouse(s); }
+            fire_weapon(s);
+        }
+        if (btn & MB_RIGHT) { s->ads = true; if (!s->mouse_ready) { s->mouse_ready = true; recenter_mouse(s); } }
+        if (btn & MB_MIDDLE) select_weapon(s, (s->next_weapon + NW - 1) % NW);
+    } else if (type == ME_UP) {
+        if (btn & MB_LEFT) s->mouse_down = false;
+        if (btn & MB_RIGHT) s->ads = false;
+    } else if (type == ME_WHEEL) {
+        if (btn > 0) select_weapon(s, (s->next_weapon + NW - 1) % NW);
+        else if (btn < 0) select_weapon(s, (s->next_weapon + 1) % NW);
+    } else if (type == ME_MOVE) {
+        if (!s->mouse_ready) { s->mouse_ready = true; recenter_mouse(s); return; }
+        int dx = CLAMP(x - s->last_mx, -180, 180), dy = CLAMP(y - s->last_my, -180, 180);
+        s->yaw += dx * .0021f; s->pitch = CLAMP(s->pitch - dy * .0019f, -.98f, .98f);
+        if (s->yaw > 3.14159265f || s->yaw < -3.14159265f) { while (s->yaw > 3.14159265f) s->yaw -= 6.2831853f; while (s->yaw < -3.14159265f) s->yaw += 6.2831853f; }
+        recenter_mouse(s);
+    }
+}
+static void sentinel_release(void *data) {
+    sen_t *s = data; memset(s->keys, 0, sizeof s->keys); s->mouse_down = false; s->ads = false; s->inv = false; s->mouse_ready = false;
+    if (s->a.window) s->a.window->cursor = CURSOR_ARROW;
+}
+static void sentinel_free(void *data) {
+    sen_t *s = data; canvas_free(s->view); canvas_free(s->atlas_img); canvas_free(s->sky_img); kfree(s);
+}
+static const arcade_game_t sentinel_game = {
+    .id = ARC_SENTINEL, .width = SVW, .height = SVH, .icon = ICON_FPS, .tick_ms = 30,
+    .name = "WRLD Sentinel", .asset = "sentinel", .best_key = "sentinel_best",
+    .start = "Insert into Aegis Ridge",
+    .hint = "AEGIS RIDGE: secure three sectors of the alpine power station. Recover three data cores per sector to power the extraction lift, fight or evade hovering sentinels, and use cover. Your five-weapon loadout has its own ammunition; any ammo crate restocks all five. You can jump over plasma, sprint, aim down sights and read the sector map in TAB.",
+    .controls = { { "W A S D", "move / strafe" }, { "MOUSE", "look   LMB fire   RMB aim" },
+                  { "1-5  Q / E  Wheel", "weapon inventory" }, { "R", "reload" },
+                  { "SPACE   SHIFT", "jump   sprint" }, { "TAB   M", "loadout   tactical map" },
+                  { "P / ESC", "pause" }, { "F2", "new operation" } },
+    .option = "Threat", .choices = { "Vigil", "Hardened", "Nightmare" },
+    .reset = sentinel_reset, .update = sentinel_update, .draw = sentinel_draw,
+    .key = sentinel_key, .mouse = sentinel_mouse, .release = sentinel_release, .free = sentinel_free
+};
 void sentinel_open(void) {
-    if (sen_win && wm_alive(sen_win)) { wm_focus(sen_win); return; }
-    make_art();
-    sen_t *s = kzalloc(sizeof *s);
-    if (!s) return;
-    const char *v = settings_get("sentinel_best"); s->best = v ? atoi(v) : 0;
-    game_new(s);
-    s->show_map = true;
-    window_t *w = wm_create("WRLD Sentinel", -1, -1, 640, 440, WF_NO_MAX);
-    w->data = s; w->paint = sen_paint; w->key = sen_key; w->mouse = sen_mouse; w->destroy = sen_destroy; w->activate = sen_activate; w->icon = ICON_FPS;
-    wm_set_timer(w, 33, sen_tick);
-    sen_win = w;
+    sen_t *s = kzalloc(sizeof *s); if (!s) return;
+    load_art(s);
+    if (!arcade_open(&sentinel_game, s)) { canvas_free(s->atlas_img); canvas_free(s->sky_img); kfree(s); }
 }

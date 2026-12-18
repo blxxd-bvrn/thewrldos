@@ -1,279 +1,469 @@
-/* Orbit Pinball: an original table (a planet with three moons for bumpers, two slingshots, a
- * bank of drop targets, three rollover lanes at the top, a plunger lane on the right).
- *
- * Keys: Z or Left Shift or Left arrow - left flipper; / or Right Shift or Right arrow - right
- * flipper; hold Space (or Down) and let go to launch; F2 - new game; P - pause.
- * Scoring: moon bumpers 100, slingshots 10, drop targets 500 (all three: 5,000 and they come back
- * up), lanes 250 (all three lit: the bonus multiplier goes up, up to 5x), launching through the
- * top 1,000. Three balls; a new one comes with every 50,000.
- *
- * The physics runs 8 steps a frame (2 ms each) so a fast ball cannot pass through a flipper. */
-#include "kernel.h"
-#include "gfx.h"
-#include "theme.h"
-#include "wm.h"
-#include "apps.h"
-#include "disk.h"
+/* ORBIT PINBALL — a table above the rings. Physics and collisions are in
+ * table coordinates; the art is a blackglass illustration plus sprites and
+ * a side instrument panel. Hold Space to pull the spring, Z / and / to flip. */
+#include "arcade.h"
 
-#define PW 420
+#define PW 700
 #define PH 640
+#define TABLE_W 420
 #define BR 8.0f
-static float fabs_(float x) { return x < 0 ? -x : x; }
-static float fsqrt_(float x) { if (x <= 0) return 0; float r = x > 1 ? x / 2 : 1; for (int i = 0; i < 12; i++) r = 0.5f * (r + x / r); return r; }
-static float fsin_(float a) {                          /* within 0.001 */
-    while (a > 3.14159265f) a -= 6.2831853f;
-    while (a < -3.14159265f) a += 6.2831853f;
-    float a2 = a * a;
-    return a * (1 - a2 / 6 * (1 - a2 / 20 * (1 - a2 / 42 * (1 - a2 / 72))));
-}
-static float fcos_(float a) { return fsin_(a + 1.5707963f); }
+#define MAX_PARTS 80
 
-typedef struct { float x0, y0, x1, y1, e; int kind; } seg_t;   /* e: restitution; kind 1: slingshot */
+static float absf(float x) { return x < 0 ? -x : x; }
+static float sqrtf_(float x) { if (x <= 0) return 0; float r = x > 1 ? x / 2 : 1; for (int i = 0; i < 10; i++) r = .5f * (r + x / r); return r; }
+static float sinf_(float a) { while (a > 3.14159265f) a -= 6.2831853f; while (a < -3.14159265f) a += 6.2831853f; float a2 = a * a; return a * (1 - a2 / 6 * (1 - a2 / 20 * (1 - a2 / 42 * (1 - a2 / 72)))); }
+static float cosf_(float a) { return sinf_(a + 1.5707963f); }
+
+typedef struct { float x0, y0, x1, y1, e; int kick; } wall_t;
 typedef struct { float x, y, r; int lit; } bumper_t;
-typedef struct { float px, py, len, ang, rest, up, w; bool left, held; } flipper_t;
-typedef struct {
-    float bx, by, vx, vy; bool in_play, in_lane;
-    float plunge; bool pulling;
-    flipper_t fl[2];
-    bumper_t bump[3];
-    bool target[3]; int target_lit[3];
-    bool lane[3]; int lane_lit[3];
-    int score, balls, mult, best, next_extra;
-    bool over, paused, gate_shut;
-    char msg[64]; int msg_t;
-    int sling_lit[2];
-} pin_t;
-static window_t *pin_win;
+typedef struct { float px, py, len, ang, rest, up, speed, w; bool left, held; } flipper_t;
+typedef struct { float x, y, vx, vy, life, max, size; uint32_t color; int kind; } particle_t;
+typedef struct { float x, y; int life; char text[24]; uint32_t color; } popup_t;
+typedef struct { float x, y, life; int frame; } trail_t;
 
-/* the table's walls */
-static seg_t walls[64]; static int nwalls;
-static void wall(float x0, float y0, float x1, float y1, float e, int kind) { if (nwalls < 64) walls[nwalls++] = (seg_t){ x0, y0, x1, y1, e, kind }; }
-static void build_table(void) {
-    nwalls = 0;
-    /* the outer wall: a rounded top made of segments */
-    wall(20, 600, 20, 160, 0.5f, 0);
-    for (int i = 0; i < 10; i++) {
-        float a0 = 3.14159f + i * 3.14159f / 10, a1 = 3.14159f + (i + 1) * 3.14159f / 10;
-        wall(210 + 190 * fcos_(a0), 160 + 140 * fsin_(a0), 210 + 190 * fcos_(a1), 160 + 140 * fsin_(a1), 0.5f, 0);
+typedef struct {
+    arcade_t a;
+    wall_t walls[72]; int nwalls;
+    float bx, by, vx, vy, trailx[12], traily[12];
+    int ntrail, trail_head;
+    bool in_play, in_lane, gate_shut, pulling, plunging;
+    float plunge, acc;
+    flipper_t flipper[2];
+    bumper_t bumper[3];
+    bool target[3]; int target_flash[3];
+    bool lane[3]; int lane_flash[3];
+    int sling_flash[2];
+    int balls, max_balls, mult, next_extra, ball_save_ms, ball_no;
+    int targets_down, bump_hits;
+    particle_t parts[MAX_PARTS]; int nparts;
+    popup_t popups[12];
+    char message[64]; int message_ms; uint32_t message_color;
+    int rng;
+} pin_t;
+
+static int rnd(pin_t *p) { p->rng ^= p->rng << 13; p->rng ^= p->rng >> 17; p->rng ^= p->rng << 5; return p->rng & 0x7FFFFFFF; }
+static void add_wall(pin_t *p, float x0, float y0, float x1, float y1, float e, int kick) {
+    if (p->nwalls < (int)ARRAY_LEN(p->walls)) p->walls[p->nwalls++] = (wall_t){ x0, y0, x1, y1, e, kick };
+}
+static void build_walls(pin_t *p) {
+    p->nwalls = 0;
+    add_wall(p, 20, 600, 20, 160, .50f, 0);
+    for (int i = 0; i < 12; i++) {
+        float a0 = 3.14159265f + i * 3.14159265f / 12, a1 = 3.14159265f + (i + 1) * 3.14159265f / 12;
+        add_wall(p, 210 + 190 * cosf_(a0), 160 + 140 * sinf_(a0), 210 + 190 * cosf_(a1), 160 + 140 * sinf_(a1), .50f, 0);
     }
-    wall(400, 160, 400, 630, 0.5f, 0);                   /* the right side, outside the plunger lane */
-    wall(370, 630, 370, 210, 0.5f, 0);                   /* the plunger lane's inner wall */
-    /* the bottom: guides down to the flippers */
-    wall(20, 520, 124, 588, 0.5f, 0);
-    wall(370, 520, 266, 588, 0.5f, 0);
-    /* slingshots (kick) and their backs */
-    wall(70, 430, 120, 520, 1.25f, 1); wall(70, 430, 70, 500, 0.5f, 0); wall(70, 500, 120, 520, 0.5f, 0);
-    wall(320, 430, 270, 520, 1.25f, 1); wall(320, 430, 320, 500, 0.5f, 0); wall(320, 500, 270, 520, 0.5f, 0);
-    /* the lane dividers at the top */
-    wall(135, 70, 135, 110, 0.4f, 0); wall(195, 62, 195, 108, 0.4f, 0); wall(255, 62, 255, 108, 0.4f, 0); wall(315, 70, 315, 110, 0.4f, 0);
+    add_wall(p, 400, 160, 400, 630, .50f, 0);
+    add_wall(p, 370, 630, 370, 210, .50f, 0);
+    add_wall(p, 20, 520, 124, 588, .50f, 0);
+    add_wall(p, 370, 520, 266, 588, .50f, 0);
+    add_wall(p, 70, 430, 120, 520, 1.22f, 1); add_wall(p, 70, 430, 70, 500, .50f, 0); add_wall(p, 70, 500, 120, 520, .50f, 0);
+    add_wall(p, 320, 430, 270, 520, 1.22f, 1); add_wall(p, 320, 430, 320, 500, .50f, 0); add_wall(p, 320, 500, 270, 520, .50f, 0);
+    add_wall(p, 135, 70, 135, 110, .42f, 0); add_wall(p, 195, 62, 195, 108, .42f, 0);
+    add_wall(p, 255, 62, 255, 108, .42f, 0); add_wall(p, 315, 70, 315, 110, .42f, 0);
 }
+
+static void pop(pin_t *p, float x, float y, const char *text, uint32_t col) {
+    for (int i = 0; i < 12; i++) if (!p->popups[i].life) {
+        p->popups[i] = (popup_t){ x, y, 52, "", col };
+        strlcpy(p->popups[i].text, text, sizeof p->popups[i].text);
+        return;
+    }
+}
+static void emit(pin_t *p, float x, float y, int n, uint32_t col, float spd, int kind) {
+    for (int k = 0; k < n; k++) {
+        for (int i = 0; i < MAX_PARTS; i++) if (p->parts[i].life <= 0) {
+            float ang = (rnd(p) % 628) / 100.0f;
+            float s = spd * (0.35f + (rnd(p) % 100) / 100.0f);
+            int life = 14 + rnd(p) % 18;
+            p->parts[i] = (particle_t){ x, y, cosf_(ang) * s, sinf_(ang) * s, (float)life, (float)life, 1.5f + (rnd(p) % 25) / 10.0f, col, kind };
+            break;
+        }
+    }
+}
+static void note(pin_t *p, const char *message, uint32_t color, int ms) {
+    strlcpy(p->message, message, sizeof p->message); p->message_color = color; p->message_ms = ms;
+}
+static void set_message(pin_t *p, const char *m, int ms) { note(p, m, HEX(0x9eeeff), ms); }
+
 static void reset_ball(pin_t *p) {
-    p->bx = 385; p->by = 600; p->vx = p->vy = 0; p->in_play = true; p->in_lane = true; p->gate_shut = false; p->plunge = 0;
+    p->bx = 385; p->by = 600; p->vx = p->vy = 0; p->in_play = true; p->in_lane = true;
+    p->gate_shut = false; p->pulling = false; p->plunge = 0; p->ntrail = 0; p->trail_head = 0;
+    p->ball_save_ms = p->a.option == 0 ? 12000 : p->a.option == 1 ? 6500 : 0;
 }
-static void pin_new(pin_t *p) {
-    p->score = 0; p->balls = 3; p->mult = 1; p->over = false; p->next_extra = 50000;
+static void pin_reset(void *data) {
+    pin_t *p = data; arcade_t *a = &p->a;
+    memset(p->bumper, 0, sizeof p->bumper); memset(p->target_flash, 0, sizeof p->target_flash);
+    memset(p->lane_flash, 0, sizeof p->lane_flash); memset(p->sling_flash, 0, sizeof p->sling_flash);
+    for (int i = 0; i < MAX_PARTS; i++) p->parts[i].life = 0;
+    for (int i = 0; i < 12; i++) p->popups[i].life = 0;
+    p->targets_down = p->bump_hits = 0; p->ball_no = 1;
+    p->max_balls = a->option == 0 ? 5 : a->option == 1 ? 3 : 2;
+    p->balls = p->max_balls; p->mult = 1; p->next_extra = 50000; p->acc = 0; p->rng = (int)(timer_ticks() ^ 0x51ed27);
     for (int i = 0; i < 3; i++) { p->target[i] = true; p->lane[i] = false; }
-    p->fl[0] = (flipper_t){ 130, 590, 62, 0, 0.52f, -0.45f, 0, true, false };
-    p->fl[1] = (flipper_t){ 260, 590, 62, 0, 3.14159f - 0.52f, 3.14159f + 0.45f, 0, false, false };
-    p->fl[0].ang = p->fl[0].rest; p->fl[1].ang = p->fl[1].rest;
-    p->bump[0] = (bumper_t){ 150, 230, 24, 0 }; p->bump[1] = (bumper_t){ 260, 220, 24, 0 }; p->bump[2] = (bumper_t){ 205, 300, 24, 0 };
+    p->flipper[0] = (flipper_t){ 130, 590, 61, 0, .52f, -.45f, 22, false, false };
+    p->flipper[1] = (flipper_t){ 260, 590, 61, 0, 3.14159265f - .52f, 3.14159265f + .45f, 22, false, false };
+    p->flipper[0].ang = p->flipper[0].rest; p->flipper[1].ang = p->flipper[1].rest;
+    p->bumper[0] = (bumper_t){ 150, 230, 24, 0 }; p->bumper[1] = (bumper_t){ 260, 220, 24, 0 };
+    p->bumper[2] = (bumper_t){ 205, 300, 24, 0 };
     reset_ball(p);
-    strcpy(p->msg, "Hold Space to pull the plunger"); p->msg_t = 200;
+    set_message(p, p->a.option == 2 ? "TOURNAMENT: 2 balls, no save" : "Hold SPACE to pull the plunger", 260);
+    snprintf(p->a.stats, sizeof p->a.stats, "%d balls  /  bonus x1  /  0 relays", p->max_balls);
 }
-static void add_score(pin_t *p, int n) {
-    p->score += n * p->mult;
-    if (p->score >= p->next_extra) { p->balls++; p->next_extra += 50000; strcpy(p->msg, "Extra ball!"); p->msg_t = 90; speaker_beep(1200, 60); }
+
+static void add_score(pin_t *p, int raw, float x, float y, const char *label, uint32_t col) {
+    int points = raw * p->mult;
+    p->a.score += points;
+    char b[24];
+    if (label) snprintf(b, sizeof b, "%s +%d", label, points); else snprintf(b, sizeof b, "+%d", points);
+    pop(p, x, y, b, col);
+    if (p->a.score >= p->next_extra) {
+        p->balls++; p->next_extra += 50000;
+        note(p, "EXTRA BALL", HEX(0xfff49a), 150); arcade_fx(&p->a, AFX_SUCCESS);
+    }
 }
-/* a ball against a segment: pushed out and bounced (true when it touched) */
-static bool hit_seg(pin_t *p, float x0, float y0, float x1, float y1, float e, float svx, float svy, float rad) {
+static bool hit_score = false;
+static bool hit_seg(pin_t *p, float x0, float y0, float x1, float y1, float e, float sx, float sy, float rad) {
     float dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
     float t = l2 > 0 ? ((p->bx - x0) * dx + (p->by - y0) * dy) / l2 : 0;
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    float cx = x0 + t * dx, cy = y0 + t * dy, nx = p->bx - cx, ny = p->by - cy, d = fsqrt_(nx * nx + ny * ny);
-    if (d >= BR + rad || d < 0.0001f) return false;
+    t = CLAMP(t, 0, 1);
+    float cx = x0 + t * dx, cy = y0 + t * dy, nx = p->bx - cx, ny = p->by - cy;
+    float d = sqrtf_(nx * nx + ny * ny);
+    if (d >= BR + rad || d < .0001f) return false;
     nx /= d; ny /= d;
     p->bx = cx + nx * (BR + rad); p->by = cy + ny * (BR + rad);
-    float rvx = p->vx - svx, rvy = p->vy - svy, vn = rvx * nx + rvy * ny;
-    if (vn < 0) { rvx -= (1 + e) * vn * nx; rvy -= (1 + e) * vn * ny; p->vx = rvx + svx; p->vy = rvy + svy; }
+    float rvx = p->vx - sx, rvy = p->vy - sy, vn = rvx * nx + rvy * ny;
+    if (vn < 0) { rvx -= (1 + e) * vn * nx; rvy -= (1 + e) * vn * ny; p->vx = rvx + sx; p->vy = rvy + sy; }
     return true;
 }
-static void step(pin_t *p, float dt) {
-    /* flippers swing */
+static void physics(pin_t *p, float dt) {
     for (int k = 0; k < 2; k++) {
-        flipper_t *f = &p->fl[k];
-        float target = f->held ? f->up : f->rest, speed = 22.0f, old = f->ang;
-        if (f->ang < target) { f->ang += speed * dt; if (f->ang > target) f->ang = target; }
-        else if (f->ang > target) { f->ang -= speed * dt; if (f->ang < target) f->ang = target; }
+        flipper_t *f = &p->flipper[k];
+        float target = f->held ? f->up : f->rest, old = f->ang;
+        if (f->ang < target) { f->ang += f->speed * dt; if (f->ang > target) f->ang = target; }
+        else if (f->ang > target) { f->ang -= f->speed * dt; if (f->ang < target) f->ang = target; }
         f->w = (f->ang - old) / dt;
     }
     if (!p->in_play) return;
-    if (p->in_lane && p->pulling) { p->plunge += dt * 1.2f; if (p->plunge > 1) p->plunge = 1; p->by = 600 + p->plunge * 22; p->vx = p->vy = 0; return; }
-    p->vy += 980 * dt;                                    /* the table's slope */
-    if (p->in_lane && p->by > 600 && p->vy > 0) { p->by = 600; p->vy = 0; p->vx = 0; return; }   /* resting on the plunger */
-    float sp = fsqrt_(p->vx * p->vx + p->vy * p->vy);
-    if (sp > 1600) { p->vx *= 1600 / sp; p->vy *= 1600 / sp; }
+    if (p->in_lane && p->pulling) {
+        p->plunge += dt * 0.9f; if (p->plunge > 1) p->plunge = 1;
+        p->by = 600 + p->plunge * 22; p->vx = p->vy = 0; return;
+    }
+    if (p->in_lane && p->by > 600 && p->vy >= 0) { p->by = 600; p->vy = p->vx = 0; return; }
+    p->vy += 1020 * dt;
+    float speed = sqrtf_(p->vx * p->vx + p->vy * p->vy);
+    if (speed > 1650) { p->vx *= 1650 / speed; p->vy *= 1650 / speed; }
     p->bx += p->vx * dt; p->by += p->vy * dt;
-    if (p->in_lane && p->by < 200) { p->in_lane = false; add_score(p, 1000); }
-    if (!p->in_lane && !p->gate_shut && p->bx < 360) p->gate_shut = true;
-    for (int i = 0; i < nwalls; i++) {
-        seg_t *s = &walls[i];
-        if (hit_seg(p, s->x0, s->y0, s->x1, s->y1, s->e, 0, 0, 0) && s->kind == 1) {
-            int side = s->x0 < 200 ? 0 : 1;
-            float nx = s->y1 - s->y0, ny = -(s->x1 - s->x0), l = fsqrt_(nx * nx + ny * ny);
+    if (p->in_lane && p->by < 200) {
+        p->in_lane = false; p->gate_shut = true;
+        if (p->plunging) { add_score(p, 1000, 205, 145, "SKILL SHOT", HEX(0xffef68)); note(p, "SKILL SHOT  +1,000", HEX(0xffef68), 120); arcade_fx(&p->a, AFX_LANE); }
+        p->plunging = false;
+    }
+    if (!p->in_lane && p->bx > 372) hit_seg(p, 370, 630, 370, 210, .42f, 0, 0, 0);
+    hit_score = false;
+    for (int i = 0; i < p->nwalls; i++) {
+        wall_t *w = &p->walls[i];
+        if (hit_seg(p, w->x0, w->y0, w->x1, w->y1, w->e, 0, 0, 0) && w->kick == 1) {
+            int side = w->x0 < 200 ? 0 : 1;
+            float nx = w->y1 - w->y0, ny = -(w->x1 - w->x0), l = sqrtf_(nx * nx + ny * ny);
             nx /= l; ny /= l; if (side) { nx = -nx; ny = -ny; }
-            p->vx += nx * 260; p->vy += ny * 260;
-            p->sling_lit[side] = 8; add_score(p, 10);
-        }
-    }
-    /* the gate over the plunger lane, once the ball is out */
-    if (p->gate_shut) hit_seg(p, 370, 210, 400, 180, 0.4f, 0, 0, 0);
-    /* the moons */
-    for (int i = 0; i < 3; i++) {
-        bumper_t *b = &p->bump[i];
-        float dx = p->bx - b->x, dy = p->by - b->y, d = fsqrt_(dx * dx + dy * dy);
-        if (d < b->r + BR && d > 0.001f) {
-            dx /= d; dy /= d;
-            p->bx = b->x + dx * (b->r + BR); p->by = b->y + dy * (b->r + BR);
-            float vn = p->vx * dx + p->vy * dy;
-            if (vn < 0) { p->vx -= 2 * vn * dx; p->vy -= 2 * vn * dy; }
-            p->vx += dx * 320; p->vy += dy * 320;
-            b->lit = 10; add_score(p, 100);
-            speaker_beep(600 + i * 150, 15);
-        }
-    }
-    /* drop targets: a bank on the left */
-    for (int i = 0; i < 3; i++) {
-        if (!p->target[i]) continue;
-        float ty = 330 + i * 26;
-        if (hit_seg(p, 40, ty, 40, ty + 20, 0.6f, 0, 0, 3)) {
-            p->target[i] = false; p->target_lit[i] = 15; add_score(p, 500);
-            if (!p->target[0] && !p->target[1] && !p->target[2]) {
-                add_score(p, 5000); strcpy(p->msg, "Target bank! 5,000"); p->msg_t = 90;
-                for (int k = 0; k < 3; k++) p->target[k] = true;
+            if (p->sling_flash[side] <= 0) {
+                p->vx += nx * 335; p->vy += ny * 335;
+                p->sling_flash[side] = 12; add_score(p, 10, w->x0, w->y0 - 9, "SLING", HEX(0xffa158));
+                emit(p, (w->x0 + w->x1) / 2, (w->y0 + w->y1) / 2, 5, HEX(0xff88bb), 130, 0);
+                arcade_fx(&p->a, AFX_SLING);
             }
         }
     }
-    /* the lanes at the top */
+    if (p->gate_shut) hit_seg(p, 370, 210, 400, 180, .40f, 0, 0, 0);
+    for (int i = 0; i < 3; i++) {
+        bumper_t *b = &p->bumper[i];
+        float dx = p->bx - b->x, dy = p->by - b->y, d = sqrtf_(dx * dx + dy * dy);
+        if (d < b->r + BR && d > .001f) {
+            dx /= d; dy /= d; p->bx = b->x + dx * (b->r + BR); p->by = b->y + dy * (b->r + BR);
+            float vn = p->vx * dx + p->vy * dy;
+            if (vn < 0) { p->vx -= 2 * vn * dx; p->vy -= 2 * vn * dy; }
+            p->vx += dx * 355; p->vy += dy * 355;
+            b->lit = 11; p->bump_hits++;
+            add_score(p, 100, b->x, b->y - 30, i == 0 ? "LUNA" : i == 1 ? "EMBER" : "TIDE", HEX(0x9ef6ff));
+            emit(p, b->x + dx * b->r, b->y + dy * b->r, 10, i == 1 ? HEX(0xffa039) : i == 0 ? HEX(0x51e5ff) : HEX(0xff55cb), 190, 1);
+            arcade_fx(&p->a, AFX_HIT0 + i);
+        }
+    }
+    for (int i = 0; i < 3; i++) if (p->target[i]) {
+        float ty = 330 + i * 26;
+        if (hit_seg(p, 40, ty, 40, ty + 20, .58f, 0, 0, 3)) {
+            p->target[i] = false; p->target_flash[i] = 18; p->targets_down++;
+            add_score(p, 500, 66, ty + 10, "RELAY", HEX(0xff8fdf));
+            emit(p, 40, ty + 10, 12, HEX(0xff659d), 210, 0);
+            arcade_fx(&p->a, AFX_HIT0 + i);
+            if (!p->target[0] && !p->target[1] && !p->target[2]) {
+                add_score(p, 5000, 130, 380, "BANK CLEAR", HEX(0xfff282));
+                note(p, "RELAY BANK CLEARED  +5,000", HEX(0xfff282), 150);
+                for (int k = 0; k < 3; k++) { p->target[k] = true; p->target_flash[k] = 24; }
+                arcade_fx(&p->a, AFX_SUCCESS);
+            }
+        }
+    }
     for (int i = 0; i < 3; i++) {
         float lx = 135 + i * 60;
         if (p->by > 70 && p->by < 100 && p->bx > lx && p->bx < lx + 60 && p->vy > 0 && !p->lane[i]) {
-            p->lane[i] = true; p->lane_lit[i] = 20; add_score(p, 250);
+            p->lane[i] = true; p->lane_flash[i] = 22;
+            add_score(p, 250, lx + 30, 119, "LANE", HEX(0xb5ff77));
+            emit(p, lx + 30, 93, 6, HEX(0x9aff88), 100, 1);
+            arcade_fx(&p->a, AFX_LANE);
             if (p->lane[0] && p->lane[1] && p->lane[2]) {
                 if (p->mult < 5) p->mult++;
-                snprintf(p->msg, sizeof p->msg, "Bonus x%d", p->mult); p->msg_t = 90;
+                char m[36]; snprintf(m, sizeof m, "ALL LANES - BONUS x%d", p->mult);
+                note(p, m, HEX(0xb5ff77), 150);
                 for (int k = 0; k < 3; k++) p->lane[k] = false;
+                arcade_fx(&p->a, AFX_SUCCESS);
             }
         }
     }
-    /* flippers: a rounded bar, moving */
     for (int k = 0; k < 2; k++) {
-        flipper_t *f = &p->fl[k];
-        float tx = f->px + f->len * fcos_(f->ang), ty = f->py + f->len * fsin_(f->ang);
+        flipper_t *f = &p->flipper[k];
+        float tx = f->px + f->len * cosf_(f->ang), ty = f->py + f->len * sinf_(f->ang);
         float dx = tx - f->px, dy = ty - f->py, l2 = dx * dx + dy * dy;
-        float t = ((p->bx - f->px) * dx + (p->by - f->py) * dy) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        float t = CLAMP(((p->bx - f->px) * dx + (p->by - f->py) * dy) / l2, 0, 1);
         float cx = f->px + t * dx, cy = f->py + t * dy;
-        /* the surface moves at w x r */
-        float rx = cx - f->px, ry = cy - f->py;
-        float svx = -f->w * ry, svy = f->w * rx;
-        hit_seg(p, f->px, f->py, tx, ty, 0.35f, svx, svy, 6 - t * 2);
+        float svx = -f->w * (cy - f->py), svy = f->w * (cx - f->px);
+        hit_seg(p, f->px, f->py, tx, ty, .33f, svx, svy, 6 - t * 2);
     }
-    if (p->by > PH + 20) {                               /* drained */
+    if (p->by > PH + 12) {
+        emit(p, p->bx, PH - 2, 20, HEX(0xff739b), 170, 0); arcade_fx(&p->a, AFX_FAIL);
+        if (p->ball_save_ms > 0) {
+            p->ball_save_ms = 0; note(p, "BALL SAVED - here it comes again", HEX(0xffa1c6), 150);
+            reset_ball(p); arcade_fx(&p->a, AFX_SUCCESS); return;
+        }
         p->in_play = false;
         if (--p->balls <= 0) {
-            p->over = true;
-            if (p->score > p->best) { p->best = p->score; char b[16]; snprintf(b, sizeof b, "%d", p->best); settings_set("pinball_best", b); settings_save(); }
-            strcpy(p->msg, "Game over - F2 for a new game"); p->msg_t = 1 << 30;
-        } else { strcpy(p->msg, "Ball lost"); p->msg_t = 60; reset_ball(p); }
-        speaker_beep(180, 150);
+            snprintf(p->a.stats, sizeof p->a.stats, "%d balls  /  bonus x%d  /  %d bumper hits  /  %d relays",
+                     p->max_balls, p->mult, p->bump_hits, p->targets_down);
+            arcade_finish(&p->a, false);
+        } else {
+            p->ball_no++;
+            char m[60]; snprintf(m, sizeof m, "BALL LOST - ball %d of %d", p->ball_no, p->max_balls);
+            note(p, m, HEX(0xffa1c6), 180); reset_ball(p);
+        }
     }
 }
-static void pin_tick(window_t *w) {
-    pin_t *p = w->data;
-    if (!p->paused && !p->over) for (int i = 0; i < 8; i++) step(p, 0.002f);
-    for (int i = 0; i < 3; i++) { if (p->bump[i].lit) p->bump[i].lit--; if (p->target_lit[i]) p->target_lit[i]--; if (p->lane_lit[i]) p->lane_lit[i]--; }
-    for (int i = 0; i < 2; i++) if (p->sling_lit[i]) p->sling_lit[i]--;
-    if (p->msg_t > 0) p->msg_t--;
-    w->dirty = true;
+static void pin_update(void *data, int ms) {
+    pin_t *p = data;
+    p->acc += MIN(ms, 100);
+    while (p->acc >= 2 && p->a.mode == ARC_PLAY) { physics(p, .002f); p->acc -= 2; }
+    for (int i = 0; i < 3; i++) {
+        if (p->bumper[i].lit && --p->bumper[i].lit < 0) p->bumper[i].lit = 0;
+        if (p->target_flash[i] && --p->target_flash[i] < 0) p->target_flash[i] = 0;
+        if (p->lane_flash[i] && --p->lane_flash[i] < 0) p->lane_flash[i] = 0;
+    }
+    for (int i = 0; i < 2; i++) if (p->sling_flash[i] && --p->sling_flash[i] < 0) p->sling_flash[i] = 0;
+    if (p->message_ms > 0) p->message_ms--;
+    if (p->ball_save_ms > 0 && !p->in_lane && p->in_play) p->ball_save_ms = MAX(0, p->ball_save_ms - ms);
+    for (int i = 0; i < MAX_PARTS; i++) {
+        particle_t *q = &p->parts[i]; if (q->life <= 0) continue;
+        q->x += q->vx * .016f; q->y += q->vy * .016f; q->vy += (q->kind ? 12 : 260) * .016f;
+        q->vx *= .992f; q->life -= 1.0f;
+    }
+    for (int i = 0; i < 12; i++) if (p->popups[i].life > 0) { p->popups[i].y -= .55f; p->popups[i].life--; }
+    if (p->in_play && !p->in_lane && (p->ntrail > 0 || (p->vx * p->vx + p->vy * p->vy) > 6000)) {
+        static int trail_tick;
+        if (++trail_tick % 2 == 0) {
+            p->trailx[p->trail_head] = p->bx; p->traily[p->trail_head] = p->by; p->trail_head = (p->trail_head + 1) % 12;
+            if (p->ntrail < 12) p->ntrail++;
+        }
+    }
+    snprintf(p->a.stats, sizeof p->a.stats, "%d balls  /  bonus x%d  /  %d relays  /  %d hits", MAX(p->balls, 0), p->mult, p->targets_down, p->bump_hits);
 }
 
-/* ---------------- drawing ---------------- */
-static void thick(canvas_t *c, float x0, float y0, float x1, float y1, int t, uint32_t col) { draw_thick_line(c, (int)x0, (int)y0, (int)x1, (int)y1, t, col); }
-static void pin_paint(window_t *w) {
-    pin_t *p = w->data; canvas_t *c = w->surf;
-    gradient_v(c, 0, 0, c->w, c->h, HEX(0x0B1440), HEX(0x05081C));
-    /* stars, fixed */
-    for (int i = 0; i < 70; i++) { uint32_t h = i * 2654435761u; put_pixel(c, 24 + h % 340, 40 + (h >> 12) % 560, HEX(0x8FA8E0)); }
-    /* the planet the moons orbit, and its orbit */
-    fill_circle(c, 205, 245, 46, HEX(0x1E3F8A)); fill_circle(c, 195, 235, 38, HEX(0x2D6BD0)); fill_circle(c, 186, 226, 14, HEX(0x6FA8F0));
-    draw_circle(c, 205, 245, 92, HEX(0x2E4A8C)); draw_circle(c, 205, 245, 93, HEX(0x22386E));
-    /* the walls */
-    for (int i = 0; i < nwalls; i++) {
-        seg_t *s = &walls[i];
-        uint32_t col = s->kind == 1 ? (p->sling_lit[s->x0 < 200 ? 0 : 1] ? HEX(0xFFF08A) : HEX(0xF0A030)) : HEX(0x9FB8F0);
-        thick(c, s->x0, s->y0, s->x1, s->y1, s->kind == 1 ? 4 : 3, col);
+static void draw_pinball(pin_t *p, canvas_t *c) {
+    arcade_t *a = &p->a;
+    if (a->board) blit(c, 0, 0, a->board, 0, 0, PW, PH);
+    else { gradient_v(c, 0, 0, PW, PH, HEX(0x090b2b), HEX(0x03051b)); draw_text(c, FONT_LARGE_BOLD, 40, 250, "ORBIT PINBALL", HEX(0x6ef3ff)); }
+    /* Orbit rings around the playfield glow softly while a ball is in play. */
+    if (p->in_play && p->ball_save_ms > 0) {
+        draw_circle(c, 205, 350, 95, mix(HEX(0x343c79), HEX(0x62f7ff), p->ball_save_ms % 1000 / 8));
     }
-    if (p->gate_shut) thick(c, 370, 210, 400, 180, 3, HEX(0x9FB8F0));
-    /* lanes, targets, moons */
+    /* Lane inserts and relay bank are refreshed live over the printed table. */
     for (int i = 0; i < 3; i++) {
-        int lx = 135 + i * 60;
-        uint32_t lc = p->lane[i] || p->lane_lit[i] ? HEX(0x7CFF7C) : HEX(0x284A28);
-        fill_circle(c, lx + 30, 92, 5, lc);
+        int lx = 165 + i * 60;
+        bool on = p->lane[i] || p->lane_flash[i] > 0;
+        uint32_t col = p->lane_flash[i] ? WHITE : on ? HEX(0xa6ff70) : HEX(0x4b6473);
+        fill_round_rect(c, lx - 19, 63, 38, 54, 12, HEX(0x111535));
+        draw_round_rect(c, lx - 19, 63, 38, 54, 12, on ? col : HEX(0x68749c));
+        for (int j = 0; j < 2; j++) {
+            int yy = 78 + j * 13;
+            draw_thick_line(c, lx - 7, yy + 3, lx, yy - 3, 2, col); draw_thick_line(c, lx, yy - 3, lx + 7, yy + 3, 2, col);
+        }
+        if (on) fill_circle(c, lx, 95, 4, WHITE);
         int ty = 330 + i * 26;
-        if (p->target[i]) fill_rect(c, 34, ty, 8, 20, p->target_lit[i] ? WHITE : HEX(0xFF5A7A));
-        else fill_rect(c, 34, ty + 16, 8, 4, HEX(0x60283A));
-        bumper_t *b = &p->bump[i];
-        uint32_t body = b->lit ? HEX(0xFFF3B0) : i == 0 ? HEX(0xC8C8D8) : i == 1 ? HEX(0xE8A070) : HEX(0x8AD0E8);
-        fill_circle(c, (int)b->x, (int)b->y, (int)b->r, darken(body, 60));
-        fill_circle(c, (int)b->x - 2, (int)b->y - 2, (int)b->r - 3, body);
-        fill_circle(c, (int)b->x - 8, (int)b->y - 6, 4, darken(body, 30));
-        fill_circle(c, (int)b->x + 6, (int)b->y + 7, 3, darken(body, 30));
+        if (p->target[i]) {
+            uint32_t tc = p->target_flash[i] ? WHITE : HEX(0xff5aa1);
+            fill_round_rect(c, 34, ty, 30, 21, 6, tc);
+            draw_round_rect(c, 35, ty, 28, 19, 5, HEX(0xffd1f0));
+            draw_text(c, FONT_SMALL, 44, ty + 4, i == 0 ? "A" : i == 1 ? "B" : "C", HEX(0x331039));
+        } else {
+            fill_round_rect(c, 34, ty + 16, 30, 5, 2, HEX(0x713a68)); fill_circle(c, 49, ty + 18, 2, p->target_flash[i] ? WHITE : HEX(0xff78bf));
+        }
     }
-    /* the flippers */
+    /* Slingshot rubber bands kick bright when hit. */
+    for (int side = 0; side < 2; side++) {
+        float x0 = side ? 320 : 70, x1 = side ? 270 : 120;
+        bool lit = p->sling_flash[side] > 0;
+        draw_thick_line(c, x0, 430, x1, 520, lit ? 5 : 3, lit ? HEX(0xffffe9) : HEX(0xff719e));
+        draw_thick_line(c, x0, 430, x1, 520, 1, HEX(0xffc449));
+        for (int j = 0; j < 3; j++) { int px = x0 + (x1 - x0) * (j + 1) / 4, py = 430 + 90 * (j + 1) / 4; draw_circle(c, px, py, 2, HEX(0x75eeff)); }
+    }
+    /* Painted moon bumpers, with an extra halo at the instant of a hit. */
+    for (int i = 0; i < 3; i++) {
+        bumper_t *b = &p->bumper[i];
+        if (b->lit) {
+            int rr = b->r + 4 + b->lit;
+            draw_circle(c, (int)b->x, (int)b->y, rr, i == 0 ? HEX(0x3defff) : i == 1 ? HEX(0xffaf4b) : HEX(0xff5ad1));
+            draw_circle(c, (int)b->x, (int)b->y, rr - 2, HEX(0x1a2054));
+        }
+        arcade_sprite(a, c, i + (b->lit > 0 ? 3 : 0), (int)b->x, (int)b->y, 76, 255);
+    }
+    /* Drop-target numbers and bumper captions from the printed table are kept visible. */
+    draw_text(c, arc_font(11), 128, 254, "LUNA", HEX(0x83f4ff)); draw_text(c, arc_font(11), 239, 249, "EMBER", HEX(0xffcb8e));
+    draw_text(c, arc_font(11), 187, 333, "TIDE", HEX(0xffa6eb));
+    /* Flippers, tapered rubber caps and pivots. */
     for (int k = 0; k < 2; k++) {
-        flipper_t *f = &p->fl[k];
-        float tx = f->px + f->len * fcos_(f->ang), ty = f->py + f->len * fsin_(f->ang);
-        thick(c, f->px, f->py, tx, ty, 12, HEX(0xD8452A)); thick(c, f->px, f->py, tx, ty, 8, HEX(0xFF8A4A));
-        fill_circle(c, (int)f->px, (int)f->py, 7, HEX(0xF4F6F9));
+        flipper_t *f = &p->flipper[k];
+        float tx = f->px + f->len * cosf_(f->ang), ty = f->py + f->len * sinf_(f->ang);
+        for (int i = 0; i <= 15; i++) {
+            float t = i / 15.0f, x = f->px + (tx - f->px) * t, y = f->py + (ty - f->py) * t, rad = 7.5f - t * 3.3f;
+            fill_circle(c, (int)x, (int)y + 1, (int)rad + 1, HEX(0x240e27));
+            fill_circle(c, (int)x, (int)y, (int)rad, HEX(0xff542d));
+            fill_circle(c, (int)x - 1, (int)y - 2, (int)(rad * .54f), HEX(0xffb76a));
+        }
+        fill_circle(c, (int)f->px, (int)f->py, 9, HEX(0xf6fbff)); fill_circle(c, (int)f->px, (int)f->py, 4, HEX(0x8fa7e8));
     }
-    /* the plunger */
+    /* Spring plunger and pull meter. */
     int py = 618 + (int)(p->plunge * 22);
-    fill_rect(c, 378, py, 14, PH - py, HEX(0x8890A0)); fill_rect(c, 376, py, 18, 4, HEX(0xD8DCE4));
-    /* the ball */
-    if (p->in_play) { fill_circle(c, (int)p->bx, (int)p->by, (int)BR, HEX(0x8C95A3)); fill_circle(c, (int)p->bx - 1, (int)p->by - 1, (int)BR - 1, HEX(0xE8ECF2)); fill_circle(c, (int)p->bx - 3, (int)p->by - 3, 2, WHITE); }
-    /* the score panel */
-    fill_rect(c, 0, 0, c->w, 28, HEX(0x000000));
-    char b[96]; snprintf(b, sizeof b, "SCORE %d", p->score); draw_text(c, FONT_LARGE_BOLD, 10, 4, b, HEX(0xFFB030));
-    snprintf(b, sizeof b, "BALL %d  x%d  BEST %d", p->balls, p->mult, p->best); draw_text(c, FONT_UI_BOLD, c->w - 10 - text_width(FONT_UI_BOLD, b), 8, b, HEX(0x7CD0FF));
-    if (p->msg_t > 0 || p->paused) {
-        const char *m = p->paused ? "Paused - P to go on" : p->msg;
-        int tw = text_width(FONT_UI_BOLD, m);
-        fill_round_rect_blend(c, (c->w - tw) / 2 - 12, 400, tw + 24, 30, 6, BLACK, 170);
-        draw_text(c, FONT_UI_BOLD, (c->w - tw) / 2, 408, m, WHITE);
+    for (int j = 0; j < 6; j++) { int yy = py + 8 + j * 5; draw_line(c, 376 + (j & 1) * 2, yy, 392 - (j & 1) * 2, yy + 3, HEX(0x97acd1)); }
+    fill_rect(c, 376, py + 32, 16, 4, p->pulling ? HEX(0xffffd4) : HEX(0xd8e1ff));
+    fill_rect(c, 380, py + 34, 8, PH - py - 34, HEX(0x66759d));
+    if (p->in_lane) {
+        fill_rect(c, 406, 582, 7, 36, HEX(0x151834)); fill_rect(c, 406, 618 - (int)(p->plunge * 36), 7, (int)(p->plunge * 36) + 1,
+                  p->plunge > .76f ? HEX(0xfff28a) : HEX(0x45e6ff));
+        draw_text(c, FONT_SMALL, 404, 563, "PULL", HEX(0xd8bdff));
+    }
+    /* Soft silvery trail behind the chrome ball. */
+    if (p->in_play) {
+        for (int j = 0; j < p->ntrail; j++) {
+            int idx = (p->trail_head - 1 - j + 24) % 12;
+            fill_circle(c, (int)p->trailx[idx], (int)p->traily[idx], MAX(1, 7 - j / 2), mix(HEX(0xcbd8ff), HEX(0x13173d), MIN(220, j * 19)));
+        }
+        arcade_sprite(a, c, 6, (int)p->bx, (int)p->by, 31, 255);
+    }
+    /* Nebula sparks and shards. */
+    for (int i = 0; i < MAX_PARTS; i++) {
+        particle_t *q = &p->parts[i]; if (q->life <= 0) continue;
+        int al = (int)(q->life * 255 / q->max);
+        blend_rect(c, (int)q->x, (int)q->y, MAX(1, (int)q->size), MAX(1, (int)q->size), q->color, CLAMP(al, 0, 255));
+    }
+    for (int i = 0; i < 12; i++) if (p->popups[i].life > 0) {
+        popup_t *q = &p->popups[i]; int tw = text_width(FONT_UI_BOLD, q->text);
+        int xx = CLAMP((int)q->x - tw / 2, 25, TABLE_W - tw - 10);
+        blend_rect(c, xx - 4, (int)q->y - 1, tw + 8, 17, HEX(0x06071f), 190);
+        draw_text(c, FONT_UI_BOLD, xx, (int)q->y, q->text, q->color);
+    }
+    /* The instrument side-panel. */
+    int x = 431, y = 150;
+    gradient_v(c, 421, 142, 279, PH - 142, HEX(0x080a24), HEX(0x050618));
+    hline(c, 421, 140, 279, HEX(0x3c4b85)); hline(c, 421, 141, 279, HEX(0x6ad4ff));
+    draw_text(c, arc_mono(10), x, y, "ORBIT CONTROL // LAT 47.2", HEX(0x8c9fd1));
+    draw_text(c, arc_mono(11), x, y + 19, "SCORE", HEX(0x6ccfff));
+    char b[40]; snprintf(b, sizeof b, "%07d", p->a.score);
+    draw_text(c, arc_font(26), x, y + 30, b, WHITE);
+    hline(c, x, y + 62, 243, HEX(0x2b3869));
+    snprintf(b, sizeof b, "BALL %d", MAX(p->balls, 0)); draw_text(c, arc_mono(11), x, y + 70, b, WHITE);
+    snprintf(b, sizeof b, "BONUS x%d", p->mult); draw_text(c, arc_mono(11), x + 122, y + 70, b, HEX(0x83ff8c));
+    draw_text(c, arc_mono(10), x, y + 90, "CHROME BALL", HEX(0x8c9fd1));
+    draw_text(c, arc_font(12), x + 122, y + 88, p->in_lane ? "ON SPRING" : p->in_play ? "IN ORBIT" : "LOST", p->in_lane ? HEX(0x7df0ff) : p->in_play ? HEX(0xffd66b) : HEX(0xff829b));
+    if (p->ball_save_ms > 0 && p->in_play && !p->in_lane) {
+        draw_text(c, arc_mono(10), x, y + 110, "BALL SAVE", HEX(0xffa6d1));
+        fill_round_rect(c, x + 87, y + 113, 150, 5, 2, HEX(0x322144));
+        fill_round_rect(c, x + 87, y + 113, p->ball_save_ms * 150 / (p->a.option == 0 ? 12000 : 6500), 5, 2, HEX(0xff86ba));
+    }
+    hline(c, x, y + 127, 243, HEX(0x2b3869));
+    draw_text(c, arc_mono(10), x, y + 135, "RELAY BANK", HEX(0x8c9fd1));
+    for (int i = 0; i < 3; i++) fill_round_rect(c, x + i * 68, y + 152, 56, 8, 4, p->target[i] ? HEX(0xff5ca8) : HEX(0x2b305d));
+    draw_text(c, arc_mono(10), x, y + 171, "TOP LANES / BONUS MULTIPLIER", HEX(0x8c9fd1));
+    for (int i = 0; i < 3; i++) fill_round_rect(c, x + i * 66, y + 188, 51, 6, 3, p->lane[i] ? HEX(0xaaff78) : HEX(0x233c3a));
+    /* Mini orbit radar. */
+    int rx = x + 118, ry = y + 279;
+    for (int r = 14; r <= 42; r += 14) draw_circle(c, rx, ry, r, HEX(0x1f3468));
+    draw_thick_line(c, rx - 42, ry, rx + 42, ry, 1, HEX(0x1f3468)); draw_thick_line(c, rx, ry - 42, rx, ry + 42, 1, HEX(0x1f3468));
+    int ang = (int)(timer_ticks() / 5) % 360;
+    for (int j = 0; j < 8; j++) { int aa = ang + j * 2; draw_line(c, rx, ry, rx + 41 * cosf_(aa * 1.745329e-2f), ry + 41 * sinf_(aa * 1.745329e-2f), HEX(0x2d6880)); }
+    fill_circle(c, rx, ry, 4, HEX(0x6ce8ff)); draw_circle(c, rx, ry, 50, HEX(0x394f90));
+    for (int i = 0; i < 3; i++) {
+        float ba = timer_ticks() * .00025f + i * 2.094f;
+        fill_circle(c, rx + (int)(14 * cosf_(ba)), ry + (int)(14 * sinf_(ba)), 2, p->bumper[i].lit ? WHITE : HEX(0x8ee9ff));
+    }
+    draw_text(c, arc_mono(10), x, ry + 57, "LUNA / EMBER / TIDE", HEX(0x7284b6));
+    draw_text(c, arc_font(16), x, y + 347, "KEEP THE ORBIT", HEX(0xbcefff));
+    draw_text(c, font_sized(FAM_SANS, 11, false, false), x, y + 367, p->a.option == 0 ? "RELAXED  5 balls / save" : p->a.option == 1 ? "CLASSIC  3 balls / save" : "TOURNAMENT  2 balls / no save", HEX(0x8b9dd2));
+    draw_text(c, arc_mono(9), x, y + 386, "Z / SHIFT / <-     FLIP LEFT", HEX(0x7687b8));
+    draw_text(c, arc_mono(9), x, y + 399, "/ / SHIFT / ->     FLIP RIGHT", HEX(0x7687b8));
+    draw_text(c, arc_mono(9), x, y + 412, "SPACE hold / release  LAUNCH", HEX(0x7687b8));
+    draw_text(c, arc_mono(9), x, y + 425, "P / ESC PAUSE    F2 NEW GAME", HEX(0x7687b8));
+    if (p->message_ms > 0 && p->message[0]) {
+        int tw = text_width(FONT_UI_BOLD, p->message), bx = 211 - tw / 2;
+        fill_round_rect_blend(c, bx - 11, 124, tw + 22, 24, 7, HEX(0x05061c), 220);
+        draw_round_rect(c, bx - 11, 124, tw + 22, 24, 7, HEX(0x526496));
+        draw_text(c, FONT_UI_BOLD, bx, 129, p->message, p->message_color);
+    }
+    char footer[40]; snprintf(footer, sizeof footer, "BEST  %06d", p->a.best);
+    draw_text(c, arc_mono(10), x, y + 451, footer, HEX(0x697db1));
+    draw_text(c, arc_font(10), 700 - 18 - text_width(arc_font(10), "ORBIT ATELIER"), y + 451, "ORBIT ATELIER", HEX(0x56699b));
+}
+
+static void pin_key(void *data, int key, bool down) {
+    pin_t *p = data;
+    if (key == 'z' || key == KEY_LSHIFT || key == KEY_LEFT) {
+        if (p->flipper[0].held != down) { p->flipper[0].held = down; if (down) arcade_fx(&p->a, AFX_FLIP); }
+    } else if (key == '/' || key == KEY_RSHIFT || key == KEY_RIGHT) {
+        if (p->flipper[1].held != down) { p->flipper[1].held = down; if (down) arcade_fx(&p->a, AFX_FLIP); }
+    } else if (key == ' ' || key == KEY_DOWN) {
+        if (down) { if (p->in_lane && p->in_play) p->pulling = true; }
+        else if (p->pulling) {
+            p->pulling = false; p->plunging = true;
+            p->vy = -(740 + p->plunge * 1330); p->by = 600; p->vx = 0;
+            arcade_fx(&p->a, AFX_LAUNCH); emit(p, 385, 623, 12, HEX(0xffdb72), 120, 1);
+            p->plunge = 0;
+        }
     }
 }
-static bool is_left(key_event_t *e) { return e->key == 'z' || e->key == 'Z' || e->key == KEY_LSHIFT || e->key == KEY_LEFT; }
-static bool is_right(key_event_t *e) { return e->key == '/' || e->key == '?' || e->key == KEY_RSHIFT || e->key == KEY_RIGHT; }
-static void pin_key(window_t *w, key_event_t *e) {
-    pin_t *p = w->data;
-    if (is_left(e)) { p->fl[0].held = e->pressed; if (e->pressed) speaker_beep(90, 10); }
-    else if (is_right(e)) { p->fl[1].held = e->pressed; if (e->pressed) speaker_beep(90, 10); }
-    else if (e->key == ' ' || e->key == KEY_DOWN) {
-        if (e->pressed) { if (p->in_lane && p->in_play) p->pulling = true; }
-        else if (p->pulling) { p->pulling = false; p->vy = -(700 + p->plunge * 1300); p->plunge = 0; p->by = 600; }
-    } else if (e->pressed && e->key == KEY_F2) pin_new(p);
-    else if (e->pressed && (e->key == 'p' || e->key == 'P')) p->paused = !p->paused;
-    w->dirty = true;
+static void pin_release(void *data) {
+    pin_t *p = data; p->flipper[0].held = p->flipper[1].held = false; p->pulling = false;
 }
-static void pin_destroy(window_t *w) { kfree(w->data); w->data = NULL; pin_win = NULL; }
+static void pin_free(void *data) { kfree(data); }
+static void pin_mouse(void *data, int type, int x, int y, int btn) {
+    pin_t *p = data; (void)x; (void)y;
+    if (type == ME_DOWN) {
+        if (btn & MB_LEFT) { p->flipper[0].held = true; arcade_fx(&p->a, AFX_FLIP); }
+        if (btn & MB_RIGHT) { p->flipper[1].held = true; arcade_fx(&p->a, AFX_FLIP); }
+    } else if (type == ME_UP) {
+        if (btn & MB_LEFT) p->flipper[0].held = false;
+        if (btn & MB_RIGHT) p->flipper[1].held = false;
+    }
+}
+static const arcade_game_t pinball_game = {
+    .id = ARC_ORBIT, .width = PW, .height = PH, .icon = ICON_PINBALL, .tick_ms = 16,
+    .name = "Orbit Pinball", .asset = "orbit", .best_key = "pinball_best",
+    .start = "Launch the table",
+    .hint = "Keep the chrome ball above the drift. Strike the three moons, clear the drop-target relays and send it through all three top lanes to raise the bonus multiplier. The spring needs a full pull to reach the upper orbit.",
+    .controls = { { "Z / Left Shift / <-", "left flipper" }, { "/ / Right Shift / ->", "right flipper" },
+                  { "SPACE or Down", "hold, release to launch" }, { "Mouse L / R", "flippers" },
+                  { "P / ESC", "pause" }, { "F2", "new game" }, { "", "" } },
+    .option = "Table rules", .choices = { "Relaxed 5 balls", "Classic 3 balls", "Tournament 2 balls" },
+    .reset = pin_reset, .update = pin_update, .draw = (void (*)(void *, canvas_t *))draw_pinball,
+    .key = pin_key, .mouse = pin_mouse, .release = pin_release, .free = pin_free
+};
 void pinball_open(void) {
-    if (pin_win && wm_alive(pin_win)) { wm_focus(pin_win); return; }
-    build_table();
-    pin_t *p = kzalloc(sizeof *p);
-    if (!p) return;
-    const char *v = settings_get("pinball_best"); p->best = v ? atoi(v) : 0;
-    pin_new(p);
-    window_t *w = wm_create("Orbit Pinball", -1, -1, PW, PH, WF_NO_MAX);
-    w->data = p; w->paint = pin_paint; w->key = pin_key; w->destroy = pin_destroy; w->icon = ICON_PINBALL;
-    wm_set_timer(w, 16, pin_tick);
-    pin_win = w;
+    pin_t *p = kzalloc(sizeof *p); if (!p) return;
+    build_walls(p);
+    if (!arcade_open(&pinball_game, p)) { kfree(p); }
 }

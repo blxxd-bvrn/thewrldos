@@ -14,7 +14,7 @@ Your WRLD OS settings live in one place: the Control Panel. You don't have to sw
 Every option has one home, grouped by what it is for.
 
 Getting back the old days
-Remember when computers used to be fun? THE WRLD OS comes with a set of games: Orbit Pinball, WRLD Sentinel (a first-person shooter), Solitaire, Snake, Pong and Minesweeper.
+Remember when computers used to be fun? THE WRLD OS comes with a set of games: Orbit Pinball (neon space pinball), WRLD Sentinel (a 3D first-person shooter with five weapons), Garden Serpent (rainforest Snake), Solitaire, Pong and Minesweeper.
 THE WRLD Media Player plays almost anything you give it, from MP3, Ogg Vorbis, FLAC and WAV music to MPEG video, with visualizations and skins.
 
 A compatibility beast

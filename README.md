@@ -1964,15 +1964,30 @@ device manager's job is to say what the computer has and which driver runs it.
 - **Games** (Start > All Programs > Games), all original, mouse or keyboard:
   - **Solitaire**: Klondike with cards drawn by the OS (draw one or three, undo, scoring, a
     clock, best score, double-click to a foundation; arrows + Space to play without a mouse).
-  - **Orbit Pinball**: a table of its own - a planet whose three moons are the bumpers,
-    slingshots, a bank of drop targets, rollover lanes that raise the bonus multiplier, a
-    plunger (hold Space). Z / Left Shift and / / Right Shift are the flippers.
-  - **WRLD Sentinel**: a first-person maze shooter. Each level is a maze generated for the game,
-    guarded by security drones that fire energy bolts; health and energy cells lie about and a
-    portal leads on. WASD or the arrows, Space or a click to fire, M for the map.
+  - **Orbit Pinball**: a neon table above the rings, with illustrated backglass, animated moon
+    bumpers, slingshots, a relay-target bank, rollover lanes that raise the bonus multiplier,
+    a spring plunger and ball save. It has its own title, pause, field manual and settings
+    screens; table rules are Relaxed (5 balls), Classic (3, with ball save) and Tournament
+    (2, no save). Its original space-disco score and sound effects play through the OS mixer.
+    Z / Left Shift and / / Right Shift (or mouse buttons) are the flippers; hold Space to launch.
+  - **Snake / Garden Serpent**: a hand-painted rainforest garden with a smoothly easing snake,
+    illustrated head and body sprites, apples and short-lived golden sunfruit, leaf bursts,
+    combo scoring, and Gentle, Garden classic and Wild thicket modes. Arrows/WASD turn, Space
+    skips the countdown, with its own title, pause and settings screens and an original synth score.
+  - **WRLD Sentinel**: a true-3D mid-poly first-person shooter rendered by the OS software 3D
+    engine. AEGIS RIDGE spans three generated alpine facility sectors textured from a baked
+    material atlas under a panoramic sky. Hovering sentinel drones (scouts and wardens) track,
+    wind up and fire plasma bolts; recover three data cores per sector to unlock the extraction
+    lift. The full five-weapon loadout — VK-9 Sidearm, M7 Carbine, Breacher 12, Arc Lance and
+    Hailstorm launcher — has separate ammunition, reloads, recoil, view-model animation, spread,
+    piercing rail shots and splash rockets. Health, shield, ammo crates, 3D particles, tracers and
+    pickup glows support a custom HUD with vitals, tactical radar, contextual lift marker,
+    weapon strip, hit markers, crosshair and a Tab loadout/map overlay. WASD move, mouse look,
+    LMB fire, RMB aim, 1–5/Q/E/wheel select, R reload, Space jump, Shift sprint, Tab loadout,
+    M map, P/Esc pause. It has its own title, pause, field manual and settings screens and three
+    original synthesised tracks.
   - **Minesweeper** now has Beginner, Intermediate and Expert, a first click that is never a mine,
-    opening around a number whose flags are placed, a clock with best times, and keyboard play;
-    **Snake** keeps its best score.
+    opening around a number whose flags are placed, a clock with best times, and keyboard play.
 
 ### Compatibility
 - **`.exe`: Win32 subsystem (`src/win32`)**
@@ -2200,7 +2215,8 @@ src/apps           explorer, terminal, control panel, launcher, setup, system wi
                    About, Properties), browser (fetching for scripts in domnet.c, the page arena in html.c),
                    image format dispatch (imgdec.c)
 src/apps/accessories  Notepad, WordPad, Paint, Calculator, Image Viewer (one file each)
-src/apps/games     Solitaire, Minesweeper, Orbit Pinball, WRLD Sentinel, Snake, Pong (one file each)
+src/apps/games     Solitaire, Minesweeper, Orbit Pinball, WRLD Sentinel, Snake, Pong; shared arcade
+                   menus/audio (arcade.c, arcade_sound.c); tools/gen_arcade.py bakes their art into rootfs/WRLD/Arcade
 src/js             JavaScript glue (engine.c) and the browser environment (prelude.js)
 src/tls            HTTPS glue for Mbed TLS (tls.c) and the root certificates (root_certs.c)
 src/shell          the shell's system commands (shcmds.c: network, display, sound, devices, packages...;
