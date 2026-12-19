@@ -710,6 +710,8 @@ ICONS = [
     ("zip_folder", ic_zip_folder), ("movie_maker", ic_media_player),
     ("my_music", ic_music_file), ("my_videos", ic_media_player), ("my_pictures", ic_image_file),
     ("shield_good", ic_cp_system), ("shield_warn", ic_warning), ("shield_bad", ic_error),
+    ("wrld_nes", ic_game), ("wrld_gba", ic_game),
+    ("wrld_atari", ic_game), ("wrld_coleco", ic_game),
 ]
 SIZES = [48, 32, 16]
 
@@ -741,6 +743,8 @@ AERO_FILES = {
     "explorer": "explorer.png", "shell_folder": "shell-folder.png", "setup": "setup.png",
     "game": "game.png", "cards": "cards.png", "pinball": "pinball.png", "fps": "fps.png", "zip_folder": "zip-folder.png",
     "media_player": "media-player.png", "movie_maker": "movie-maker.png", "music_file": "music-file.png",
+    "wrld_nes": "wrld-nes.png", "wrld_gba": "wrld-gba.png",
+    "wrld_atari": "wrld-atari.png", "wrld_coleco": "wrld-coleco.png",
 }
 
 def aero_icon(path):

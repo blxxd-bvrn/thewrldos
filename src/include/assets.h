@@ -110,6 +110,10 @@ enum {
     ICON_SHIELD_GOOD = 83,
     ICON_SHIELD_WARN = 84,
     ICON_SHIELD_BAD = 85,
-    ICON_COUNT = 86
+    ICON_WRLD_NES = 86,
+    ICON_WRLD_GBA = 87,
+    ICON_WRLD_ATARI = 88,
+    ICON_WRLD_COLECO = 89,
+    ICON_COUNT = 90
 };
 #endif

@@ -303,6 +303,13 @@ static void open_with(const char *path) {
         if (str_ends_with_ci(path, ".nes") && !strcasecmp(app_table[i].id, "wrldnes")) o->sel = i;
         if ((str_ends_with_ci(path, ".gb") || str_ends_with_ci(path, ".gbc") || str_ends_with_ci(path, ".gba")) &&
             !strcasecmp(app_table[i].id, "wrldmgba")) o->sel = i;
+        if ((str_ends_with_ci(path, ".a26") || str_ends_with_ci(path, ".a52") || str_ends_with_ci(path, ".a78") ||
+             str_ends_with_ci(path, ".atr") || str_ends_with_ci(path, ".xex") || str_ends_with_ci(path, ".xfd") ||
+             str_ends_with_ci(path, ".cas") || str_ends_with_ci(path, ".atx") || str_ends_with_ci(path, ".car") ||
+             str_ends_with_ci(path, ".rom") || str_ends_with_ci(path, ".bin")) &&
+            !strcasecmp(app_table[i].id, "wrldatari")) o->sel = i;
+        if ((str_ends_with_ci(path, ".col") || str_ends_with_ci(path, ".cv")) &&
+            !strcasecmp(app_table[i].id, "wrldcoleco")) o->sel = i;
     }
     window_t *owner = wm_active;
     window_t *w = wm_create("Open With", -1, -1, 400, 440, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);

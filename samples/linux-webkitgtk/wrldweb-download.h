@@ -56,7 +56,12 @@ static char *type_of(const char *name) {
     const char *dot = strrchr(name, '.');
     if (!dot || !dot[1]) return g_strdup("File");
     static const struct { const char *ext, *desc; } known[] = {
-        { "exe", "Application" }, { "msi", "Windows Installer Package" }, { "zip", "Compressed (zipped) Folder" },
+        { "exe", "Windows Application" }, { "msi", "Windows Installer Package" },
+        { "msix", "Windows App Package" }, { "appx", "Windows App Package" },
+        { "bat", "Windows Batch File" }, { "cmd", "Windows Command Script" },
+        { "dmg", "macOS Disk Image" }, { "pkg", "macOS Installer Package" },
+        { "mpkg", "macOS Installer Package" }, { "app", "macOS Application" },
+        { "zip", "Compressed (zipped) Folder" },
         { "pdf", "PDF Document" }, { "txt", "Text Document" }, { "htm", "HTML Document" }, { "html", "HTML Document" },
         { "jpg", "JPEG Image" }, { "jpeg", "JPEG Image" }, { "png", "PNG Image" }, { "gif", "GIF Image" }, { "bmp", "Bitmap Image" },
         { "mp3", "MP3 Format Sound" }, { "wav", "Wave Sound" }, { "mp4", "MP4 Video" }, { "iso", "Disc Image File" },

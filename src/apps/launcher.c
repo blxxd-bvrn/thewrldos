@@ -24,8 +24,10 @@ const app_info_t app_table[] = {
     { "solitaire", "Solitaire", "Klondike patience", ICON_CARDS },
     { "pinball", "Orbit Pinball", "Neon pinball above the rings", ICON_PINBALL },
     { "sentinel", "WRLD Sentinel", "Aegis Ridge 3D FPS: five weapons, three sectors", ICON_FPS },
-    { "wrldnes", "WRLD NES", "Play NES games with Agnes (64-bit edition)", ICON_GAME },
-    { "wrldmgba", "WRLD mGBA", "Play Game Boy, Game Boy Color and GBA games (64-bit edition)", ICON_GAME },
+    { "wrldnes", "WRLD NES", "Play NES games with Agnes (64-bit edition)", ICON_WRLD_NES },
+    { "wrldmgba", "WRLD mGBA", "Play Game Boy, Game Boy Color and GBA games (64-bit edition)", ICON_WRLD_GBA },
+    { "wrldatari", "WRLD Atari", "Play Atari 2600, 5200/800 and 7800 games (64-bit edition)", ICON_WRLD_ATARI },
+    { "wrldcoleco", "WRLD ColecoVision", "Play ColecoVision games with JollyCV (64-bit edition)", ICON_WRLD_COLECO },
     { "wmplayer", "THE WRLD Media Player", "Play music and sounds", ICON_MEDIA_PLAYER },
     { "moviemaker", "WRLD Movie Maker", "Edit videos, audio, titles and effects", ICON_MOVIE_MAKER },
     { "speech", "Text to Speech", "Read text aloud with speech synthesis", ICON_CP_SOUND },
@@ -59,6 +61,8 @@ static const struct { const char *alias, *id; } app_aliases[] = {
     { "tts", "speech" }, { "narrator", "speech" }, { "say", "speech" },
     { "smartpilotgpt", "smartpilot" }, { "gpt", "smartpilot" },
     { "nes", "wrldnes" }, { "mgba", "wrldmgba" },
+    { "atari", "wrldatari" }, { "atari2600", "wrldatari" }, { "atari5200", "wrldatari" }, { "atari7800", "wrldatari" },
+    { "coleco", "wrldcoleco" }, { "colecovision", "wrldcoleco" }, { "jollycv", "wrldcoleco" }, { "jcv", "wrldcoleco" },
 };
 static const char *app_canon(const char *name, char *buf, int cap) {
     strlcpy(buf, name, cap);
@@ -103,6 +107,8 @@ void app_launch(const char *name, const char *arg) {
     else if (!strcasecmp(name, "sentinel")) sentinel_open();
     else if (!strcasecmp(name, "wrldnes") || !strcasecmp(name, "nes")) emulator_nes_open(arg);
     else if (!strcasecmp(name, "wrldmgba") || !strcasecmp(name, "mgba")) emulator_mgba_open(arg);
+    else if (!strcasecmp(name, "wrldatari") || !strcasecmp(name, "atari")) emulator_atari_open(arg);
+    else if (!strcasecmp(name, "wrldcoleco") || !strcasecmp(name, "coleco") || !strcasecmp(name, "colecovision") || !strcasecmp(name, "jollycv")) emulator_coleco_open(arg);
     else if (!strcasecmp(name, "wmplayer") || !strcasecmp(name, "mediaplayer") || !strcasecmp(name, "wmplayer.exe")) mediaplayer_open(arg);
     else if (!strcasecmp(name, "moviemaker") || !strcasecmp(name, "wmm") || !strcasecmp(name, "moviemk")) moviemaker_open(arg);
     else if (!strcasecmp(name, "speech") || !strcasecmp(name, "tts") || !strcasecmp(name, "narrator")) speech_open(arg);
@@ -140,7 +146,13 @@ int file_icon(vnode_t *n) {
     if (!strcasecmp(e, "zip") || !strcasecmp(e, "rar") || !strcasecmp(e, "cbz") || !strcasecmp(e, "cbr")) return ICON_ZIP_FOLDER;
     if (!strcasecmp(e, "wrldstyle") || !strcasecmp(e, "wrldlogon")) return ICON_CP_APPEARANCE;
     if (!strcasecmp(e, "wmm")) return ICON_MEDIA_PLAYER;
-    if (!strcasecmp(e, "nes") || !strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) return ICON_GAME;
+    if (!strcasecmp(e, "nes")) return ICON_WRLD_NES;
+    if (!strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) return ICON_WRLD_GBA;
+    if (!strcasecmp(e, "a26") || !strcasecmp(e, "a52") || !strcasecmp(e, "a78") ||
+        !strcasecmp(e, "atr") || !strcasecmp(e, "xex") || !strcasecmp(e, "xfd") ||
+        !strcasecmp(e, "cas") || !strcasecmp(e, "atx") || !strcasecmp(e, "car") ||
+        !strcasecmp(e, "rom") || !strcasecmp(e, "bin")) return ICON_WRLD_ATARI;
+    if (!strcasecmp(e, "col") || !strcasecmp(e, "cv")) return ICON_WRLD_COLECO;
     if (mdec_known_ext(e)) return ICON_MEDIA_PLAYER;
     if (!strcasecmp(e, "m3u")) return ICON_MUSIC_FILE;
     if (!strcasecmp(e, "bmp") || !strcasecmp(e, "png") || !strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "gif")) return ICON_IMAGE_FILE;
@@ -199,6 +211,15 @@ const char *file_type_name(vnode_t *n) {
     if (!strcasecmp(e, "gb")) return "Game Boy ROM";
     if (!strcasecmp(e, "gbc")) return "Game Boy Color ROM";
     if (!strcasecmp(e, "gba")) return "Game Boy Advance ROM";
+    if (!strcasecmp(e, "a26")) return "Atari 2600 ROM Image";
+    if (!strcasecmp(e, "a52")) return "Atari 5200 ROM Image";
+    if (!strcasecmp(e, "a78")) return "Atari 7800 ROM Image";
+    if (!strcasecmp(e, "atr") || !strcasecmp(e, "xfd") || !strcasecmp(e, "atx")) return "Atari 8-bit Disk Image";
+    if (!strcasecmp(e, "xex") || !strcasecmp(e, "com")) return "Atari 8-bit Executable";
+    if (!strcasecmp(e, "car")) return "Atari 8-bit Cartridge";
+    if (!strcasecmp(e, "cas")) return "Atari 8-bit Cassette Image";
+    if (!strcasecmp(e, "col") || !strcasecmp(e, "cv")) return "ColecoVision ROM Image";
+    if (!strcasecmp(e, "bin") || !strcasecmp(e, "rom")) return "Retro ROM Image";
     return "File";
 }
 
@@ -287,6 +308,13 @@ bool shell_open(const char *path, const char *cwd) {
         emulator_nes_open(full);
     } else if (!strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) {
         emulator_mgba_open(full);
+    } else if (!strcasecmp(e, "a26") || !strcasecmp(e, "a52") || !strcasecmp(e, "a78") ||
+               !strcasecmp(e, "atr") || !strcasecmp(e, "xex") || !strcasecmp(e, "xfd") ||
+               !strcasecmp(e, "cas") || !strcasecmp(e, "atx") || !strcasecmp(e, "car") ||
+               !strcasecmp(e, "rom") || !strcasecmp(e, "bin") || !strcasecmp(e, "com")) {
+        emulator_atari_open(full);
+    } else if (!strcasecmp(e, "col") || !strcasecmp(e, "cv")) {
+        emulator_coleco_open(full);
     } else if (mdec_known_ext(e)) {
         mediaplayer_open(full);
     } else if (!strcasecmp(e, "wrldlogon")) {

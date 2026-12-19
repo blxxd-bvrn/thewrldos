@@ -26,12 +26,21 @@ static char *type_of(const char *name) {
     const char *dot = strrchr(name, '.');
     if (!dot || !dot[1]) return g_strdup("File");
     static const struct { const char *ext, *desc; } known[] = {
-        { "exe", "Application" }, { "msi", "Windows Installer Package" }, { "zip", "Compressed (zipped) Folder" },
+        { "exe", "Windows Application" }, { "msi", "Windows Installer Package" },
+        { "msix", "Windows App Package" }, { "appx", "Windows App Package" },
+        { "bat", "Windows Batch File" }, { "cmd", "Windows Command Script" },
+        { "dmg", "macOS Disk Image" }, { "pkg", "macOS Installer Package" },
+        { "mpkg", "macOS Installer Package" }, { "app", "macOS Application" },
+        { "zip", "Compressed (zipped) Folder" },
         { "pdf", "PDF Document" }, { "txt", "Text Document" }, { "htm", "HTML Document" }, { "html", "HTML Document" },
         { "jpg", "JPEG Image" }, { "jpeg", "JPEG Image" }, { "png", "PNG Image" }, { "gif", "GIF Image" }, { "bmp", "Bitmap Image" },
         { "mp3", "MP3 Format Sound" }, { "wav", "Wave Sound" }, { "mp4", "MP4 Video" }, { "iso", "Disc Image File" },
-        { "deb", "Debian Package" }, { "rpm", "RPM Package" }, { "doc", "Microsoft Word Document" },
+        { "deb", "Debian Package" }, { "rpm", "RPM Package" }, { "appimage", "AppImage Application" },
+        { "doc", "Microsoft Word Document" },
         { "docx", "Microsoft Word Document" }, { "rtf", "Rich Text Document" }, { "sh", "Shell Script" },
+        { "nes", "NES ROM Image" }, { "gba", "Game Boy Advance ROM" }, { "gb", "Game Boy ROM" },
+        { "gbc", "Game Boy Color ROM" }, { "a26", "Atari 2600 ROM Image" }, { "a52", "Atari 5200 ROM Image" },
+        { "a78", "Atari 7800 ROM Image" }, { "col", "ColecoVision ROM Image" }, { "cv", "ColecoVision ROM Image" },
     };
     for (unsigned i = 0; i < G_N_ELEMENTS(known); i++) if (!g_ascii_strcasecmp(dot + 1, known[i].ext)) return g_strdup(known[i].desc);
     return g_strdup_printf("%s File", dot + 1);

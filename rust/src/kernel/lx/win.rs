@@ -95,6 +95,10 @@ const WF_RESIZABLE: c_int = 0x001;
 const WF_SKINNED: c_int = 0x200;
 const ICON_EXE: c_int = 13;
 const ICON_BROWSER: c_int = 64;
+const ICON_WRLD_NES: c_int = 86;
+const ICON_WRLD_GBA: c_int = 87;
+const ICON_WRLD_ATARI: c_int = 88;
+const ICON_WRLD_COLECO: c_int = 89;
 const ME_MOVE: c_int = 0; const ME_DOWN: c_int = 1; const ME_UP: c_int = 2; const ME_DBLCLICK: c_int = 3; const ME_WHEEL: c_int = 4; const ME_LEAVE: c_int = 5;
 const MB_LEFT: c_int = 1; const MB_RIGHT: c_int = 2; const MB_MIDDLE: c_int = 4;
 
@@ -264,6 +268,15 @@ pub unsafe fn lxwin_ioctl(o: *mut c_void, cmd: u64, arg: u64, vm: *mut Uvm) -> i
             let th = lx_current();
             (*lw).owner = if !th.is_null() && !(*th).proc_.is_null() { (*(*th).proc_).pid } else { 0 };
             if (*lw).owner != 0 && (*lw).owner == lxwin_browser_pid { (*w).icon = ICON_BROWSER; (*w).min_w = 480; (*w).min_h = 320; }
+            if !th.is_null() && !(*th).proc_.is_null() {
+                let exe = cstr(&(*(*th).proc_).exe);
+                let name = exe.rsplit(|&c| c == b'/').next().unwrap_or(&[]);
+                if name == b"wrldnes" { (*w).icon = ICON_WRLD_NES; }
+                else if name == b"wrldmgba" { (*w).icon = ICON_WRLD_GBA; }
+                else if name == b"wrldatari" || name == b"wrldatari2600" ||
+                        name == b"wrldatari800" || name == b"wrldatari7800" { (*w).icon = ICON_WRLD_ATARI; }
+                else if name == b"wrldcoleco" { (*w).icon = ICON_WRLD_COLECO; }
+            }
             (*lw).next = ALL_WINS; ALL_WINS = lw;
             (*lw).w = w;
             wm_center(w);

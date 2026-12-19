@@ -411,6 +411,56 @@ static GtkWidget *on_create(WebKitWebView *v, WebKitNavigationAction *a, gpointe
     (void)a; (void)d;
     return GTK_WIDGET(new_tab(NULL, v, TRUE));        /* target=_blank and window.open: a new tab */
 }
+static gboolean response_is_attachment(WebKitURIResponse *r) {
+    if (!r) return FALSE;
+    SoupMessageHeaders *h = webkit_uri_response_get_http_headers(r);
+    const char *disp = h ? soup_message_headers_get_one(h, "Content-Disposition") : NULL;
+    if (disp) {
+        char *low = g_ascii_strdown(disp, -1);
+        gboolean att = strstr(low, "attachment") != NULL;
+        g_free(low);
+        if (att) return TRUE;
+    }
+    return FALSE;
+}
+static gboolean mime_is_html(const char *mime) {
+    if (!mime) return FALSE;
+    while (g_ascii_isspace(*mime)) mime++;
+    char *type = g_strdup(mime);
+    char *semi = strchr(type, ';');
+    if (semi) *semi = 0;
+    g_strstrip(type);
+    gboolean html = !g_ascii_strcasecmp(type, "text/html") || !g_ascii_strcasecmp(type, "application/xhtml+xml");
+    g_free(type);
+    return html;
+}
+static gboolean filename_is_file(const char *name) {
+    const char *base = name ? strrchr(name, '/') : NULL;
+    base = base ? base + 1 : name;
+    const char *dot = base ? strrchr(base, '.') : NULL;
+    if (!dot || !dot[1]) return FALSE;
+    static const char *const page_exts[] = {
+        "html", "htm", "xhtml", "xht", "shtml", "shtm", "mhtml", "mht",
+        "php", "php3", "php4", "php5", "phtml", "asp", "aspx", "ashx", "asmx",
+        "jsp", "jspx", "cfm", "cgi", "pl", "do", "action", NULL
+    };
+    for (unsigned i = 0; page_exts[i]; i++)
+        if (!g_ascii_strcasecmp(dot + 1, page_exts[i])) return FALSE;
+    return TRUE;
+}
+static gboolean response_is_download(WebKitURIResponse *r) {
+    if (!r) return FALSE;
+    if (response_is_attachment(r)) return TRUE;
+    const char *mime = webkit_uri_response_get_mime_type(r);
+    if (mime && *mime && !mime_is_html(mime)) return TRUE;
+    const char *suggested = webkit_uri_response_get_suggested_filename(r);
+    if (filename_is_file(suggested)) return TRUE;
+    GUri *u = g_uri_parse(webkit_uri_response_get_uri(r), G_URI_FLAGS_NONE, NULL);
+    const char *path = u ? g_uri_get_path(u) : NULL;
+    gboolean yes = filename_is_file(path);
+    if (u) g_uri_unref(u);
+    return yes;
+}
 static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPolicyDecisionType t, gpointer d) {
     (void)d;
     if (t == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {   /* middle click: a new tab in the background */
@@ -423,7 +473,10 @@ static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPol
     }
     if (t == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {      /* a page's own file it cannot show is saved; never a frame's */
         WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(dec);
-        if (webkit_response_policy_decision_is_main_frame_main_resource(rd) && !webkit_response_policy_decision_is_mime_type_supported(rd)) {
+        WebKitURIResponse *resp = webkit_response_policy_decision_get_response(rd);
+        if (webkit_response_policy_decision_is_main_frame_main_resource(rd) &&
+            (!webkit_response_policy_decision_is_mime_type_supported(rd) ||
+             response_is_download(resp))) {
             webkit_policy_decision_download(dec);
             return TRUE;
         }

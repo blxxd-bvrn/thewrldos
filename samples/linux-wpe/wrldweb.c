@@ -82,6 +82,10 @@ static gboolean no_supported_nic;              /* the kernel found no driver for
 static int focus_field;                       /* 0 page, 1 address, 2 search, 3 find */
 static int select_all;
 static int menu_open = -1;                    /* File Edit View Favorites Tools Help */
+static gboolean ctx_open;                     /* our own right-click context menu */
+static int ctx_kind;                           /* 0 page, 1 link, 2 image */
+static char *ctx_uri;
+static int ctx_x, ctx_y;
 static int find_open;
 static int pointer_x = -1, pointer_y = -1;
 static gboolean page_pressed;
@@ -276,6 +280,18 @@ static const char mobile_shim_js[] =
 "  }\n"
 "})();\n";
 
+/* Classic, always-visible scrollbars.  The WPE headless platform's default
+ * overlay scrollbars are invisible in this CPU-drawn window and reserve no
+ * layout space; a user stylesheet gives every tab and inner scroller (for
+ * example YouTube comments) a real, draggable scroll bar. */
+static const char scrollbar_css[] =
+"::-webkit-scrollbar { width: 15px !important; height: 15px !important; background: #f0f0f0 !important; }\n"
+"::-webkit-scrollbar-track { background: #f0f0f0 !important; }\n"
+"::-webkit-scrollbar-thumb { background: #c1c1c1 !important; border: 1px solid #a0a0a0 !important; border-radius: 2px !important; min-height: 24px !important; min-width: 24px !important; }\n"
+"::-webkit-scrollbar-thumb:hover { background: #a8a8a8 !important; }\n"
+"::-webkit-scrollbar-thumb:active { background: #787878 !important; }\n"
+"::-webkit-scrollbar-corner { background: #f0f0f0 !important; }\n";
+
 /* ---------------- WPE frame delivery ---------------- */
 static void frame_rendered(WPEView *wpe, WPEBuffer *buffer, gpointer data) {
     (void)data;
@@ -421,6 +437,84 @@ static WebKitWebView *on_create(WebKitWebView *v, WebKitNavigationAction *a, gpo
     (void)a; (void)d;
     return new_tab(NULL, v, TRUE);
 }
+static void ctx_close(void) {
+    ctx_open = FALSE; ctx_kind = 0;
+    g_free(ctx_uri); ctx_uri = NULL;
+    invalidate();
+}
+static gboolean on_context_menu(WebKitWebView *v, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer d) {
+    (void)menu; (void)d;
+    if (v != current()) return FALSE;
+    ctx_close();
+    ctx_kind = 0;
+    if (webkit_hit_test_result_context_is_link(hit)) {
+        const char *u = webkit_hit_test_result_get_link_uri(hit);
+        if (u && *u) { ctx_uri = g_strdup(u); ctx_kind = 1; }
+    } else if (webkit_hit_test_result_context_is_image(hit)) {
+        const char *u = webkit_hit_test_result_get_image_uri(hit);
+        if (u && *u) { ctx_uri = g_strdup(u); ctx_kind = 2; }
+    }
+    ctx_open = TRUE;
+    ctx_x = pointer_x >= 0 ? pointer_x : W / 2;
+    ctx_y = pointer_y >= 0 ? pointer_y : H / 2;
+    invalidate();
+    return TRUE;
+}
+/* Any file type can be downloaded.  Only real HTML documents are rendered:
+ * every other main-frame response (ROMs, installers, archives, media, text
+ * and unknown types) is saved, and a filename with any extension other than
+ * a web-page extension is saved even when the server mislabels its MIME type.
+ * Content-Disposition: attachment is always honoured. */
+static gboolean response_is_attachment(WebKitURIResponse *r) {
+    if (!r) return FALSE;
+    SoupMessageHeaders *h = webkit_uri_response_get_http_headers(r);
+    const char *disp = h ? soup_message_headers_get_one(h, "Content-Disposition") : NULL;
+    if (disp) {
+        char *low = g_ascii_strdown(disp, -1);
+        gboolean att = strstr(low, "attachment") != NULL;
+        g_free(low);
+        if (att) return TRUE;
+    }
+    return FALSE;
+}
+static gboolean mime_is_html(const char *mime) {
+    if (!mime) return FALSE;
+    while (g_ascii_isspace(*mime)) mime++;
+    char *type = g_strdup(mime);
+    char *semi = strchr(type, ';');
+    if (semi) *semi = 0;
+    g_strstrip(type);
+    gboolean html = !g_ascii_strcasecmp(type, "text/html") || !g_ascii_strcasecmp(type, "application/xhtml+xml");
+    g_free(type);
+    return html;
+}
+static gboolean filename_is_file(const char *name) {
+    const char *base = name ? strrchr(name, '/') : NULL;
+    base = base ? base + 1 : name;
+    const char *dot = base ? strrchr(base, '.') : NULL;
+    if (!dot || !dot[1]) return FALSE;
+    static const char *const page_exts[] = {
+        "html", "htm", "xhtml", "xht", "shtml", "shtm", "mhtml", "mht",
+        "php", "php3", "php4", "php5", "phtml", "asp", "aspx", "ashx", "asmx",
+        "jsp", "jspx", "cfm", "cgi", "pl", "do", "action", NULL
+    };
+    for (unsigned i = 0; page_exts[i]; i++)
+        if (!g_ascii_strcasecmp(dot + 1, page_exts[i])) return FALSE;
+    return TRUE;
+}
+static gboolean response_is_download(WebKitURIResponse *r) {
+    if (!r) return FALSE;
+    if (response_is_attachment(r)) return TRUE;
+    const char *mime = webkit_uri_response_get_mime_type(r);
+    if (mime && *mime && !mime_is_html(mime)) return TRUE;
+    const char *suggested = webkit_uri_response_get_suggested_filename(r);
+    if (filename_is_file(suggested)) return TRUE;
+    GUri *u = g_uri_parse(webkit_uri_response_get_uri(r), G_URI_FLAGS_NONE, NULL);
+    const char *path = u ? g_uri_get_path(u) : NULL;
+    gboolean yes = filename_is_file(path);
+    if (u) g_uri_unref(u);
+    return yes;
+}
 static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPolicyDecisionType type, gpointer d) {
     (void)d;
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
@@ -439,7 +533,10 @@ static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPol
     }
     if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
         WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(dec);
-        if (webkit_response_policy_decision_is_main_frame_main_resource(rd) && !webkit_response_policy_decision_is_mime_type_supported(rd)) {
+        WebKitURIResponse *resp = webkit_response_policy_decision_get_response(rd);
+        if (webkit_response_policy_decision_is_main_frame_main_resource(rd) &&
+            (!webkit_response_policy_decision_is_mime_type_supported(rd) ||
+             response_is_download(resp))) {
             webkit_policy_decision_download(dec);
             return TRUE;
         }
@@ -453,6 +550,7 @@ static void on_close_req(WebKitWebView *v, gpointer d) { (void)d; close_tab(v); 
 static void text_at(cairo_t *c, double x, double y, const char *s, unsigned color, double size, gboolean bold, double maxw);
 static void panel(cairo_t *c, rect r, unsigned top, unsigned bottom, unsigned border);
 static void button(cairo_t *c, rect r, const char *label, gboolean enabled);
+static void ctx_draw(cairo_t *c);
 #include "wrldweb-download.h"
 
 /* Every tab renders at the real window size (1 CSS pixel = 1 pixel), including Mobile view.
@@ -519,6 +617,7 @@ static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean 
     g_signal_connect(v, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(v, "mouse-target-changed", G_CALLBACK(on_target), NULL);
     g_signal_connect(v, "create", G_CALLBACK(on_create), NULL);
+    g_signal_connect(v, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(v, "decide-policy", G_CALLBACK(on_policy), NULL);
     g_signal_connect(v, "close", G_CALLBACK(on_close_req), NULL);
     g_signal_connect(v, "web-process-terminated", G_CALLBACK(on_crashed), NULL);
@@ -572,7 +671,8 @@ static void history_cleared(GObject *o, GAsyncResult *r, gpointer d) {
 }
 
 enum { A_NEW, A_CLOSE, A_EXIT, A_FIND, A_BACK, A_FORWARD, A_HOME, A_STOP, A_RELOAD,
-       A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET, A_CLEAR, A_ABOUT, A_ADDRESS, A_ADD_FAV, A_FAVORITE, A_MOBILE };
+       A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET, A_CLEAR, A_ABOUT, A_ADDRESS, A_ADD_FAV, A_FAVORITE, A_MOBILE,
+       A_DOWNLOAD_PAGE };
 static void do_action(int action, const char *arg) {
     WebKitWebView *v = current();
     switch (action) {
@@ -626,6 +726,14 @@ static void do_action(int action, const char *arg) {
     case A_ADDRESS: focus_field = 1; select_all = 1; resize_views(); break;
     case A_ADD_FAV: set_status("Favorites are fixed in this version: the page's address is in the address bar to copy."); break;
     case A_FAVORITE: load(v, arg); break;
+    case A_DOWNLOAD_PAGE: {
+        const char *u = v ? webkit_web_view_get_uri(v) : NULL;
+        if (u && *u && !g_str_has_prefix(u, "about:") && !g_str_has_prefix(u, "data:")) {
+            webkit_web_view_download_uri(v, u);
+            set_status("Downloading...");
+        } else set_status("There is no page to download.");
+        break;
+    }
     }
     menu_open = -1; invalidate();
 }
@@ -663,7 +771,8 @@ static rect tab_rect(int i) {
 static rect menu_rect(int i) { static const int xs[] = { 3, 48, 96, 154, 236, 300 }; return R(xs[i], NAV_H, i == 3 ? 82 : i == 4 ? 64 : i == 5 ? 48 : i == 2 ? 58 : 45, MENU_H); }
 
 typedef struct { const char *label; int action; const char *uri; } item_t;
-static const item_t file_items[] = { { "New Tab\tCtrl+T", A_NEW }, { "Close Tab\tCtrl+W", A_CLOSE }, { "-", -1 }, { "Exit", A_EXIT } };
+static const item_t file_items[] = { { "New Tab\tCtrl+T", A_NEW }, { "Close Tab\tCtrl+W", A_CLOSE }, { "-", -1 },
+    { "Download This Page\tCtrl+S", A_DOWNLOAD_PAGE }, { "-", -1 }, { "Exit", A_EXIT } };
 static const item_t edit_items[] = { { "Find on This Page...\tCtrl+F", A_FIND } };
 static const item_t view_items[] = { { "Go to Address Bar\tCtrl+L", A_ADDRESS }, { "-", -1 }, { "Back\tAlt+Left", A_BACK }, { "Forward\tAlt+Right", A_FORWARD }, { "Home Page\tAlt+Home", A_HOME }, { "-", -1 }, { "Stop\tEsc", A_STOP }, { "Refresh\tF5", A_RELOAD }, { "-", -1 }, { "Zoom In\tCtrl++", A_ZOOM_IN }, { "Zoom Out\tCtrl+-", A_ZOOM_OUT }, { "Zoom 100%\tCtrl+0", A_ZOOM_RESET } };
 static const item_t tools_items[] = { { "Mobile view", A_MOBILE }, { "-", -1 }, { "Delete Browsing History...", A_CLEAR }, { "About The WRLD Browser", A_ABOUT } };
@@ -774,6 +883,7 @@ static void draw_frame(void) {
     char z[24]; snprintf(z, sizeof z, "%d%%", current() ? (int)(webkit_web_view_get_zoom_level(current()) * 100 + 0.5) : 100);
     icon_at(c, IC_SEARCH, W - 82, sy + 3, 14); text_at(c, W - 64, sy + 15, z, 0x222222, 11, FALSE, 55);
     draw_dropdown(c);
+    ctx_draw(c);
     dl_draw(c);
     cairo_destroy(c); cairo_surface_flush(sf); cairo_surface_destroy(sf);
     ioctl(winfd, WRLDWIN_PRESENT, 0);
@@ -900,7 +1010,9 @@ static int handle_shortcut(struct wrldwin_event *ev) {
     if (ctrl && (k == '+' || k == '=')) { do_action(A_ZOOM_IN, NULL); return 1; }
     if (ctrl && k == '-') { do_action(A_ZOOM_OUT, NULL); return 1; }
     if (ctrl && k == '0') { do_action(A_ZOOM_RESET, NULL); return 1; }
+    if (ctrl && (k == 's' || k == 'S')) { do_action(A_DOWNLOAD_PAGE, NULL); return 1; }
     if (k == WRLDWIN_KEY_ESC) {
+        if (ctx_open) { ctx_close(); return 1; }
         if (menu_open >= 0) { menu_open = -1; invalidate(); return 1; }
         if (find_open) { show_find(FALSE); return 1; }
         if (current() && webkit_web_view_is_loading(current())) { do_action(A_STOP, NULL); return 1; }
@@ -917,9 +1029,47 @@ static void dropdown_click(int x, int y) {
     if (menu_open == 3) { if (i == 0) do_action(A_ADD_FAV, NULL); else do_action(A_FAVORITE, favorites[i - 1].uri); }
     else if (items[i].action >= 0) do_action(items[i].action, NULL);
 }
+static rect ctx_rect(void) {
+    int w = 230, h = (ctx_kind ? 2 : 1) * 22 + 6;
+    int x = ctx_x, y = ctx_y;
+    if (x + w > W) x = W - w;
+    if (y + h > H) y = H - h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    return R(x, y, w, h);
+}
+static void ctx_draw(cairo_t *c) {
+    if (!ctx_open) return;
+    rect r = ctx_rect();
+    panel(c, r, 0xfafbfd, 0xf0f0f0, 0x777777);
+    const char *labels[2] = {
+        ctx_kind == 1 ? "Download Linked File" : ctx_kind == 2 ? "Download Image" : "Download This Page",
+        "Download Current Page"
+    };
+    int n = ctx_kind ? 2 : 1;
+    for (int i = 0; i < n; i++) {
+        int y = r.y + 3 + i * 22;
+        if (inside(R(r.x + 2, y, r.w - 4, 22), pointer_x, pointer_y)) {
+            rgb(c, 0xc1d2ee, 1); cairo_rectangle(c, r.x + 2, y, r.w - 4, 22); cairo_fill(c);
+        }
+        text_at(c, r.x + 20, y + 15, labels[i], 0x111111, 12, FALSE, r.w - 28);
+    }
+}
+static void ctx_click(int x, int y) {
+    rect r = ctx_rect();
+    int i = (y - r.y - 3) / 22, n = ctx_kind ? 2 : 1;
+    if (inside(r, x, y) && i >= 0 && i < n) {
+        WebKitWebView *v = current();
+        char *u = g_strdup(i == 0 && ctx_uri && *ctx_uri ? ctx_uri : (v ? webkit_web_view_get_uri(v) : NULL));
+        ctx_close();
+        if (v && u && *u) webkit_web_view_download_uri(v, u);
+        g_free(u);
+    } else ctx_close();
+}
 static void chrome_click(struct wrldwin_event *ev) {
     int x = ev->x, y = ev->y;
     if (dl_active()) { dl_click(x, y); invalidate(); return; }
+    if (ctx_open) { ctx_click(x, y); invalidate(); return; }
     if (menu_open >= 0) {
         if (inside(dropdown_rect(menu_open), x, y)) dropdown_click(x, y);
         else { menu_open = -1; invalidate(); }
@@ -1009,7 +1159,8 @@ static void window_event(struct wrldwin_event *ev) {
             tab_t *t = &tabs[curtab];
             double sx = t->vw > 0 ? (double)t->vw / MAX(1, W) : 1.0;
             double sy = t->vh > 0 ? (double)t->vh / MAX(1, content_h()) : 1.0;
-            WPEEvent *e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(ev->mods), 0, (int)ev->code, FALSE, FALSE, ev->x * sx, (ev->y - content_y()) * sy);
+            /* WRLD wheel steps are positive downwards; WPE's delta_y is positive upwards. */
+            WPEEvent *e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(ev->mods), 0, -(int)ev->code, FALSE, FALSE, ev->x * sx, (ev->y - content_y()) * sy);
             wpe_view_event(v, e); wpe_event_unref(e);
         }
         break;
@@ -1147,6 +1298,31 @@ int main(int argc, char **argv) {
     map_len = (size_t)W * H * 4;
     if (!map_window()) { perror("wrldweb: mmap"); return 1; }
 
+    /* Create the headless WPE display before any WebKit object so WebKit's
+     * SystemSettingsManagerProxy reads this display's settings (and so the
+     * classic-scrollbar override below is in place for the first page). */
+    display = wpe_display_headless_new();
+    GError *error = NULL;
+    if (!display || !wpe_display_connect(display, &error)) {
+        g_printerr("wrldweb: cannot open WPE headless display: %s\n", error ? error->message : "not available");
+        return 1;
+    }
+    wpe_display_set_primary(display);
+    /* WPE's headless platform defaults to overlay scrollbars, which stay hidden
+     * until a gesture and are not visible in this drawn window.  Use classic
+     * always-visible page scrollbars so long pages and inner scrollers (for
+     * example YouTube comments) have a scroll bar. */
+    {
+        WPESettings *ps = wpe_display_get_settings(display);
+        if (ps) {
+            GError *se = NULL;
+            if (!wpe_settings_set_boolean(ps, WPE_SETTING_OVERLAY_SCROLLBARS, FALSE,
+                    WPE_SETTINGS_SOURCE_APPLICATION, &se)) {
+                g_printerr("wrldweb: cannot disable overlay scrollbars: %s\n", se ? se->message : "error");
+            }
+            g_clear_error(&se);
+        }
+    }
     long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
     guint64 total_mb = pages > 0 && psz > 0 ? (guint64)pages * psz / (1024 * 1024) : 1024;
     guint limit = (guint)MIN(MAX(total_mb / 4, 256), 1024);
@@ -1177,7 +1353,7 @@ int main(int argc, char **argv) {
     } else session = webkit_network_session_new_ephemeral();
     g_free(data);
     const char *docs = g_getenv("WRLD_DOCS");
-    downloads_dir = docs ? g_strdup(docs) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
+    downloads_dir = docs ? g_build_filename(docs, "Downloads", NULL) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
     g_signal_connect(session, "download-started", G_CALLBACK(on_download), NULL);
     const char *proxy = g_getenv("WRLD_PROXY");
     for (int i = 1; i < argc - 1; i++) if (!strcmp(argv[i], "--proxy")) proxy = argv[i + 1];
@@ -1202,13 +1378,11 @@ int main(int argc, char **argv) {
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
     webkit_user_content_manager_add_script(ucm, mobile_shim);
     webkit_user_script_unref(mobile_shim);
+    WebKitUserStyleSheet *scroll_sheet = webkit_user_style_sheet_new(scrollbar_css,
+        WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_STYLE_LEVEL_USER, NULL, NULL);
+    webkit_user_content_manager_add_style_sheet(ucm, scroll_sheet);
+    webkit_user_style_sheet_unref(scroll_sheet);
     apply_options(); dl_init();
-    display = wpe_display_headless_new();
-    GError *error = NULL;
-    if (!display || !wpe_display_connect(display, &error)) {
-        g_printerr("wrldweb: cannot open WPE headless display: %s\n", error ? error->message : "not available");
-        return 1;
-    }
     /* WPE_AVAILABLE_INPUT_DEVICE_TOUCHSCREEN is deliberately not asked for: with it declared, the
        web process aborts on ordinary pages (en.wikipedia.org included) under the headless
        platform. The phone user agent below is what actually gets the phone pages. */

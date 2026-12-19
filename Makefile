@@ -676,7 +676,62 @@ MGBA_CFLAGS := $(EMU_CFLAGS) -w -D_GNU_SOURCE -DMINIMAL_CORE=2 -DM_CORE_GBA -DM_
 $(MGBA_OBJDIR)/%.o: $(MGBA)/%.c
 	@mkdir -p $(dir $@)
 	$(EMUCC) $(MGBA_CFLAGS) -c -o $@ $<
-LXEMU := $(LXROOT)/Linux/usr/local/bin/wrldnes $(LXROOT)/Linux/usr/local/bin/wrldmgba
+# WRLD Atari (Stella 2014 / Atari800 / ProSystem) and WRLD ColecoVision
+# (JollyCV).  The Atari frontend is a small dispatcher plus one static
+# binary per core; the core sources are vendored under samples/linux-emu.
+EMU_CORE_CFLAGS := $(EMU_CFLAGS) -w -D_GNU_SOURCE
+STELLA_DIR := samples/linux-emu/stella2014
+ATARI800_DIR := samples/linux-emu/atari800
+PROSYSTEM_DIR := samples/linux-emu/prosystem
+JOLLYCV_DIR := samples/linux-emu/jollycv
+include $(STELLA_DIR)/sources.mk
+include $(ATARI800_DIR)/sources.mk
+include $(PROSYSTEM_DIR)/sources.mk
+include $(JOLLYCV_DIR)/sources.mk
+STELLA_OBJDIR := $(BUILD)/linux-emu/stella
+STELLA_CXX_OBJ := $(patsubst $(STELLA_DIR)/%.cxx,$(STELLA_OBJDIR)/%.o,$(STELLA_CXX_SOURCES))
+STELLA_C_OBJ := $(patsubst $(STELLA_DIR)/%.c,$(STELLA_OBJDIR)/%.o,$(STELLA_C_SOURCES))
+STELLA_INC := -I$(STELLA_DIR) -I$(STELLA_DIR)/stella/src -I$(STELLA_DIR)/stella/stubs \
+              -I$(STELLA_DIR)/stella/src/emucore -I$(STELLA_DIR)/stella/src/common \
+              -I$(STELLA_DIR)/stella/src/gui -I$(STELLA_DIR)/libretro-common/include
+STELLA_COMMON := -O2 -D__LIBRETRO__ -DINLINE=inline -DHAVE_STDINT_H -DNDEBUG -w $(STELLA_INC)
+$(STELLA_OBJDIR)/%.o: $(STELLA_DIR)/%.cxx
+	@mkdir -p $(dir $@)
+	g++ -std=gnu++11 -fexceptions -fno-rtti $(STELLA_COMMON) -c -o $@ $<
+$(STELLA_OBJDIR)/%.o: $(STELLA_DIR)/%.c
+	@mkdir -p $(dir $@)
+	gcc -std=gnu11 $(STELLA_COMMON) -c -o $@ $<
+
+ATARI800_OBJDIR := $(BUILD)/linux-emu/atari800
+ATARI800_OBJ := $(patsubst $(ATARI800_DIR)/%.c,$(ATARI800_OBJDIR)/%.o,$(ATARI800_SOURCES))
+ATARI800_CFLAGS := $(EMU_CORE_CFLAGS) -D__LIBRETRO__ -DINLINE=inline -DHAVE_CONFIG_H \
+                   -I$(ATARI800_DIR) -I$(ATARI800_DIR)/atari800/src -I$(ATARI800_DIR)/libretro \
+                   -I$(ATARI800_DIR)/libretro/libretro-common/include \
+                   -I$(ATARI800_DIR)/libretro/libretro-common/include/compat/zlib \
+                   -I$(ATARI800_DIR)/deps/zlib
+$(ATARI800_OBJDIR)/%.o: $(ATARI800_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(ATARI800_CFLAGS) -c -o $@ $<
+
+PROSYSTEM_OBJDIR := $(BUILD)/linux-emu/prosystem
+PROSYSTEM_OBJ := $(patsubst $(PROSYSTEM_DIR)/%.c,$(PROSYSTEM_OBJDIR)/%.o,$(PROSYSTEM_SOURCES))
+PROSYSTEM_CFLAGS := $(EMU_CORE_CFLAGS) -D__LIBRETRO__ -I$(PROSYSTEM_DIR)/core -I$(PROSYSTEM_DIR)/libretro-common/include
+$(PROSYSTEM_OBJDIR)/%.o: $(PROSYSTEM_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(PROSYSTEM_CFLAGS) -c -o $@ $<
+
+JOLLYCV_OBJDIR := $(BUILD)/linux-emu/jollycv
+JOLLYCV_OBJ := $(patsubst $(JOLLYCV_DIR)/%.c,$(JOLLYCV_OBJDIR)/%.o,$(JOLLYCV_SOURCES))
+JOLLYCV_CFLAGS := $(EMU_CORE_CFLAGS) -fsigned-char -D__LIBRETRO__ -I$(JOLLYCV_DIR)/deps \
+                  -I$(JOLLYCV_DIR)/src -I$(JOLLYCV_DIR)/libretro -I$(JOLLYCV_DIR)/src/m6502 -I$(JOLLYCV_DIR)/src/z80
+$(JOLLYCV_OBJDIR)/%.o: $(JOLLYCV_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(JOLLYCV_CFLAGS) -c -o $@ $<
+
+LXEMU := $(LXROOT)/Linux/usr/local/bin/wrldnes $(LXROOT)/Linux/usr/local/bin/wrldmgba \
+         $(LXROOT)/Linux/usr/local/bin/wrldatari $(LXROOT)/Linux/usr/local/bin/wrldatari2600 \
+         $(LXROOT)/Linux/usr/local/bin/wrldatari800 $(LXROOT)/Linux/usr/local/bin/wrldatari7800 \
+         $(LXROOT)/Linux/usr/local/bin/wrldcoleco
 $(LXROOT)/Linux/usr/local/bin/wrldnes: samples/linux-emu/wrldnes.c samples/linux-emu/emu_common.h samples/linux-emu/agnes/agnes.c samples/linux-emu/agnes/agnes.h samples/linux-gnome/wrldwin.h
 	@mkdir -p $(dir $@)
 	$(EMUCC) $(EMU_CFLAGS) -Wno-type-limits -Isamples/linux-emu -o $@ samples/linux-emu/wrldnes.c $(EMU_LDFLAGS) -lm
@@ -687,6 +742,41 @@ endif
 $(LXROOT)/Linux/usr/local/bin/wrldmgba: samples/linux-emu/wrldmgba.c samples/linux-emu/emu_common.h $(MGBA_OBJ) samples/linux-gnome/wrldwin.h
 	@mkdir -p $(dir $@)
 	$(EMUCC) $(MGBA_CFLAGS) -Isamples/linux-emu -o $@ samples/linux-emu/wrldmgba.c $(MGBA_OBJ) $(EMU_LDFLAGS) -lm
+ifeq ($(MUSLCC),)
+	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+endif
+$(LXROOT)/Linux/usr/local/bin/wrldatari: samples/linux-emu/wrldatari.c
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(EMU_CFLAGS) -o $@ samples/linux-emu/wrldatari.c $(EMU_LDFLAGS)
+ifeq ($(MUSLCC),)
+	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+endif
+$(LXROOT)/Linux/usr/local/bin/wrldatari2600: samples/linux-emu/wrldatari2600.c samples/linux-emu/emu_libretro.h samples/linux-emu/emu_common.h $(STELLA_CXX_OBJ) $(STELLA_C_OBJ) samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@) $(BUILD)/linux-emu
+	gcc -O2 -std=gnu11 -D_GNU_SOURCE -w -I$(STELLA_DIR)/libretro-common/include -c samples/linux-emu/wrldatari2600.c -o $(BUILD)/linux-emu/wrldatari2600.o
+	g++ -static-pie -o $@ $(BUILD)/linux-emu/wrldatari2600.o $(STELLA_CXX_OBJ) $(STELLA_C_OBJ) -lm -pthread
+$(LXROOT)/Linux/usr/local/bin/wrldatari800: samples/linux-emu/wrldatari800.c samples/linux-emu/emu_libretro.h samples/linux-emu/emu_common.h $(ATARI800_OBJ) samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@) $(BUILD)/linux-emu
+	$(EMUCC) $(EMU_CFLAGS) -w -I$(ATARI800_DIR)/libretro/libretro-common/include -c samples/linux-emu/wrldatari800.c -o $(BUILD)/linux-emu/wrldatari800.o
+	$(EMUCC) $(EMU_LDFLAGS) -o $@ $(BUILD)/linux-emu/wrldatari800.o $(ATARI800_OBJ) -lm
+ifeq ($(MUSLCC),)
+	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+endif
+$(LXROOT)/Linux/usr/local/bin/wrldatari7800: samples/linux-emu/wrldatari7800.c samples/linux-emu/emu_libretro.h samples/linux-emu/emu_common.h $(PROSYSTEM_OBJ) samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@) $(BUILD)/linux-emu
+	$(EMUCC) $(EMU_CFLAGS) -w -I$(PROSYSTEM_DIR)/libretro-common/include -c samples/linux-emu/wrldatari7800.c -o $(BUILD)/linux-emu/wrldatari7800.o
+	$(EMUCC) $(EMU_LDFLAGS) -o $@ $(BUILD)/linux-emu/wrldatari7800.o $(PROSYSTEM_OBJ) -lm
+ifeq ($(MUSLCC),)
+	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+endif
+$(LXROOT)/Linux/usr/local/bin/wrldcoleco: samples/linux-emu/wrldcoleco.c samples/linux-emu/emu_libretro.h samples/linux-emu/emu_common.h $(JOLLYCV_OBJ) samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@) $(BUILD)/linux-emu
+	$(EMUCC) $(EMU_CFLAGS) -w -I$(JOLLYCV_DIR)/libretro -c samples/linux-emu/wrldcoleco.c -o $(BUILD)/linux-emu/wrldcoleco.o
+	$(EMUCC) $(EMU_LDFLAGS) -o $@ $(BUILD)/linux-emu/wrldcoleco.o $(JOLLYCV_OBJ) -lm
 ifeq ($(MUSLCC),)
 	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
 	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/

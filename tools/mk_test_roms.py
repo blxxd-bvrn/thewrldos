@@ -317,21 +317,159 @@ def make_gb(path):
         f.write(rom)
 
 
+def make_atari2600(path):
+    """4 KiB Atari 2600 cartridge: blue playfield; fire (Z) turns it red."""
+    # Code runs at $F000 (offset 0).  TIA registers: COLUBK = $09,
+    # INPT4 = $0C (joystick 0 fire, bit 7 low when pressed).
+    code = bytes([
+        0x78, 0xD8, 0xA2, 0xFF, 0x9A,             # SEI; CLD; LDX #$FF; TXS
+        0xA9, 0x00, 0x85, 0x01, 0x85, 0x02,       # LDA #0; STA VBLANK/WSYNC
+        0x85, 0x03, 0x85, 0x04, 0x85, 0x05,       # clear TIA registers
+        0x85, 0x06, 0x85, 0x07, 0x85, 0x08,
+        0x85, 0x09, 0x85, 0x0A, 0x85, 0x0B,
+        0xA9, 0x84, 0x85, 0x09,                   # blue background
+        # loop ($F021)
+        0xA5, 0x0C,                               # LDA INPT4
+        0x10, 0x07,                               # BPL pressed
+        0xA9, 0x84, 0x85, 0x09,                   # blue
+        0x4C, 0x21, 0xF0,                         # JMP loop
+        # pressed ($F02C)
+        0xA9, 0x46, 0x85, 0x09,                   # red
+        0x4C, 0x21, 0xF0,                         # JMP loop
+    ])
+    rom = bytearray(4096)
+    rom[0:len(code)] = code
+    struct.pack_into("<HH", rom, 0xFFC, 0xF000, 0xF000)
+    with open(path, "wb") as f:
+        f.write(rom)
+
+
+def make_atari800(path):
+    """Atari 800 .xex: blue background; fire (Z) turns it red."""
+    # Runs at $2000; GTIA COLBK/COLPF registers at $D016-$D01A.
+    code = bytes([
+        0x78, 0xD8, 0xA2, 0xFF, 0x9A,             # SEI; CLD; LDX #$FF; TXS
+        # loop ($2005)
+        0xAD, 0x10, 0xD0,                         # LDA TRIG0
+        0x29, 0x01,                               # AND #1
+        0xF0, 0x04,                               # BEQ pressed
+        0xA9, 0x94,                               # blue
+        0xD0, 0x02,                               # BNE setcolor
+        # pressed ($2010)
+        0xA9, 0x46,                               # red
+        # setcolor ($2012)
+        0x8D, 0x1A, 0xD0, 0x8D, 0x16, 0xD0,
+        0x8D, 0x17, 0xD0, 0x8D, 0x18, 0xD0,
+        0x8D, 0x19, 0xD0,
+        0x4C, 0x05, 0x20,                         # JMP loop
+    ])
+    header = bytes([0xFF, 0xFF, 0x00, 0x20])
+    end = 0x2000 + len(code) - 1
+    body = header + struct.pack("<H", end) + code
+    with open(path, "wb") as f:
+        f.write(body)
+
+
+def make_atari7800(path):
+    """Atari 7800 .a78 cartridge: blue screen; fire (Z) turns it red."""
+    code = bytes([
+        0x78, 0xD8, 0xA2, 0xFF, 0x9A,             # SEI; CLD; LDX #$FF; TXS
+        0xA9, 0x40, 0x85, 0x3C,                   # CTRL = $40 (MARIA on)
+        0xA9, 0x84, 0x85, 0x20,                   # BACKGRND = $84
+        # loop ($800D)
+        0xA5, 0x0C,                               # LDA INPT4 (fire)
+        0x10, 0x07,                               # BPL pressed
+        0xA9, 0x84, 0x85, 0x20,                   # blue
+        0x4C, 0x0D, 0x80,                         # JMP loop
+        # pressed ($8018)
+        0xA9, 0x46, 0x85, 0x20,                   # red
+        0x4C, 0x0D, 0x80,                         # JMP loop
+    ])
+    rom = bytearray(32768)
+    rom[0:len(code)] = code
+    struct.pack_into("<HH", rom, 0x7FFC, 0x8000, 0x8000)
+    header = bytearray(128)
+    header[0] = 0x01
+    header[1:10] = b"ATARI7800"
+    struct.pack_into(">I", header, 49, len(rom))
+    header[54] = 0x00                         # normal (non-banked) cartridge
+    header[55] = 1                            # joystick
+    header[57] = 0                            # NTSC
+    with open(path, "wb") as f:
+        f.write(header + rom)
+
+
+def make_coleco(path, bios_path):
+    """Tiny ColecoVision test BIOS + cartridge.
+
+    The BIOS (8 KiB) simply jumps to $8002; the cartridge (8 KiB) sets the
+    TMS9918A backdrop colour blue and turns it red while fire (Z) is held.
+    Both are written from scratch for the tests and are not a replacement for
+    the real ColecoVision BIOS.
+    """
+    # Z80: DI; LD SP,$7000; JP $8002
+    bios = bytearray(8192)
+    bios[:8] = bytes([0xF3, 0x31, 0x00, 0x70, 0xC3, 0x02, 0x80, 0x00])
+    with open(bios_path, "wb") as f:
+        f.write(bios)
+
+    code = bytearray(b"\xAA\x55")             # standard ColecoVision header
+    def emit(*b): code.extend(b)
+    # Write VDP register 7 = 0x04 (blue backdrop): value then $80|reg, both to $BF
+    emit(0x3E, 0x04, 0xD3, 0xBF, 0x3E, 0x87, 0xD3, 0xBF)
+    # Write VDP register 1 = 0x40 (display enable)
+    emit(0x3E, 0x40, 0xD3, 0xBF, 0x3E, 0x81, 0xD3, 0xBF)
+    # Select joystick/fire-left strobe segment.
+    emit(0x3E, 0x00, 0xD3, 0xC0)
+    loop = len(code)
+    emit(0xDB, 0xFC)                          # IN A,($FC)
+    emit(0xE6, 0x40)                          # AND #$40 (0 = fire-left pressed)
+    emit(0x28, 0x0A)                          # JR Z, pressed
+    emit(0x3E, 0x04, 0xD3, 0xBF, 0x3E, 0x87, 0xD3, 0xBF)  # blue backdrop
+    emit(0x18, 0x00)                          # JR loop (patched)
+    jr1 = len(code) - 1
+    pressed = len(code)
+    emit(0x3E, 0x08, 0xD3, 0xBF, 0x3E, 0x87, 0xD3, 0xBF)  # red backdrop
+    emit(0x18, 0x00)                          # JR loop (patched)
+    jr2 = len(code) - 1
+    for pos in (jr1, jr2):
+        rel = loop - (pos + 1)
+        assert -128 <= rel <= 127, rel
+        code[pos] = rel & 0xFF
+    assert pressed == 0x26, hex(pressed)
+    rom = bytearray(8192)
+    rom[:len(code)] = code
+    with open(path, "wb") as f:
+        f.write(rom)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     make_nes(os.path.join(OUT, "WRLD Test (NES).nes"))
     make_gb(os.path.join(OUT, "WRLD Test (GB).gb"))
     make_gba(os.path.join(OUT, "WRLD Test (GBA).gba"))
+    make_atari2600(os.path.join(OUT, "WRLD Test (Atari 2600).a26"))
+    make_atari800(os.path.join(OUT, "WRLD Test (Atari 800).xex"))
+    make_atari7800(os.path.join(OUT, "WRLD Test (Atari 7800).a78"))
+    make_coleco(os.path.join(OUT, "WRLD Test (ColecoVision).col"),
+                os.path.join(OUT, "WRLD Test BIOS (ColecoVision).rom"))
     with open(os.path.join(OUT, "README.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("WRLD test ROMs\n"
                 "==============\n\n"
-                "These three tiny ROMs were written from scratch for THE WRLD OS\n"
-                "as public-domain homebrew test images.  They contain no commercial\n"
+                "These tiny ROMs were written from scratch for THE WRLD OS as\n"
+                "public-domain homebrew test images.  They contain no commercial\n"
                 "game data.  (The Game Boy image carries the standard header logo\n"
                 "bytes required by Game Boy emulators and cartridges.)\n\n"
                 "WRLD Test (NES).nes  - blue backdrop; hold Z (A) for red.\n"
                 "WRLD Test (GB).gb    - patterned brick; hold Z (A) to invert shades.\n"
-                "WRLD Test (GBA).gba  - blue screen; hold Z (A) for red.\n")
+                "WRLD Test (GBA).gba  - blue screen; hold Z (A) for red.\n"
+                "WRLD Test (Atari 2600).a26 - blue screen; hold Z (fire) for red.\n"
+                "WRLD Test (Atari 800).xex  - blue screen; hold Z (fire) for red.\n"
+                "WRLD Test (Atari 7800).a78 - blue screen; hold Z (fire) for red.\n"
+                "WRLD Test (ColecoVision).col - blue screen; hold Z (fire) for red.\n"
+                "  (ColecoVision needs a BIOS at C:\\WRLD\\BIOS\\coleco.rom; the\n"
+                "  included WRLD Test BIOS (ColecoVision).rom only boots the test\n"
+                "  cartridge and is not a replacement for the real BIOS.)\n")
     print("wrote test ROMs to", OUT)
 
 

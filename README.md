@@ -398,6 +398,23 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   (GBA), F2 resets and Esc closes the window. Battery saves are written next to the ROM as
   `.sav`. The NES core (Agnes) has no APU, so NES games are silent. `C:\Samples\ROMs` has tiny
   public-domain test ROMs written for THE WRLD OS; no commercial ROMs are included.
+- **WRLD Atari and WRLD ColecoVision** (Start menu > Games, or `start wrldatari` /
+  `start wrldcoleco`, or the Linux-layer programs `wrldatari "C:\path\game.a26"` /
+  `wrldcoleco "C:\path\game.col"`; 64-bit edition): WRLD Atari is one frontend that
+  selects the Atari 2600 core (Stella 2014), Atari 5200/800 core (Atari800) or Atari 7800
+  core (ProSystem) from the file. It opens `.a26`, `.a78`, `.a52`, `.atr`, `.xex`, `.xfd`,
+  `.cas`, `.atx`, `.car`, `.bin`, `.rom` and `.com` files (a `.bin` with an ATARI7800
+  header is treated as 7800; rename headerless 7800 dumps to `.a78`). WRLD ColecoVision
+  runs `.col`, `.cv`, `.rom` and `.bin` ColecoVision ROMs through JollyCV. Controls:
+  arrows or W/A/S/D; Z or J = button 1/fire; X or K = button 2; Enter = Start;
+  Right Shift or Backspace = Select; F2 resets; Esc closes the window. Extra keys:
+  F3 = Option (Atari 800), 1-4 = difficulty switches (2600/7800), C = Color and
+  V = Black/White (2600), F4 = console reset (7800); on ColecoVision the number keys
+  0-9 and `*`/`#` are the keypad and Q/E are the Super Action spinner. The Atari cores
+  use built-in open OS images (AltirraOS for 800/5200; Atari 7800 needs no BIOS).
+  ColecoVision needs a real `coleco.rom` placed in `C:\WRLD\BIOS\coleco.rom` (the BIOS
+  is copyrighted and is not included with THE WRLD OS; see `C:\WRLD\BIOS\README.txt`).
+  Test ROMs are in `C:\Samples\ROMs`.
 
 ### 32-bit programs on the 64-bit edition (WoW64)
 
@@ -1251,7 +1268,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
     size and server; Run, Save, Cancel), then the *File Download* window with a progress bar,
     the time left, where the file goes and the transfer rate, "Close this dialog box when
     download completes", and Open / Open Folder. Run keeps the file in `C:\WRLD\Temp\Downloads`
-    and opens it when it is complete.
+    and opens it when it is complete. Every file type is downloadable: anything other than an
+    HTML page is saved instead of displayed, any link with a file extension downloads even if
+    the server mislabels its MIME type, and **File > Download This Page** (Ctrl+S) or the
+    right-click menu can download the current page, a linked file or an image on demand.
+    Long pages and inner scrollers use classic always-visible scrollbars.
   - **The WRLD Web** is the search page (`wrld://web`): the search box, the start page and
     words typed in the address bar go there. It asks DuckDuckGo's and Brave's HTML result pages
     at once (`samples/linux-webkitgtk/wrldweb-search.h`, through the browser's proxy when one
@@ -2308,10 +2329,23 @@ docs/screenshots/  the screenshots in this README
   (LGPL-2.1, `samples/linux-emu/mgba/licenses/blip_buf.txt`) and inih configuration parser
   (BSD-3-Clause, `samples/linux-emu/mgba/licenses/inih-LICENSE.txt`); only the core sources
   needed by the frontends are vendored.
+- Atari and ColecoVision emulators: [Stella 2014](https://github.com/stella-emu/stella) by the
+  Stella Team (GPLv2, `samples/linux-emu/stella2014/stella/license.txt`),
+  [Atari800](https://github.com/atari800/atari800) by the Atari800 Development Team (GPLv2,
+  `samples/linux-emu/atari800/atari800/COPYING`), with the permissively licensed AltirraOS and
+  Altirra BASIC replacement ROM images by Avery Lee (notices retained in
+  `samples/linux-emu/atari800/atari800/src/roms`), [ProSystem](https://github.com/libretro/prosystem-libretro)
+  by Greg Stanton and contributors (GPLv2, `samples/linux-emu/prosystem/License.txt`), and
+  [JollyCV](https://gitlab.com/jgemu/jollycv) by Rupert Carmichael (BSD-3-Clause,
+  `samples/linux-emu/jollycv/LICENSE` and `LICENSES`). The vendored libretro cores retain
+  their upstream licences and notices.
 - Archives: the PPMd compression algorithm by Dmitry Shkarin (public domain), which RAR uses
   for text; the decoder in `rust/src/ppmd.rs` was written for this project. RAR is a format of
   RARLAB; THE WRLD OS only extracts it and contains no RARLAB code. The RAR and ZIP archives the
   tests read come from libarchive's test suite (BSD licence) and are downloaded for testing,
   not shipped.
+- WRLD NES, WRLD mGBA/GBA, WRLD Atari and WRLD ColecoVision icons: rendered with Google's
+  Gemini image generation model (Gemini Nano Banana 3) for THE WRLD OS, then trimmed and
+  embedded in `assets/icons.bin`.
 - Everything else (kernel, drivers, network stack, browser, DOM, ad blocker, GUI, applications,
   Win32 subsystem, shell, artwork) was written for this project.
