@@ -70,6 +70,8 @@ typedef struct wpe_chrome {
     int url_seen;
     char url_last[1024];
     int sb_pos, sb_last_y;
+    int sb_pending, sb_sent;       /* a scroll position sent to WPE and not yet reported back */
+    uint32_t sb_sent_at;
     int menu_addf;                 /* menu command to send for popup context menu */
     struct wpe_chrome *next;
 } wpe_chrome_t;
@@ -250,7 +252,14 @@ static void paint_button_icon(window_t *w, rect_t r, int icon, const char *label
 }
 
 static void chrome_send_scroll(wpe_chrome_t *c, int y) {
+    if (!c) return;
+    int vis = MAX(1, c->st.scroll_vis), total = MAX(vis, c->st.scroll_h);
+    int maxp = MAX(0, total - vis);
     if (y < 0) y = 0;
+    if (y > maxp) y = maxp;
+    c->sb_pos = y; c->sb_last_y = y;
+    c->sb_sent = y; c->sb_pending = 1; c->sb_sent_at = timer_ticks();
+    if (c->w) c->w->dirty = true;
     chrome_tellf("@scroll:%d", y);
 }
 
@@ -422,14 +431,18 @@ void wrldchrome_paint(window_t *w) {
     int page_h = MAX(1, H - page_y - STATUS_H);
     rect_t sb_r = R(W - SB_W, page_y, SB_W, page_h);
     int vis = MAX(1, s->scroll_vis), total = MAX(vis, s->scroll_h);
-    int u_total = MAX(1, (total + 3) / 4), u_vis = MAX(1, (vis + 3) / 4);
-    int state_pos = s->scroll_y / 4;
+    int maxp = MAX(0, total - vis);
+    int state_pos = CLAMP(s->scroll_y, 0, maxp);
+    if (c->sb_pending) {
+        int want = CLAMP(c->sb_sent, 0, maxp);
+        if (ABSDIFF(state_pos, want) <= 2 || (int32_t)(timer_ticks() - c->sb_sent_at) > 1500) c->sb_pending = 0;
+        else state_pos = want;              /* keep showing the requested place until WPE confirms */
+    }
     if (state_pos != c->sb_last_y) { c->sb_pos = state_pos; c->sb_last_y = state_pos; }
-    int spos = c->sb_pos;
-    if (!s->dl_active && ui_vscroll(w, sb_r, &spos, u_total, u_vis)) {
-        c->sb_pos = spos; c->sb_last_y = state_pos;
-        chrome_send_scroll(c, spos * 4);
-    } else draw_scrollbar(cv, sb_r, u_total, u_vis, spos, true);
+    int spos = CLAMP(c->sb_pos, 0, maxp);
+    if (!s->dl_active && ui_vscroll_jump(w, sb_r, &spos, total, vis)) {
+        chrome_send_scroll(c, spos);
+    } else draw_scrollbar(cv, sb_r, total, vis, spos, true);
 
     /* status bar */
     int sy = H - STATUS_H;
@@ -467,7 +480,18 @@ int wrldchrome_mouse(window_t *w, int type, int x, int y, int btn) {
         if (btn == MB_RIGHT) { open_page_context_menu(c, x, y); return 0; }
         return 1;
     }
-    if (type == ME_UP || type == ME_DBLCLICK || type == ME_WHEEL) return in_page;
+    if (type == ME_WHEEL) {
+        if (!in_page && x >= w->surf->w - SB_W && x < w->surf->w && y >= page_y && y < page_y + page_h) {
+            int vis = MAX(1, c->st.scroll_vis), total = MAX(vis, c->st.scroll_h);
+            int maxp = MAX(0, total - vis);
+            int base = c->sb_pending ? c->sb_sent : CLAMP(c->st.scroll_y, 0, maxp);
+            int ny = CLAMP(base + btn * 64, 0, maxp);
+            if (ny != base) chrome_send_scroll(c, ny);
+            return 0;
+        }
+        return in_page;
+    }
+    if (type == ME_UP || type == ME_DBLCLICK) return in_page;
     if (type == ME_LEAVE) return 1;
     return in_page;
 }
@@ -506,6 +530,30 @@ int wrldchrome_key(window_t *w, key_event_t *e) {
         return 1;
     }
     if (w && w->ui.focus) return 1;
+    /* Keyboard scrolling of the page: arrows, Page Up/Down, Home/End, Space and Shift+Space.
+     * A focused form control on the page keeps its own keys, and keys are left to the page
+     * when it has nothing to scroll. */
+    if (!(c->st.flags & WRLDWIN_CF_PAGE_INPUT)) {
+        int vis = MAX(1, c->st.scroll_vis), total = MAX(vis, c->st.scroll_h);
+        int maxp = MAX(0, total - vis);
+        if (maxp > 0) {
+            int line = MAX(24, vis / 12), page = MAX(line, vis - line);
+            int y = CLAMP(c->sb_pending ? c->sb_sent : c->st.scroll_y, 0, maxp);
+            int ny = -1;
+            if (e->key == KEY_UP) ny = y - line;
+            else if (e->key == KEY_DOWN) ny = y + line;
+            else if (e->key == KEY_PGUP) ny = y - page;
+            else if (e->key == KEY_PGDN) ny = y + page;
+            else if (e->key == KEY_HOME) ny = 0;
+            else if (e->key == KEY_END) ny = maxp;
+            else if (e->key == ' ' || e->ch == ' ') ny = (e->mods & MOD_SHIFT) ? y - page : y + page;
+            if (ny >= 0) {
+                ny = CLAMP(ny, 0, maxp);
+                if (ny != y || !c->sb_pending) chrome_send_scroll(c, ny);
+                return 1;
+            }
+        }
+    }
     return 0;
 }
 

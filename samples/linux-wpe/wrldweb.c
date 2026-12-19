@@ -59,6 +59,7 @@ static char status_text[512] = "Done";
 static char find_text[256];
 static char hover_url[1024];
 static int scroll_y, scroll_h, scroll_vis;
+static int page_input;                       /* the page has a focused form control that keeps arrow/space keys */
 static char *downloads_dir;
 static const char *request_file;
 static char *home_uri;
@@ -358,7 +359,8 @@ static void on_load(WebKitWebView *v, WebKitLoadEvent e, gpointer d) {
             set_tab_mobile(v, mob);
             apply_ua_mode(uri, mob);
         }
-        if (e == WEBKIT_LOAD_FINISHED) query_scroll();
+        if (e == WEBKIT_LOAD_COMMITTED) { scroll_y = scroll_h = scroll_vis = 0; page_input = 0; }
+        if (e == WEBKIT_LOAD_FINISHED || e == WEBKIT_LOAD_COMMITTED) query_scroll();
     } else if (e == WEBKIT_LOAD_COMMITTED || e == WEBKIT_LOAD_FINISHED) set_tab_mobile(v, wants_mobile(uri));
     invalidate(); chrome_sync();
 }
@@ -522,18 +524,45 @@ static void on_close_req(WebKitWebView *v, gpointer d) { (void)d; close_tab(v); 
 static void chrome_sync(void);
 #include "wrldweb-download.h"
 
+/* The width of the native scroll bar belongs to whichever box actually scrolls the page:
+ * the viewport on ordinary pages, or the largest visible overflow:auto/scroll box when a
+ * site keeps the document still and scrolls a panel (for example #main on Vimm's Lair). */
+static const char scroll_js[] =
+    "(function(){"
+    "var d=document,de=d.documentElement,b=d.body,se=d.scrollingElement||de;"
+    "function ok(e){if(!e||e.scrollHeight<=e.clientHeight+1)return false;var o=getComputedStyle(e).overflowY;return o==='auto'||o==='scroll'||o==='overlay';}"
+    "var el=null;"
+    "if(se&&se.scrollHeight>se.clientHeight+1)el=se;"
+    "else{var c=window.__wrldScrollEl;"
+    "if(c&&c.isConnected&&ok(c))el=c;"
+    "else{var now=Date.now();"
+    "if(now-(window.__wrldScanTime||0)>700){window.__wrldScanTime=now;"
+    "var all=d.querySelectorAll('*'),best=null,bestA=0;"
+    "for(var i=0;i<all.length;i++){var e=all[i];if(!ok(e))continue;var r=e.getBoundingClientRect();"
+    "if(r.width<40||r.height<40||r.bottom<=0||r.top>=window.innerHeight||r.right<=0||r.left>=window.innerWidth)continue;"
+    "var vw=Math.min(r.right,window.innerWidth)-Math.max(r.left,0),vh=Math.min(r.bottom,window.innerHeight)-Math.max(r.top,0);"
+    "var a=vw*vh;if(a>bestA){bestA=a;best=e;}}el=best;}}}"
+    "window.__wrldScrollEl=el;"
+    "var y=0,h=0,v=window.innerHeight||de.clientHeight||0;"
+    "if(el){y=Math.round(el.scrollTop||0);var root=(el===se||el===de||el===b);"
+    "h=el.scrollHeight||0;if(root){h=Math.max(h,(de&&de.scrollHeight)||0,(b&&b.scrollHeight)||0);v=window.innerHeight||de.clientHeight||0;}else v=el.clientHeight;}"
+    "else h=v;"
+    "var a=d.activeElement,edit=0;"
+    "if(a&&a!==d.body&&a!==de){var t=(a.tagName||'').toUpperCase();edit=(a.isContentEditable||t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||t==='BUTTON')?1:0;}"
+    "return JSON.stringify([y,h,v,edit]);})()";
 static void scroll_metrics_cb(GObject *obj, GAsyncResult *res, gpointer data) {
     (void)data;
+    WebKitWebView *v = WEBKIT_WEB_VIEW(obj);
     GError *err = NULL;
-    JSCValue *val = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(obj), res, &err);
+    JSCValue *val = webkit_web_view_evaluate_javascript_finish(v, res, &err);
     if (val) {
-        if (jsc_value_is_string(val)) {
+        if (jsc_value_is_string(val) && v == current()) {
             char *js = jsc_value_to_string(val);
-            int y = 0, h = 0, vis = 0;
-            if (js && sscanf(js, "[%d,%d,%d]", &y, &h, &vis) == 3) {
-                if (y != scroll_y || h != scroll_h || vis != scroll_vis) {
-                    scroll_y = y; scroll_h = h; scroll_vis = vis;
-                    chrome_sync();
+            int y = 0, h = 0, vis = 0, edit = 0;
+            if (js && sscanf(js, "[%d,%d,%d,%d]", &y, &h, &vis, &edit) == 4) {
+                if (y != scroll_y || h != scroll_h || vis != scroll_vis || edit != page_input) {
+                    scroll_y = y; scroll_h = h; scroll_vis = vis; page_input = edit;
+                    invalidate(); chrome_sync();
                 }
             }
             g_free(js);
@@ -545,15 +574,19 @@ static void scroll_metrics_cb(GObject *obj, GAsyncResult *res, gpointer data) {
 static void query_scroll(void) {
     WebKitWebView *v = current();
     if (!v || shutting_down) return;
-    const char *js = "JSON.stringify([Math.round(window.scrollY||document.documentElement.scrollTop||0),Math.max(document.documentElement.scrollHeight||0,document.body?document.body.scrollHeight:0),window.innerHeight||document.documentElement.clientHeight||0])";
-    webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, scroll_metrics_cb, NULL);
+    webkit_web_view_evaluate_javascript(v, scroll_js, -1, NULL, NULL, NULL, scroll_metrics_cb, NULL);
 }
 static gboolean query_scroll_timeout(gpointer data) { (void)data; query_scroll(); return G_SOURCE_REMOVE; }
 static void scroll_to(int y) {
     WebKitWebView *v = current(); if (!v) return;
-    char js[128]; snprintf(js, sizeof js, "window.scrollTo(0,%d)", y < 0 ? 0 : y);
+    int ty = y < 0 ? 0 : y;
+    char js[360];
+    snprintf(js, sizeof js,
+        "(function(){var e=window.__wrldScrollEl,y=%d;if(!e){window.scrollTo(0,y);return;}"
+        "var se=document.scrollingElement||document.documentElement,de=document.documentElement,b=document.body;"
+        "e.scrollTop=y;if(e===se||e===de||e===b)window.scrollTo(0,y);})()", ty);
     webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, NULL, NULL);
-    g_timeout_add(180, query_scroll_timeout, NULL);
+    g_timeout_add(120, query_scroll_timeout, NULL);
 }
 static void chrome_sync(void) {
     if (winfd < 0) return;
@@ -574,6 +607,7 @@ static void chrome_sync(void) {
         st.zoom = (int32_t)(webkit_web_view_get_zoom_level(v) * 100.0 + 0.5);
     }
     if (curtab >= 0 && curtab < ntabs && tabs[curtab].mobile) st.flags |= WRLDWIN_CF_MOBILE;
+    if (page_input) st.flags |= WRLDWIN_CF_PAGE_INPUT;
     st.curtab = curtab; st.ntabs = ntabs;
     for (int i = 0; i < ntabs && i < WRLDWIN_CHROME_TABS; i++) {
         const char *ti = webkit_web_view_get_title(tabs[i].view);
@@ -610,7 +644,10 @@ static void select_tab(int i) {
     set_tab_mobile(current(), wants_mobile(u));
     apply_ua(u);
     update_title(&tabs[curtab]);
+    scroll_y = scroll_h = scroll_vis = 0; page_input = 0;
     resize_views();
+    query_scroll();
+    chrome_sync();
 }
 static void close_tab(WebKitWebView *v) {
     int at = -1;
@@ -817,10 +854,11 @@ static int evdev_code(uint32_t key) {
 static guint keyval(uint32_t code, uint32_t ch) {
     if (code < 0x100) return ch >= 32 ? ch : code;
     static const guint special[] = {
-        WPE_KEY_Escape, WPE_KEY_BackSpace, WPE_KEY_Tab, WPE_KEY_Return, WPE_KEY_Control_L, WPE_KEY_Shift_L, WPE_KEY_Alt_L, WPE_KEY_Caps_Lock,
+        WPE_KEY_Escape, WPE_KEY_BackSpace, WPE_KEY_Tab, WPE_KEY_Return, WPE_KEY_Control_L, WPE_KEY_Shift_L, WPE_KEY_Shift_R, WPE_KEY_Alt_L, WPE_KEY_Caps_Lock,
         WPE_KEY_F1, WPE_KEY_F2, WPE_KEY_F3, WPE_KEY_F4, WPE_KEY_F5, WPE_KEY_F6, WPE_KEY_F7, WPE_KEY_F8, WPE_KEY_F9, WPE_KEY_F10, WPE_KEY_F11, WPE_KEY_F12,
-        WPE_KEY_Print, WPE_KEY_Scroll_Lock, WPE_KEY_Up, WPE_KEY_Down, WPE_KEY_Left, WPE_KEY_Right, WPE_KEY_Home, WPE_KEY_End,
-        WPE_KEY_Prior, WPE_KEY_Next, WPE_KEY_Insert, WPE_KEY_Delete
+        WPE_KEY_Up, WPE_KEY_Down, WPE_KEY_Left, WPE_KEY_Right, WPE_KEY_Home, WPE_KEY_End,
+        WPE_KEY_Prior, WPE_KEY_Next, WPE_KEY_Insert, WPE_KEY_Delete,
+        WPE_KEY_Super_L, WPE_KEY_Menu, WPE_KEY_Num_Lock
     };
     unsigned i = code - 0x100; return i < G_N_ELEMENTS(special) ? special[i] : 0;
 }
@@ -901,6 +939,9 @@ static void window_event(struct wrldwin_event *ev) {
         if (curtab >= 0 && ev->x >= 0 && ev->x < W - SB_W && ev->y >= content_y() && ev->y < content_y() + content_h()) {
             page_pressed = TRUE; page_button = ev->code;
             page_pointer(WPE_EVENT_POINTER_DOWN, ev->x, ev->y, ev->code, ev->mods);
+            /* a click can focus a text box inside the page: learn that before the next key press */
+            g_timeout_add(60, query_scroll_timeout, NULL);
+            g_timeout_add(250, query_scroll_timeout, NULL);
         }
         break;
     case WRLDWIN_EV_BUTTON_UP:
@@ -1058,8 +1099,13 @@ static gboolean poll_requests(gpointer d) {
     }
     g_free(text);
     dl_tick();
-    query_scroll();
-    chrome_sync();
+    static gint64 next_metrics;
+    gint64 now = g_get_monotonic_time();
+    if (now >= next_metrics) {
+        next_metrics = now + 200000;       /* scroll metrics and chrome state about 5 times a second */
+        query_scroll();
+        chrome_sync();
+    }
     return G_SOURCE_CONTINUE;
 }
 
@@ -1186,7 +1232,7 @@ int main(int argc, char **argv) {
        platform. The phone user agent below is what actually gets the phone pages. */
     new_tab(start && *start ? start : HOME(), NULL, TRUE);
     resize_views(); chrome_sync();
-    g_timeout_add(250, poll_requests, NULL);
+    g_timeout_add(60, poll_requests, NULL);
 
     GMainContext *ctx = g_main_context_default();
     while (running) {

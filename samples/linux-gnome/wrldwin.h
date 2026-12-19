@@ -50,6 +50,7 @@
 #define WRLDWIN_CF_MOBILE    32u
 #define WRLDWIN_CF_OFFLINE   64u
 #define WRLDWIN_CF_TAB_ACTIVE 128u
+#define WRLDWIN_CF_PAGE_INPUT 256u  /* the page has a focused form control that keeps its keys */
 
 struct wrldwin_chrome_tab {
     char title[96];

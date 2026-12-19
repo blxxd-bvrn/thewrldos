@@ -1174,7 +1174,10 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   page frames and the WRLD OS draws the browser controls (`src/apps/wpechrome.c`): native OS
   buttons with the classic browser's icon atlas, native address and search text boxes, an OS
   menu bar (File, Edit, View, Favorites, Tools, Help), native tabs with a `+` button, an always-visible
-  native scroll bar, and an OS download dialog. The page is supplied without Cairo by the Linux
+  native scroll bar that follows whichever box scrolls the page (the viewport or an inner scrolling
+  panel) and jumps to the clicked place, and an OS download dialog. Arrow keys, Page Up/Down,
+  Home/End and Space scroll the page from the keyboard unless a form control on the page has focus.
+  The page is supplied without Cairo by the Linux
   browser process, and the default browser does not start GTK or a Wayland compositor.
   Find (Ctrl+F), zoom, Delete Browsing
   History, downloads into My Documents\Downloads, cookies in the user's profile. The built-in engine is used on the 32-bit

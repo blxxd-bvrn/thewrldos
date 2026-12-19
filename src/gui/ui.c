@@ -323,7 +323,7 @@ int ui_list(window_t *w, rect_t r, const char **items, int n, int *sel, int *scr
  * pos is the first visible row of total rows, visible of which fit. True when pos changed.
  * (The mouse wheel is left to the caller, which knows the area it scrolls.) */
 static window_t *sb_drag_w; static int sb_drag_id, sb_drag_off;
-bool ui_vscroll(window_t *w, rect_t r, int *pos, int total, int visible) {
+static bool ui_vscroll_impl(window_t *w, rect_t r, int *pos, int total, int visible, bool jump) {
     int id = ui_id(w);
     ui_t *u = &w->ui;
     bool hot;
@@ -333,10 +333,18 @@ bool ui_vscroll(window_t *w, rect_t r, int *pos, int total, int visible) {
     int old = *pos;
     *pos = CLAMP(*pos, 0, maxp);
     int tp = maxp ? (avail - tl) * *pos / maxp : 0;
+    int step = jump ? MAX(1, visible / 8) : 1;
     if (hot && u->pressed && maxp) {
         int y = u->my - r.y;
-        if (y < thick) (*pos)--;
-        else if (y >= r.h - thick) (*pos)++;
+        if (y < thick) (*pos) -= step;
+        else if (y >= r.h - thick) (*pos) += step;
+        else if (jump) {
+            /* a click on the track moves the thumb there (centered) and starts a drag */
+            bool on_thumb = y >= thick + tp && y < thick + tp + tl;
+            sb_drag_w = w; sb_drag_id = id;
+            sb_drag_off = on_thumb ? y - thick - tp : tl / 2;
+            if (avail > tl) *pos = (int)((int64_t)(y - thick - sb_drag_off) * maxp / (avail - tl));
+        }
         else if (y < thick + tp) *pos -= MAX(1, visible - 1);
         else if (y >= thick + tp + tl) *pos += MAX(1, visible - 1);
         else { sb_drag_w = w; sb_drag_id = id; sb_drag_off = y - thick - tp; }
@@ -349,6 +357,8 @@ bool ui_vscroll(window_t *w, rect_t r, int *pos, int total, int visible) {
     draw_scrollbar(w->surf, r, total, visible, *pos, true);
     return *pos != old;
 }
+bool ui_vscroll(window_t *w, rect_t r, int *pos, int total, int visible) { return ui_vscroll_impl(w, r, pos, total, visible, false); }
+bool ui_vscroll_jump(window_t *w, rect_t r, int *pos, int total, int visible) { return ui_vscroll_impl(w, r, pos, total, visible, true); }
 bool ui_tab(window_t *w, rect_t r, const char *label, bool active) {
     int id = ui_id(w);
     bool hot;
