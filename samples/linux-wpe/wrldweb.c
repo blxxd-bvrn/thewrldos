@@ -64,13 +64,11 @@ static const char *request_file;
 static char *home_uri;
 
 /* Phone versions. YouTube, Facebook and the rest send a far lighter page to a phone than to a
- * desktop browser, and that page is the one this engine can keep up with. Internet Options turns
- * it on for the sites below; Tools > Mobile view switches any site on or off and remembers that
- * host. Mobile mode does more than change the user agent: the WPE view is laid out at a phone
- * CSS width and scaled to the window, and the page gets touch/viewport hints, so responsive
- * phone layouts actually receive a phone-sized viewport instead of a tiny corner of a desktop. */
+ * desktop browser, and that page is the one this engine can keep up with. Internet Options can
+ * enable it for the sites below; Tools > Mobile view switches any site on or off and remembers
+ * that host. Mobile mode only asks for the phone version and supplies touch/viewport hints;
+ * the viewport keeps the normal 1:1 desktop size, so pages are never auto-zoomed. */
 #define MOBILE_UA "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-#define MOBILE_CSS_WIDTH 412
 static const char *mobile_hosts[] = { "youtube.com", "youtu.be", "facebook.com", "fb.com", "messenger.com",
     "instagram.com", "twitter.com", "x.com", "tiktok.com", "douyin.com", "reddit.com", "pinterest.com",
     "linkedin.com", "weibo.com", "bilibili.com", "tumblr.com", "snapchat.com", "whatsapp.com", "quora.com",
@@ -237,8 +235,8 @@ static void load(WebKitWebView *v, const char *uri) {
     char *direct = direct_mobile_navigation(dest);
     if (direct) dest = direct;
     apply_ua_mode(dest, mobile);
-    gboolean changed = set_tab_mobile(v, mobile);
-    if (v == current()) { if (changed) resize_views(); else invalidate(); }
+    set_tab_mobile(v, mobile);
+    if (v == current()) invalidate();
     webkit_web_view_load_uri(v, dest);
     g_free(direct);
 }
@@ -351,7 +349,7 @@ static void on_load(WebKitWebView *v, WebKitLoadEvent e, gpointer d) {
         set_status(e == WEBKIT_LOAD_FINISHED ? "Done" : "Waiting for the page...");
         if (e == WEBKIT_LOAD_COMMITTED || e == WEBKIT_LOAD_FINISHED) {
             gboolean mob = wants_mobile(uri);
-            if (set_tab_mobile(v, mob)) resize_views();
+            set_tab_mobile(v, mob);
             apply_ua_mode(uri, mob);
         }
     } else if (e == WEBKIT_LOAD_COMMITTED || e == WEBKIT_LOAD_FINISHED) set_tab_mobile(v, wants_mobile(uri));
@@ -430,7 +428,7 @@ static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPol
         const char *dest = webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
         if (v == current()) {
             gboolean mob = wants_mobile(dest);
-            if (set_tab_mobile(v, mob)) resize_views();
+            set_tab_mobile(v, mob);
             apply_ua_mode(dest, mob);         /* a link to a social site asks for its phone pages */
         }
         if (webkit_navigation_action_get_mouse_button(a) == 2) {
@@ -457,23 +455,11 @@ static void panel(cairo_t *c, rect r, unsigned top, unsigned bottom, unsigned bo
 static void button(cairo_t *c, rect r, const char *label, gboolean enabled);
 #include "wrldweb-download.h"
 
-/* Mobile view lays the page out at a phone CSS width and scales the output to fill the content
- * area. The WPE screen scale makes the backing buffer native-resolution when the headless
- * platform supports fractional scales; if it renders at logical size, draw_frame scales it up. */
-static double mobile_scale(void) {
-    double s = (double)MAX(1, W) / (double)MOBILE_CSS_WIDTH;
-    if (s < 1.0) s = 1.0;
-    if (s > 4.0) s = 4.0;
-    return s;
-}
+/* Every tab renders at the real window size (1 CSS pixel = 1 pixel), including Mobile view.
+ * Mobile pages stay at their normal desktop scale; they only receive the phone user agent,
+ * touch hints and viewport meta so they use their lighter responsive stylesheet. */
 static void resize_views(void) {
-    gboolean mobile = curtab >= 0 && curtab < ntabs && tabs[curtab].mobile;
-    double scale = mobile ? mobile_scale() : 1.0;
-    int vw = mobile ? MAX(1, (int)(W / scale + 0.5)) : MAX(1, W);
-    int vh = mobile ? MAX(1, (int)(content_h() / scale + 0.5)) : MAX(1, content_h());
-    WPEScreen *screen = current_wpe() ? wpe_view_get_screen(current_wpe()) : NULL;
-    if (!screen && display && wpe_display_get_n_screens(display) > 0) screen = wpe_display_get_screen(display, 0);
-    if (screen && fabs(wpe_screen_get_scale(screen) - scale) > 0.001) wpe_screen_set_scale(screen, scale);
+    int vw = MAX(1, W), vh = MAX(1, content_h());
     for (int i = 0; i < ntabs; i++) {
         tabs[i].vw = vw; tabs[i].vh = vh;
         wpe_view_resized(tabs[i].wpe, vw, vh);
@@ -623,7 +609,6 @@ static void do_action(int action, const char *arg) {
         g_free(h);
         set_tab_mobile(v, now);
         apply_ua_mode(u, now);
-        resize_views();
         set_status(now ? "Mobile view is on for this site." : "Mobile view is off for this site.");
         webkit_web_view_reload_bypass_cache(v);
         break;

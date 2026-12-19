@@ -171,7 +171,7 @@ static void page_content(window_t *w, io_t *o, rect_t b) {
     if (ui_button(w, R(x + wd - 132, y + 74, 120, 24), "Certificates...")) { vfs_mkdir_p(CERT_DIR); explorer_open(CERT_DIR); }
     y += 120;
     draw_group(s, R(x, y, wd, 88), "Phone versions");
-    check(w, o, x + 14, y + 24, "Open popular sites in their phone layout", &o->mobile);
+    check(w, o, x + 14, y + 24, "Open popular sites in their phone version", &o->mobile);
     draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "Pages open at their normal desktop size. Turn this on for phone layouts on popular sites, or use Tools > Mobile view for one site at a time.", T.gray_text, 2);
 }
 static void page_connections(window_t *w, io_t *o, rect_t b) {
