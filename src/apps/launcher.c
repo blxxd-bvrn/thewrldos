@@ -24,6 +24,8 @@ const app_info_t app_table[] = {
     { "solitaire", "Solitaire", "Klondike patience", ICON_CARDS },
     { "pinball", "Orbit Pinball", "Neon pinball above the rings", ICON_PINBALL },
     { "sentinel", "WRLD Sentinel", "Aegis Ridge 3D FPS: five weapons, three sectors", ICON_FPS },
+    { "wrldnes", "WRLD NES", "Play NES games with Agnes (64-bit edition)", ICON_GAME },
+    { "wrldmgba", "WRLD mGBA", "Play Game Boy, Game Boy Color and GBA games (64-bit edition)", ICON_GAME },
     { "wmplayer", "THE WRLD Media Player", "Play music and sounds", ICON_MEDIA_PLAYER },
     { "moviemaker", "WRLD Movie Maker", "Edit videos, audio, titles and effects", ICON_MOVIE_MAKER },
     { "speech", "Text to Speech", "Read text aloud with speech synthesis", ICON_CP_SOUND },
@@ -56,6 +58,7 @@ static const struct { const char *alias, *id; } app_aliases[] = {
     { "cleanup", "cleanmgr" }, { "diskpart", "diskmgmt" }, { "policy", "gpedit" },
     { "tts", "speech" }, { "narrator", "speech" }, { "say", "speech" },
     { "smartpilotgpt", "smartpilot" }, { "gpt", "smartpilot" },
+    { "nes", "wrldnes" }, { "mgba", "wrldmgba" },
 };
 static const char *app_canon(const char *name, char *buf, int cap) {
     strlcpy(buf, name, cap);
@@ -98,6 +101,8 @@ void app_launch(const char *name, const char *arg) {
     else if (!strcasecmp(name, "solitaire") || !strcasecmp(name, "sol") || !strcasecmp(name, "sol.exe")) solitaire_open();
     else if (!strcasecmp(name, "pinball")) pinball_open();
     else if (!strcasecmp(name, "sentinel")) sentinel_open();
+    else if (!strcasecmp(name, "wrldnes") || !strcasecmp(name, "nes")) emulator_nes_open(arg);
+    else if (!strcasecmp(name, "wrldmgba") || !strcasecmp(name, "mgba")) emulator_mgba_open(arg);
     else if (!strcasecmp(name, "wmplayer") || !strcasecmp(name, "mediaplayer") || !strcasecmp(name, "wmplayer.exe")) mediaplayer_open(arg);
     else if (!strcasecmp(name, "moviemaker") || !strcasecmp(name, "wmm") || !strcasecmp(name, "moviemk")) moviemaker_open(arg);
     else if (!strcasecmp(name, "speech") || !strcasecmp(name, "tts") || !strcasecmp(name, "narrator")) speech_open(arg);
@@ -135,6 +140,7 @@ int file_icon(vnode_t *n) {
     if (!strcasecmp(e, "zip") || !strcasecmp(e, "rar") || !strcasecmp(e, "cbz") || !strcasecmp(e, "cbr")) return ICON_ZIP_FOLDER;
     if (!strcasecmp(e, "wrldstyle") || !strcasecmp(e, "wrldlogon")) return ICON_CP_APPEARANCE;
     if (!strcasecmp(e, "wmm")) return ICON_MEDIA_PLAYER;
+    if (!strcasecmp(e, "nes") || !strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) return ICON_GAME;
     if (mdec_known_ext(e)) return ICON_MEDIA_PLAYER;
     if (!strcasecmp(e, "m3u")) return ICON_MUSIC_FILE;
     if (!strcasecmp(e, "bmp") || !strcasecmp(e, "png") || !strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "gif")) return ICON_IMAGE_FILE;
@@ -189,6 +195,10 @@ const char *file_type_name(vnode_t *n) {
     if (!strcasecmp(e, "plist")) return "Property List";
     if (!strcasecmp(e, "c")) return "C Source File";
     if (!strcasecmp(e, "wmm")) return "WRLD Movie Maker Project";
+    if (!strcasecmp(e, "nes")) return "NES ROM Image";
+    if (!strcasecmp(e, "gb")) return "Game Boy ROM";
+    if (!strcasecmp(e, "gbc")) return "Game Boy Color ROM";
+    if (!strcasecmp(e, "gba")) return "Game Boy Advance ROM";
     return "File";
 }
 
@@ -273,6 +283,10 @@ bool shell_open(const char *path, const char *cwd) {
         app_launch(n->name, NULL);
     } else if (!strcasecmp(e, "wmm")) {
         moviemaker_open(full);
+    } else if (!strcasecmp(e, "nes")) {
+        emulator_nes_open(full);
+    } else if (!strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) {
+        emulator_mgba_open(full);
     } else if (mdec_known_ext(e)) {
         mediaplayer_open(full);
     } else if (!strcasecmp(e, "wrldlogon")) {

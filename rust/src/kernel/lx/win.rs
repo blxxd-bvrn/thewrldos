@@ -156,6 +156,7 @@ unsafe extern "C" fn win_paint(w: *mut Window) {
     let cw = (*c).w.min((*lw).bw);
     let ch = (*c).h.min((*lw).bh);
     let stride = (*lw).bw as u64 * 4;
+    let frameless = (*lw).frameless;
     for y in 0..ch {
         let dst = (*c).px.add(y as usize * (*c).stride as usize);
         let off = y as u64 * stride;
@@ -166,9 +167,13 @@ unsafe extern "C" fn win_paint(w: *mut Window) {
             let run = (cw - x).min(((PAGE - (at & (PAGE - 1))) / 4) as c_int);
             if !pg.is_null() {
                 let src = pg.add((at & (PAGE - 1)) as usize) as *const u32;
-                for i in 0..run as usize {
-                    let s = *src.add(i);
-                    *dst.add(x as usize + i) = if (*lw).frameless { if s >> 24 != 0 { s | 0xFF00_0000 } else { 0 } } else { s | 0xFF00_0000 };
+                if frameless {
+                    for i in 0..run as usize {
+                        let s = *src.add(i);
+                        *dst.add(x as usize + i) = if s >> 24 != 0 { s | 0xFF00_0000 } else { 0 };
+                    }
+                } else {
+                    for i in 0..run as usize { *dst.add(x as usize + i) = *src.add(i) | 0xFF00_0000; }
                 }
             } else { for i in 0..run as usize { *dst.add(x as usize + i) = 0xFF00_0000; } }
             x += run;

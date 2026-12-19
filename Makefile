@@ -652,10 +652,49 @@ $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/.egl-mesa: $(LXGTK) $(LXWEBKITGTK)
 $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/.egl-stub: samples/linux-webkitgtk/stub/libEGL.c $(LXGTK) $(LXWEBKITGTK) $(LXWPE)
 	gcc -shared -fPIC -O2 -Wall -fvisibility=hidden -Wl,-soname,libEGL.so.1 -o $(dir $@)libEGL.so.1 $< -ldl
 	@touch $@
+# Emulator frontends (samples/linux-emu): WRLD NES on Agnes and WRLD mGBA on the
+# mGBA 0.10.5 core.  Both talk directly to /dev/wrld/window and /dev/dsp and are
+# static PIE with musl when musl-gcc is available.
+EMUCC := $(if $(MUSLCC),$(MUSLCC),gcc)
+EMU_LDFLAGS := $(if $(MUSLCC),-static-pie,)
+EMU_CFLAGS := -O3 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -std=gnu11
+MGBA := samples/linux-emu/mgba
+MGBA_SRC := $(addprefix $(MGBA)/src/core/,bitmap-cache.c cache-set.c cheats.c config.c core.c directories.c input.c interface.c library.c lockstep.c log.c map-cache.c mem-search.c rewind.c serialize.c sync.c thread.c tile-cache.c timing.c) \
+            $(addprefix $(MGBA)/src/gba/,audio.c bios.c cart/ereader.c cart/gpio.c cart/matrix.c cart/vfame.c cheats.c cheats/codebreaker.c cheats/gameshark.c cheats/parv3.c core.c dma.c gba.c hle-bios.c input.c io.c memory.c overrides.c renderers/cache-set.c renderers/common.c renderers/gl.c renderers/software-bg.c renderers/software-mode0.c renderers/software-obj.c renderers/video-software.c savedata.c serialize.c sharkport.c sio.c sio/gbp.c sio/joybus.c timer.c video.c) \
+            $(addprefix $(MGBA)/src/gb/,audio.c cheats.c core.c gb.c input.c io.c mbc.c memory.c overrides.c serialize.c renderers/cache-set.c renderers/software.c sio.c timer.c video.c) \
+            $(addprefix $(MGBA)/src/sm83/,decoder.c isa-sm83.c sm83.c) \
+            $(addprefix $(MGBA)/src/arm/,arm.c decoder-arm.c decoder.c decoder-thumb.c isa-arm.c isa-thumb.c) \
+            $(addprefix $(MGBA)/src/util/,circle-buffer.c configuration.c convolve.c crc32.c elf-read.c export.c formatting.c gbk-table.c hash.c patch.c patch-fast.c patch-ips.c patch-ups.c png-io.c ring-fifo.c string.c table.c text-codec.c vfs.c) \
+            $(addprefix $(MGBA)/src/util/vfs/,vfs-dirent.c vfs-fd.c vfs-fifo.c vfs-mem.c) \
+            $(MGBA)/src/platform/posix/memory.c $(MGBA)/src/third-party/inih/ini.c \
+            $(MGBA)/src/third-party/blip_buf/blip_buf.c $(MGBA)/version.c
+MGBA_OBJDIR := $(BUILD)/linux-emu/mgba
+MGBA_OBJ := $(patsubst $(MGBA)/%.c,$(MGBA_OBJDIR)/%.o,$(MGBA_SRC))
+MGBA_CFLAGS := $(EMU_CFLAGS) -w -D_GNU_SOURCE -DMINIMAL_CORE=2 -DM_CORE_GBA -DM_CORE_GB -DCOLOR_16_BIT -DCOLOR_5_6_5 \
+               -DDISABLE_THREADING -DMGBA_STANDALONE -DHAVE_STRDUP=1 -DHAVE_STRNDUP=1 -DHAVE_LOCALE=1 -DHAVE_USELOCALE=1 \
+               -DHAVE_STRTOF_L=1 -DHAVE_LOCALTIME_R=1 -I$(MGBA)/include -I$(MGBA)/src
+$(MGBA_OBJDIR)/%.o: $(MGBA)/%.c
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(MGBA_CFLAGS) -c -o $@ $<
+LXEMU := $(LXROOT)/Linux/usr/local/bin/wrldnes $(LXROOT)/Linux/usr/local/bin/wrldmgba
+$(LXROOT)/Linux/usr/local/bin/wrldnes: samples/linux-emu/wrldnes.c samples/linux-emu/emu_common.h samples/linux-emu/agnes/agnes.c samples/linux-emu/agnes/agnes.h samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(EMU_CFLAGS) -Wno-type-limits -Isamples/linux-emu -o $@ samples/linux-emu/wrldnes.c $(EMU_LDFLAGS) -lm
+ifeq ($(MUSLCC),)
+	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+endif
+$(LXROOT)/Linux/usr/local/bin/wrldmgba: samples/linux-emu/wrldmgba.c samples/linux-emu/emu_common.h $(MGBA_OBJ) samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@)
+	$(EMUCC) $(MGBA_CFLAGS) -Isamples/linux-emu -o $@ samples/linux-emu/wrldmgba.c $(MGBA_OBJ) $(EMU_LDFLAGS) -lm
+ifeq ($(MUSLCC),)
+	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
+	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
+endif
 # the build machine's BusyBox, when it is position-independent (Debian/Ubuntu's "busybox" package; their
 # "busybox-static" is linked at a fixed address in the low 4 GiB, which the kernel keeps for itself)
 LXBUSYBOX := $(firstword $(foreach b,/usr/bin/busybox /bin/busybox,$(if $(wildcard $(b)),$(if $(shell readelf -h $(b) 2>/dev/null | grep -q DYN && echo pie),$(b)))))
-$(LXROOT)/.stamp: $(LXBUSYBOX) tools/gen_busybox_links.py $(LXBINS) $(LXCXX) $(LXGNOME) $(LXMEDIA) $(LXFONTCONF) $(LXWEBKIT) $(LXWAYLAND) $(LXGTK) $(LXWEBKITGTK) $(LXWPE) $(LXEGL)
+$(LXROOT)/.stamp: $(LXBUSYBOX) tools/gen_busybox_links.py $(LXBINS) $(LXCXX) $(LXGNOME) $(LXMEDIA) $(LXFONTCONF) $(LXWEBKIT) $(LXWAYLAND) $(LXGTK) $(LXWEBKITGTK) $(LXWPE) $(LXEGL) $(LXEMU)
 	@mkdir -p $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu $(LXROOT)/Linux/usr/lib64 $(LXROOT)/Linux/tmp $(LXROOT)/Linux/var/tmp $(LXROOT)/Linux/home/user $(LXROOT)/Linux/etc
 ifneq ($(MUSLCC),)
 	@echo "  linux userland: musl static PIE ($(MUSLCC)); no libc is shipped"

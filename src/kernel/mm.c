@@ -85,7 +85,12 @@ void *kmalloc(size_t n) {
     /* First-fit from the LOW end: DMA buffers (USB, network, GPU) must stay below
      * 4 GiB for 32-bit-DMA devices, so low memory is used before high RAM. */
     if (!heap_first) { irq_restore(f); return NULL; }
-    block_t *b = heap_first, *start = heap_first;
+    /* On machines whose heap is entirely below 4 GiB, start at the next-fit
+     * rover so large block lists do not rescan from the beginning every time.
+     * When high RAM is part of the heap, keep the low-first scan so 32-bit DMA
+     * buffers still land below 4 GiB. */
+    block_t *start = (heap_end <= 0x100000000ull && heap_rover) ? heap_rover : heap_first;
+    block_t *b = start;
     do {
         if (b->magic == MAGIC_FREE && b->size >= need) {
             if (b->size - need >= HDR + 64) {

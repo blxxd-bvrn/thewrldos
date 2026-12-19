@@ -38,26 +38,35 @@ unsafe fn add_pages(c: *mut u8, bytes: usize) {
         o += 4096;
     }
 }
+/// A 4 KiB page from the pool without clearing it. Only use this when the
+/// caller overwrites the whole page; pmm_alloc() is the safe default.
+unsafe fn pmm_grow() -> bool {
+    if !FREE_LIST.is_null() { return true; }
+    let mut c = kmalloc_aligned_low(CHUNK, 4096) as *mut u8;
+    let mut bytes = CHUNK;
+    if c.is_null() { c = kmalloc_aligned_low(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
+    if c.is_null() { c = kmalloc_aligned(CHUNK, 4096) as *mut u8; bytes = CHUNK; }
+    if c.is_null() { c = kmalloc_aligned(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
+    if c.is_null() { return false; }
+    let ci = kmalloc(core::mem::size_of::<PmmChunk>()) as *mut PmmChunk;
+    if !ci.is_null() { (*ci).base = c; (*ci).next = CHUNKS; CHUNKS = ci; }
+    add_pages(c, bytes);
+    true
+}
+pub unsafe fn pmm_alloc_raw() -> *mut u8 {
+    if !pmm_grow() { return null_mut(); }
+    let p = FREE_LIST;
+    FREE_LIST = (*p).next;
+    USED += 1;
+    p as *mut u8
+}
 /// One zeroed 4 KiB page (identity-mapped), or null. Data pages prefer low memory
 /// but may fall back to high RAM (the kernel identity map covers it); page TABLES
 /// must stay low, so they use pte_page() instead.
 pub unsafe fn pmm_alloc() -> *mut u8 {
-    if FREE_LIST.is_null() {
-        let mut c = kmalloc_aligned_low(CHUNK, 4096) as *mut u8;
-        let mut bytes = CHUNK;
-        if c.is_null() { c = kmalloc_aligned_low(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
-        if c.is_null() { c = kmalloc_aligned(CHUNK, 4096) as *mut u8; bytes = CHUNK; }
-        if c.is_null() { c = kmalloc_aligned(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
-        if c.is_null() { return null_mut(); }
-        let ci = kmalloc(core::mem::size_of::<PmmChunk>()) as *mut PmmChunk;
-        if !ci.is_null() { (*ci).base = c; (*ci).next = CHUNKS; CHUNKS = ci; }
-        add_pages(c, bytes);
-    }
-    let p = FREE_LIST;
-    FREE_LIST = (*p).next;
-    USED += 1;
-    ptr::write_bytes(p as *mut u8, 0, 4096);
-    p as *mut u8
+    let p = pmm_alloc_raw();
+    if !p.is_null() { ptr::write_bytes(p, 0, 4096); }
+    p
 }
 /// A zeroed 4 KiB page for a page TABLE: always below 4 GiB so every address
 /// space (and any 32-bit reference) can reach it.
@@ -284,7 +293,7 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
             }
             let dp = pte_of(dst, va, true);
             if dp.is_null() { uvm_free(dst); return null_mut(); }
-            let pg = pmm_alloc();
+            let pg = pmm_alloc_raw();
             if pg.is_null() { uvm_free(dst); return null_mut(); }
             ptr::copy_nonoverlapping(addr(*sp) as *const u8, pg, PAGE as usize);
             *dp = pg as u64 | (*sp & !ADDR_MASK);
@@ -486,18 +495,25 @@ pub unsafe fn uvm_fault(vm: *mut Uvm, a: u64, write: bool) -> bool {
         let sp = shm_page((*v).shm, idx, true);
         if sp.is_null() { lxlog!("linux: out of memory for a shared page"); return false; }
         if (*v).flags & VMF_SHARED != 0 { *pte = sp as u64 | pte_flags((*v).prot) | PTE_SHARED; return true; }
-        let pg = pmm_alloc();                                      /* MAP_PRIVATE of a shared object: a copy */
+        let pg = pmm_alloc_raw();                                  /* MAP_PRIVATE of a shared object: a full copy */
         if pg.is_null() { return false; }
         ptr::copy_nonoverlapping(sp, pg, PAGE as usize);
         *pte = pg as u64 | pte_flags((*v).prot);
         (*vm).pages += 1;
         return true;
     }
-    let pg = pmm_alloc();
+    let file_backed = !(*v).fdata.is_null();
+    let pg = if file_backed { pmm_alloc_raw() } else { pmm_alloc() };
     if pg.is_null() { lxlog!("linux: out of memory for a page at {:x}", va); return false; }
-    if !(*v).fdata.is_null() {
+    if file_backed {
         let off = (*v).foff.wrapping_add(va - (*v).start);
-        if off < (*v).fsize { ptr::copy_nonoverlapping((*v).fdata.add(off as usize), pg, PAGE.min((*v).fsize - off) as usize); }
+        if off < (*v).fsize {
+            let n = PAGE.min((*v).fsize - off) as usize;
+            ptr::copy_nonoverlapping((*v).fdata.add(off as usize), pg, n);
+            if n < PAGE as usize { ptr::write_bytes(pg.add(n), 0, PAGE as usize - n); }
+        } else {
+            ptr::write_bytes(pg, 0, PAGE as usize);
+        }
     }
     *pte = pg as u64 | pte_flags((*v).prot);
     (*vm).pages += 1;

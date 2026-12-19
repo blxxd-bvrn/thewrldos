@@ -300,6 +300,9 @@ static void open_with(const char *path) {
         if (!strcasecmp(app_table[i].id, "notepad") && o->sel < 0) o->sel = i;
         if (mdec_known_ext(vfs_ext(path)) && !strcasecmp(app_table[i].id, "wmplayer")) o->sel = i;
         if (str_ends_with_ci(path, ".wmm") && !strcasecmp(app_table[i].id, "moviemaker")) o->sel = i;
+        if (str_ends_with_ci(path, ".nes") && !strcasecmp(app_table[i].id, "wrldnes")) o->sel = i;
+        if ((str_ends_with_ci(path, ".gb") || str_ends_with_ci(path, ".gbc") || str_ends_with_ci(path, ".gba")) &&
+            !strcasecmp(app_table[i].id, "wrldmgba")) o->sel = i;
     }
     window_t *owner = wm_active;
     window_t *w = wm_create("Open With", -1, -1, 400, 440, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);

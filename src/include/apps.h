@@ -41,6 +41,8 @@ void pong_open(void);
 void solitaire_open(void);
 void pinball_open(void);
 void sentinel_open(void);
+void emulator_nes_open(const char *path);     /* WRLD NES (Agnes, 64-bit edition) */
+void emulator_mgba_open(const char *path);    /* WRLD mGBA (GB/GBC/GBA, 64-bit edition) */
 void security_open(void);
 void inetopts_open(int tab);
 void netconn_open(void);                         /* Network Connections (ncpa.cpl) */

@@ -263,8 +263,8 @@ static const area_t areas[] = {
       { "app:wmplayer", "dir:" USER_DOCS "\\My Music", "cp:sound" } },
     { "Accessories", ICON_NOTEPAD, "app:notepad", { "write in wordpad", "draw in paint", "calculator" },
       { "app:wordpad", "app:paint", "app:calc" } },
-    { "Games", ICON_GAME, "app:minesweeper", { "minesweeper", "snake", "pong" },
-      { "app:minesweeper", "app:snake", "app:pong" } },
+    { "Games", ICON_GAME, "app:wrldnes", { "wrld nes (agnes)", "wrld mgba (gb/gba)", "orbit pinball" },
+      { "app:wrldnes", "app:wrldmgba", "app:pinball" } },
     { "Help", ICON_HELP, "app:help", { "help and support", "about the wrld os", "security center" },
       { "app:help", "app:about", "app:security" } },
 };

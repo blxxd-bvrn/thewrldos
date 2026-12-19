@@ -452,7 +452,6 @@ static void run_paint(window_t *w) {
     w->paint(w);
     ui_end(w);
     if (gui_profile) prof_paint(w, rdtsc() - t0);
-    wm_need_redraw = true;
 }
 static void paint_menubar(canvas_t *c, window_t *w, int dx, int dy) {
     rect_t cr = wm_client_rect(w);
@@ -729,7 +728,7 @@ static void deliver_mouse(window_t *w, int type, int sx, int sy, int btn) {
     if (type == ME_LEAVE) { u->in_window = false; u->mx = -10000; u->my = -10000; }
     if (w->mouse) w->mouse(w, type, lx, ly, btn);
     if (!wm_alive(w)) return;
-    if (sync || type == ME_DBLCLICK) run_paint(w);
+    if (sync || type == ME_DBLCLICK) { run_paint(w); wm_need_redraw = true; }
     else w->dirty = true;
     u->pressed = u->released = u->rpressed = u->dblclick = false; u->wheel = 0;
 }
@@ -1037,6 +1036,7 @@ static void handle_key(key_event_t *e) {
     if (e->pressed) {
         w->ui.key = *e; w->ui.has_key = true;
         run_paint(w);
+        wm_need_redraw = true;
         bool unused = w->ui.has_key;
         w->ui.has_key = false;
         /* Esc that nothing in the window used closes a dialog, as Cancel would */
@@ -1231,6 +1231,9 @@ void wm_run(void) {
         if (flip3d_animating()) wm_need_redraw = true;
         shell_animate(now);
         if (now - last_tick >= 250) { last_tick = now; shell_tick(); }
+        bool full_pending = wm_need_redraw || dmg_on;
+        int dirty_windows = 0;
+        window_t *only_dirty = NULL;
         for (int i = 0; i < nwin; i++) {
             window_t *w = wins[i];
             if (!w->dirty) continue;
@@ -1239,8 +1242,26 @@ void wm_run(void) {
              * pointer from being moved without a full repaint. */
             if (w->state == WS_MINIMIZED || (w->flags & WF_HIDDEN)) { w->dirty = false; continue; }
             run_paint(w);
+            /* A paint callback can change the desktop or theme; keep a full
+             * compose when it asks for one. */
+            if (wm_need_redraw) full_pending = true;
+            if (!full_pending) {
+                dirty_windows++;
+                if (dirty_windows == 1) only_dirty = w; else only_dirty = NULL;
+            }
         }
-        if (ndying) reap_windows();
+        if (ndying) { reap_windows(); full_pending = true; }
+        /* Only one window's pixels changed and nothing global did: compose just
+         * that window's area instead of the whole desktop (caret blinks, emulator
+         * frames and typing stay cheap). */
+        if (!full_pending && dirty_windows == 1 && only_dirty && !only_dirty->opening &&
+            !effect_for(only_dirty) && !flip3d_active() && !popup_open() && !fdrag.paths) {
+            rect_t wr = rect_intersect(R(only_dirty->x - 16, only_dirty->y - 16, only_dirty->w + 32, only_dirty->h + 32),
+                                       R(0, 0, SCREEN_W, SCREEN_H));
+            if (wr.w > 0 && wr.h > 0) wm_redraw_rect(wr);
+        } else if (!full_pending && dirty_windows) {
+            wm_need_redraw = true;
+        }
         if (wm_need_redraw || dmg_on) {
             uint64_t t0 = gui_profile ? rdtsc() : 0;
             bool part = !wm_need_redraw;

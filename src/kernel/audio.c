@@ -1125,7 +1125,18 @@ int audio_stream_queued(int id) {
 int audio_stream_room(int id) { return id >= 0 && id < NSTREAM && streams[id].open ? SRING - (int)(streams[id].wr - streams[id].rd) : 0; }
 
 /* ======================= mixer + task ======================= */
+/* Nothing to mix: no open stream has queued frames and no voice is playing.
+ * The refill path can clear the ring buffer directly instead of zeroing the
+ * accumulator and converting frames of silence (important on emulated CPUs). */
+static bool audio_mix_silent(void) {
+    for (int id = 0; id < NSTREAM; id++)
+        if (streams[id].open && streams[id].wr != streams[id].rd) return false;
+    for (int v = 0; v < NVOICE; v++)
+        if (voices[v].active && !voices[v].paused) return false;
+    return true;
+}
 static void mix_into(int16_t *out, int frames) {
+    if (audio_mix_silent()) { memset(out, 0, (size_t)frames * 2 * sizeof(int16_t)); return; }
     static int32_t acc[BUFFRAMES * 2];
     memset(acc, 0, sizeof(int32_t) * frames * 2);
     int vol = audio_muted ? 0 : audio_volume;
@@ -1177,6 +1188,7 @@ static bool est_set;
 /* One ring buffer: silence, or the mixer's next frames at the ring's sample size. */
 static void clear_buf(int b) { memset((uint8_t *)ring + b * HBUF, ring_bps == 1 ? 0x80 : 0, HBUF); }
 static void fill_buf(int b) {
+    if (audio_mix_silent()) { clear_buf(b); return; }
     if (ring_bps == 2) { mix_into(ring + b * BUFFRAMES * 2, BUFFRAMES); return; }
     static int16_t tmp[BUFFRAMES * 2];
     mix_into(tmp, BUFFRAMES);

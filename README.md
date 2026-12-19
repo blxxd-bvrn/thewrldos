@@ -389,6 +389,15 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   padded archives) and RAR from version 2.9 to 7, solid archives included, with RAR's PPMd
   text compression and its filters for programs, pictures and sound. Archives that need a
   password or are split into parts (`.part1.rar`, `.r00`) are reported, not extracted.
+- **WRLD NES and WRLD mGBA** (Start menu > Games, or `start wrldnes` / `start wrldmgba`, or the
+  Linux-layer programs `wrldnes "C:\path\game.nes"` / `wrldmgba "C:\path\game.gba"`; 64-bit edition):
+  play NES, Game Boy, Game Boy Color and Game Boy Advance ROMs. Double-click a `.nes`, `.gb`,
+  `.gbc` or `.gba` file or choose a ROM from the emulator's file picker. The frontends draw
+  directly into a desktop window and mGBA's sound goes to `/dev/dsp`. Controls: arrows or
+  W/A/S/D; Z or J = A, X or K = B, Enter = Start, Right Shift or Backspace = Select, Q/E = L/R
+  (GBA), F2 resets and Esc closes the window. Battery saves are written next to the ROM as
+  `.sav`. The NES core (Agnes) has no APU, so NES games are silent. `C:\Samples\ROMs` has tiny
+  public-domain test ROMs written for THE WRLD OS; no commercial ROMs are included.
 
 ### 32-bit programs on the 64-bit edition (WoW64)
 
@@ -1139,6 +1148,10 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Shared memory:** `memfd_create` (with seals), `shm_open`/`shm_unlink` under `/dev/shm`,
   and `MAP_SHARED` of those or of anonymous memory share real pages between processes, across
   `fork` and through descriptors passed with `SCM_RIGHTS` (`shm` tests all of it).
+- **Emulator frontends (`samples/linux-emu`):** `wrldnes` links the MIT-licensed Agnes core and
+  `wrldmgba` links a trimmed mGBA 0.10.5 core (MPL-2.0; Game Boy, Game Boy Color and Game Boy
+  Advance). Both are static PIE programs that use `/dev/wrld/window` for video and input and
+  `/dev/dsp` for sound, and they pause in `poll()` while their window is inactive.
 - **The WRLD Browser on native WPE WebKit.** The 64-bit edition's browser is WPE WebKit 2.54,
   part of the default build (`CLASSIC=1` leaves it out). WPEPlatform's headless backend supplies
   shared-memory page frames and Cairo draws the browser controls directly into a desktop window;
@@ -2289,6 +2302,12 @@ docs/screenshots/  the screenshots in this README
   unmodified; the licence text is at the top of each source file.
 - Root certificates: the Mozilla CA certificate store, as shipped in Debian/Ubuntu's
   `ca-certificates` package.
+- Emulators: [Agnes](https://github.com/kgabis/agnes) 0.2 by Krzysztof Gabis (MIT licence,
+  `samples/linux-emu/agnes/LICENSE`), and [mGBA](https://mgba.io/) 0.10.5 by Jeffrey Pfau and
+  contributors (MPL-2.0, `samples/linux-emu/mgba/LICENSE`), with its blip_buf resampler
+  (LGPL-2.1, `samples/linux-emu/mgba/licenses/blip_buf.txt`) and inih configuration parser
+  (BSD-3-Clause, `samples/linux-emu/mgba/licenses/inih-LICENSE.txt`); only the core sources
+  needed by the frontends are vendored.
 - Archives: the PPMd compression algorithm by Dmitry Shkarin (public domain), which RAR uses
   for text; the decoder in `rust/src/ppmd.rs` was written for this project. RAR is a format of
   RARLAB; THE WRLD OS only extracts it and contains no RARLAB code. The RAR and ZIP archives the
