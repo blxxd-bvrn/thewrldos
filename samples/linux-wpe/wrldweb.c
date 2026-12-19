@@ -76,7 +76,7 @@ static const char *mobile_hosts[] = { "youtube.com", "youtu.be", "facebook.com",
     "linkedin.com", "weibo.com", "bilibili.com", "tumblr.com", "snapchat.com", "whatsapp.com", "quora.com",
     "google.com", "amazon.com", "ebay.com", "twitch.tv", "spotify.com", "discord.com", "netflix.com", NULL };
 static char *default_ua;                       /* what WebKit says about itself */
-static gboolean mobile_opt = TRUE;             /* the Internet Options setting */
+static gboolean mobile_opt = FALSE;            /* opt-in phone layouts; pages open at actual size by default */
 static char *forced[16]; static int nforced;   /* hosts switched on by hand, as bare host names */
 static char *blocked[16]; static int nblocked; /* hosts switched off by hand (even if in the list above) */
 static gboolean cli_proxy;

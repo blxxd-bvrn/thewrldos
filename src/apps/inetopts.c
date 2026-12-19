@@ -55,7 +55,7 @@ static void load(io_t *o) {
     if (!o->home[0]) strcpy(o->home, "wrld://home");
     o->js = js_enabled; o->adblock = adblock_enabled; o->images = browser_show_images;
     o->popups = getb("popups", false); o->proxy_on = getb("proxy_on", false); o->smooth = getb("smooth_scroll", false);
-    o->mobile = getb("mobile", true);
+    o->mobile = getb("mobile_layout", false);
     strlcpy(o->proxy, (v = settings_get("proxy")) ? v : "", sizeof o->proxy);
     o->cookies = 1;
     if ((v = settings_get("cookies"))) for (int i = 0; i < 3; i++) if (!strcmp(v, cookie_vals[i])) o->cookies = i;
@@ -70,7 +70,7 @@ static void apply(io_t *o) {
     settings_set("proxy_on", o->proxy_on ? "1" : "0");
     settings_set("proxy", o->proxy);
     settings_set("smooth_scroll", o->smooth ? "1" : "0");
-    settings_set("mobile", o->mobile ? "1" : "0");
+    settings_set("mobile_layout", o->mobile ? "1" : "0");
     char why[96];
     if (o->classic || webkit_browser_available(why, sizeof why)) settings_set("browser", o->classic ? "classic" : "webkit");
     settings_save();                     /* also writes javascript, adblock and images (persist.c) */
@@ -93,7 +93,7 @@ static void reset_answer(void *ctx, int r) {
     if (r != IDYES || !io_win || !wm_alive(io_win)) return;
     io_t *o = io_win->data;
     strcpy(o->home, "wrld://home"); o->js = true; o->adblock = true; o->images = true;
-    o->popups = false; o->cookies = 1; o->proxy_on = false; o->smooth = false; o->mobile = true;
+    o->popups = false; o->cookies = 1; o->proxy_on = false; o->smooth = false; o->mobile = false;
     apply(o);
     strlcpy(o->note, "Every Internet Options setting is back to its default.", sizeof o->note);
     io_win->dirty = true;
@@ -172,7 +172,7 @@ static void page_content(window_t *w, io_t *o, rect_t b) {
     y += 120;
     draw_group(s, R(x, y, wd, 88), "Phone versions");
     check(w, o, x + 14, y + 24, "Open popular sites in their phone layout", &o->mobile);
-    draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "YouTube, Facebook, X and the rest answer a phone with a lighter, narrow page. Tools > Mobile view switches any site on or off.", T.gray_text, 2);
+    draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "Pages open at their normal desktop size. Turn this on for phone layouts on popular sites, or use Tools > Mobile view for one site at a time.", T.gray_text, 2);
 }
 static void page_connections(window_t *w, io_t *o, rect_t b) {
     canvas_t *s = w->surf; int x = b.x + 12, wd = b.w - 24, y = b.y + 12;

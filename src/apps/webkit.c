@@ -44,7 +44,7 @@ static void write_options(void) {
     bool proxy = atoi(opt("proxy_on", "0")) != 0;
     int n = snprintf(b, sizeof b, "home=%s\njavascript=%d\nimages=%d\nadblock=%d\npopups=%s\ncookies=%s\nproxy=%s\nsmooth=%s\nmobile=%s\n",
                      opt("home_page", "wrld:home"), js_enabled, browser_show_images, adblock_enabled, opt("popups", "0"), opt("cookies", "no-third-party"),
-                     proxy ? opt("proxy", "") : "", opt("smooth_scroll", "0"), opt("mobile", "1"));
+                     proxy ? opt("proxy", "") : "", opt("smooth_scroll", "0"), opt("mobile_layout", "0"));
     vfs_mkdir_p(WK_REQ_DIR);
     vfs_write_file(WK_OPTS, b, MIN(n, (int)sizeof b - 1));
 }
