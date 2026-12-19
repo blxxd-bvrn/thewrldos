@@ -581,12 +581,13 @@ $(LXROOT)/Linux/usr/local/bin/%: samples/linux-webkitgtk/%.c
 	@if [ -n "$(LX_CA_BUNDLE)" ]; then cat "$(LX_CA_BUNDLE)" >> $(LXROOT)/Linux/etc/ssl/certs/ca-certificates.crt; echo "added $(LX_CA_BUNDLE) to the CA list"; fi
 
 # Native WPE WebKit 2.54 browser. WPEPlatform's headless backend gives the frontend
-# shared-memory frames; Cairo and /dev/wrld/window provide all browser controls. No GTK,
-# Wayland compositor or Mesa is needed for this frontend. WPE_PREFIX contains a relocatable
-# WPE SDK (include/ and lib/); tools/build-iso.sh installs or downloads it when necessary.
+# shared-memory page frames; the OS draws native controls (src/apps/wpechrome.c) and
+# /dev/wrld/window provides the display. No GTK, Wayland compositor or Mesa is needed
+# for this frontend. WPE_PREFIX contains a relocatable WPE SDK (include/ and lib/);
+# tools/build-iso.sh installs or downloads it when necessary.
 WPE_PREFIX ?= $(CURDIR)/.wpe-sdk
 WPE_PKG_CONFIG = PKG_CONFIG_PATH=$(WPE_PREFIX)/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig pkg-config
-WPE_PKGS = wpe-webkit-2.0 wpe-platform-headless-2.0 libsoup-3.0 cairo cairo-ft fontconfig freetype2
+WPE_PKGS = wpe-webkit-2.0 wpe-platform-headless-2.0 libsoup-3.0 fontconfig freetype2
 WPE_HELPERS = $(WPE_PREFIX)/lib/wpe/wpe-webkit-2.0
 LXWPE := $(if $(LX_WPE_ON),$(if $(shell $(WPE_PKG_CONFIG) --exists $(WPE_PKGS) 2>/dev/null && echo y),$(LXROOT)/Linux/usr/local/bin/wrldweb),$(warning LX_WPE=1 needs a WPE WebKit 2.54 SDK with the headless platform))
 ifneq ($(LX_WPE_ON),)
@@ -596,7 +597,7 @@ $(error The default WPE browser needs wpe-webkit-2.0 and wpe-platform-headless-2
 endif
 endif
 endif
-$(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-wpe/wrldweb.c samples/linux-wpe/wrldweb-icons.h samples/linux-wpe/wrldweb-home.h samples/linux-wpe/wrldweb-download.h samples/linux-webkitgtk/wrldweb-adblock.h samples/linux-webkitgtk/wrldweb-search.h tools/gen_adblock_rules.py rust/src/adblock.rs
+$(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-wpe/wrldweb.c samples/linux-wpe/wrldweb-home.h samples/linux-wpe/wrldweb-download.h samples/linux-webkitgtk/wrldweb-adblock.h samples/linux-webkitgtk/wrldweb-search.h samples/linux-webkitgtk/wrldweb-logo.h tools/gen_adblock_rules.py rust/src/adblock.rs
 	@mkdir -p $(dir $@) $(LXROOT)/Linux/opt/wpe $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules $(LXROOT)/Linux/usr/lib64 $(LXROOT)/Linux/etc/ssl/certs
 	gcc -O2 -Wall -Wno-unused-function -Wl,-rpath,/opt/wpe/lib -o $@ samples/linux-wpe/wrldweb.c \
 	  $$($(WPE_PKG_CONFIG) --cflags --libs-only-other $(WPE_PKGS)) $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so \

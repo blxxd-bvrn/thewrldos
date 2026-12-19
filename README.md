@@ -1171,12 +1171,12 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   `/dev/dsp` for sound, and they pause in `poll()` while their window is inactive.
 - **The WRLD Browser on native WPE WebKit.** The 64-bit edition's browser is WPE WebKit 2.54,
   part of the default build (`CLASSIC=1` leaves it out). WPEPlatform's headless backend supplies
-  shared-memory page frames and Cairo draws the browser controls directly into a desktop window;
-  the default browser does not start GTK or a Wayland compositor. It is dressed like a 2007 desktop
-  browser: round Back and Forward buttons, the address bar with Refresh and Stop and a search
-  box, a menu bar (File, Edit, View, Favorites, Tools, Help), tabs sharing their row with the
-  Favorites buttons and the command bar (Home, Page, Tools), and a status bar with the zone and
-  a zoom menu; icons are drawn by the browser itself. Find (Ctrl+F), zoom, Delete Browsing
+  page frames and the WRLD OS draws the browser controls (`src/apps/wpechrome.c`): native OS
+  buttons with the classic browser's icon atlas, native address and search text boxes, an OS
+  menu bar (File, Edit, View, Favorites, Tools, Help), native tabs with a `+` button, an always-visible
+  native scroll bar, and an OS download dialog. The page is supplied without Cairo by the Linux
+  browser process, and the default browser does not start GTK or a Wayland compositor.
+  Find (Ctrl+F), zoom, Delete Browsing
   History, downloads into My Documents\Downloads, cookies in the user's profile. The built-in engine is used on the 32-bit
   edition, on smaller machines, or when the Classic engine is chosen in Internet Options. The old
   WebKitGTK frontend remains available as a build-time fallback (`LX_WEBKITGTK=1 LX_WPE=0`).
@@ -1279,8 +1279,9 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
     is set), merges the results one from each in turn without duplicates, and shows them on
     its own page; when neither answers it offers links to search on either site directly.
   - **Shared-memory rendering:** WPE composites each page off screen and hands the native
-    frontend an ARGB shared-memory buffer. The browser copies it into the same desktop surface
-    as its Cairo controls. `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` and CPU Skia rendering keep the
+    frontend an ARGB shared-memory buffer. The browser copies the page pixels into the desktop
+    window below the native WRLD OS chrome. `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` and CPU Skia
+    rendering keep the
     default path off GPU and Mesa; WebGL is disabled in the lightweight SDK. Video and audio
     remain enabled through GStreamer, including Media Source Extensions.
   - **A page that stops responding** shows a bar above it: *Wait* keeps waiting, *Reload page*

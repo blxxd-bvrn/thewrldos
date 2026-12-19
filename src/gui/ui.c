@@ -199,6 +199,11 @@ bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_
         key_event_t *k = &u->key;
         bool ctrl = (k->mods & MOD_CTRL) != 0;
         int kc = k->key >= 'A' && k->key <= 'Z' ? k->key + 32 : k->key;
+        bool paste = (ctrl && kc == 'v') || ((k->mods & MOD_SHIFT) && k->key == KEY_INSERT);
+        bool edits = (ctrl && kc == 'x') || paste || k->key == KEY_BACKSPACE || k->key == KEY_DELETE ||
+                     (!ctrl && k->ch >= 32 && k->ch < 127);
+        /* a pending select-all on an empty box has nothing to select: the first edit starts new text */
+        if (!sel && edits && sel_w == w && sel_id < 0) sel_w = NULL;
         if (ctrl && (k->ch == 'a' || k->ch == 'A' || k->ch == 1 || kc == 'a')) { sel_w = w; sel_id = id; sel = buf[0] != 0; }
         /* the system clipboard: copy and cut take the whole text, paste replaces a selection or adds */
         else if (ctrl && (kc == 'c' || (kc == KEY_INSERT))) { if (buf[0]) clip_set_text(buf); }
@@ -213,7 +218,7 @@ bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_
             }
         }
         else if (sel && (k->key == KEY_BACKSPACE || k->key == KEY_DELETE || (k->ch >= 32 && k->ch < 127 && !(k->mods & MOD_CTRL)))) { buf[0] = 0; sel = false; sel_w = NULL; }
-        else if (sel && k->key != KEY_ENTER && k->key != KEY_TAB && k->key != KEY_ESC) { sel = false; sel_w = NULL; }
+        else if (sel && (k->key == KEY_LEFT || k->key == KEY_RIGHT || k->key == KEY_HOME || k->key == KEY_END)) { sel = false; sel_w = NULL; }
         int len = strlen(buf);
         if (k->key == KEY_BACKSPACE) { if (len) buf[len - 1] = 0; }
         else if (k->key == KEY_ENTER) enter = true;

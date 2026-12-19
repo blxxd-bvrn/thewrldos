@@ -1,11 +1,10 @@
 /* The WRLD Browser on WPE WebKit 2.54, with no GTK or Wayland client stack.
  * WPE renders each tab into shared memory through its headless WPEPlatform.
- * Cairo draws the browser controls directly into /dev/wrld/window; the same
- * desktop events are translated to WPE input events. Internet Options, the
- * WRLD Web search page and the content blocker are shared with the old GTK
- * frontend, but the window, menus, text fields and downloads are native. */
+ * The OS draws the browser controls, icons, menu bar, scroll bar and download
+ * dialog (src/apps/wpechrome.c); this process only supplies the page pixels,
+ * state and WebKit commands. Internet Options, the WRLD Web search page and
+ * the content blocker are shared with the old GTK frontend. */
 #define _GNU_SOURCE
-#include <cairo/cairo.h>
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
@@ -17,8 +16,8 @@
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
 #include <wpe/headless/wpe-headless.h>
+#include <jsc/jsc.h>
 #include "../linux-gnome/wrldwin.h"
-#include "wrldweb-icons.h"
 #include "wrldweb-home.h"
 
 #define APP_NAME "The WRLD Browser"
@@ -27,11 +26,10 @@
 #define SEARCH_URI "wrld://web?q="
 #define LOG_PATH "/mnt/c/WRLD/Temp/wrldweb.log"        /* what WebKit and its children write */
 #define MAX_TABS 16
-#define NAV_H 34
-#define MENU_H 22
-#define TABS_H 28
-#define FIND_H 26
-#define STATUS_H 22
+#define TOP_H    WRLDWIN_CHROME_TOP
+#define FIND_H   WRLDWIN_CHROME_FIND
+#define STATUS_H WRLDWIN_CHROME_STATUS
+#define SB_W     WRLDWIN_CHROME_SB
 #define MAX_DL 8
 
 typedef struct { int x, y, w, h; } rect;
@@ -58,7 +56,9 @@ static WebKitWebContext *wctx;
 static tab_t tabs[MAX_TABS];
 static int ntabs, curtab = -1, shutting_down;
 static char status_text[512] = "Done";
-static char address[1024], search_text[512], find_text[256];
+static char find_text[256];
+static char hover_url[1024];
+static int scroll_y, scroll_h, scroll_vis;
 static char *downloads_dir;
 static const char *request_file;
 static char *home_uri;
@@ -79,13 +79,6 @@ static char *forced[16]; static int nforced;   /* hosts switched on by hand, as 
 static char *blocked[16]; static int nblocked; /* hosts switched off by hand (even if in the list above) */
 static gboolean cli_proxy;
 static gboolean no_supported_nic;              /* the kernel found no driver for the network hardware */
-static int focus_field;                       /* 0 page, 1 address, 2 search, 3 find */
-static int select_all;
-static int menu_open = -1;                    /* File Edit View Favorites Tools Help */
-static gboolean ctx_open;                     /* our own right-click context menu */
-static int ctx_kind;                           /* 0 page, 1 link, 2 image */
-static char *ctx_uri;
-static int ctx_x, ctx_y;
 static int find_open;
 static int pointer_x = -1, pointer_y = -1;
 static gboolean page_pressed;
@@ -93,19 +86,15 @@ static guint page_button;
 static uint32_t last_button_time;
 static int last_button = -1, press_count;
 
-static const struct { const char *name, *uri; } favorites[] = {
-    { "The WRLD Web", "wrld://web" }, { "Wikipedia", "https://en.wikipedia.org/" }, { "YouTube", "https://www.youtube.com/" },
-    { "Hacker News", "https://news.ycombinator.com/" }, { "DuckDuckGo", "https://duckduckgo.com/" }, { "GitHub", "https://github.com/" },
-    { "BBC News", "https://www.bbc.com/news" }, { "Weather", "https://wttr.in/" },
-};
 
 static WebKitWebView *current(void) { return curtab >= 0 && curtab < ntabs ? tabs[curtab].view : NULL; }
 static WPEView *current_wpe(void) { return curtab >= 0 && curtab < ntabs ? tabs[curtab].wpe : NULL; }
-static int content_y(void) { return NAV_H + MENU_H + TABS_H + (find_open ? FIND_H : 0); }
+static int content_y(void) { return TOP_H + (find_open ? FIND_H : 0); }
 static int content_h(void) { return H - content_y() - STATUS_H; }
 static uint32_t monotonic_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
 static void invalidate(void) { dirty = 1; }
-static void set_status(const char *s) { snprintf(status_text, sizeof status_text, "%s", s && *s ? s : "Done"); invalidate(); }
+static void chrome_sync(void);
+static void set_status(const char *s) { snprintf(status_text, sizeof status_text, "%s", s && *s ? s : "Done"); invalidate(); chrome_sync(); }
 
 static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean show);
 static void close_tab(WebKitWebView *v);
@@ -240,7 +229,7 @@ static void load(WebKitWebView *v, const char *uri) {
     if (direct) dest = direct;
     apply_ua_mode(dest, mobile);
     set_tab_mobile(v, mobile);
-    if (v == current()) invalidate();
+    if (v == current()) { invalidate(); chrome_sync(); }
     webkit_web_view_load_uri(v, dest);
     g_free(direct);
 }
@@ -344,10 +333,11 @@ static void update_title(tab_t *t) {
     char s[180]; snprintf(s, sizeof s, "%s - " APP_NAME, title && *title ? title : "New Tab");
     ioctl(winfd, WRLDWIN_TITLE, s);
 }
+static void query_scroll(void);
 static void on_changed(WebKitWebView *v, GParamSpec *ps, gpointer d) {
     (void)ps; (void)d;
     for (int i = 0; i < ntabs; i++) if (tabs[i].view == v) { update_title(&tabs[i]); break; }
-    invalidate();
+    invalidate(); chrome_sync();
 }
 static void on_responsive(WebKitWebView *v, GParamSpec *ps, gpointer d) {
     (void)ps; (void)d;
@@ -368,8 +358,9 @@ static void on_load(WebKitWebView *v, WebKitLoadEvent e, gpointer d) {
             set_tab_mobile(v, mob);
             apply_ua_mode(uri, mob);
         }
+        if (e == WEBKIT_LOAD_FINISHED) query_scroll();
     } else if (e == WEBKIT_LOAD_COMMITTED || e == WEBKIT_LOAD_FINISHED) set_tab_mobile(v, wants_mobile(uri));
-    invalidate();
+    invalidate(); chrome_sync();
 }
 static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, GError *err, gpointer d) {
     (void)e; (void)d;
@@ -400,7 +391,16 @@ static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, G
 }
 static void on_target(WebKitWebView *v, WebKitHitTestResult *h, guint mods, gpointer d) {
     (void)mods; (void)d;
-    if (v == current()) set_status(webkit_hit_test_result_context_is_link(h) ? webkit_hit_test_result_get_link_uri(h) : NULL);
+    if (v != current()) return;
+    if (webkit_hit_test_result_context_is_link(h)) {
+        const char *u = webkit_hit_test_result_get_link_uri(h);
+        snprintf(hover_url, sizeof hover_url, "%s", u ? u : "");
+        set_status(u);
+    } else {
+        hover_url[0] = 0;
+        set_status(NULL);
+    }
+    chrome_sync();
 }
 /* WebKit writes its own complaints (an assertion, an allocator refusal, a codec's error) to
    standard error, which is the log file. When a page dies, put the end of that file on the
@@ -437,34 +437,6 @@ static WebKitWebView *on_create(WebKitWebView *v, WebKitNavigationAction *a, gpo
     (void)a; (void)d;
     return new_tab(NULL, v, TRUE);
 }
-static void ctx_close(void) {
-    ctx_open = FALSE; ctx_kind = 0;
-    g_free(ctx_uri); ctx_uri = NULL;
-    invalidate();
-}
-static gboolean on_context_menu(WebKitWebView *v, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer d) {
-    (void)menu; (void)d;
-    if (v != current()) return FALSE;
-    ctx_close();
-    ctx_kind = 0;
-    if (webkit_hit_test_result_context_is_link(hit)) {
-        const char *u = webkit_hit_test_result_get_link_uri(hit);
-        if (u && *u) { ctx_uri = g_strdup(u); ctx_kind = 1; }
-    } else if (webkit_hit_test_result_context_is_image(hit)) {
-        const char *u = webkit_hit_test_result_get_image_uri(hit);
-        if (u && *u) { ctx_uri = g_strdup(u); ctx_kind = 2; }
-    }
-    ctx_open = TRUE;
-    ctx_x = pointer_x >= 0 ? pointer_x : W / 2;
-    ctx_y = pointer_y >= 0 ? pointer_y : H / 2;
-    invalidate();
-    return TRUE;
-}
-/* Any file type can be downloaded.  Only real HTML documents are rendered:
- * every other main-frame response (ROMs, installers, archives, media, text
- * and unknown types) is saved, and a filename with any extension other than
- * a web-page extension is saved even when the server mislabels its MIME type.
- * Content-Disposition: attachment is always honoured. */
 static gboolean response_is_attachment(WebKitURIResponse *r) {
     if (!r) return FALSE;
     SoupMessageHeaders *h = webkit_uri_response_get_http_headers(r);
@@ -547,11 +519,75 @@ static void on_close_req(WebKitWebView *v, gpointer d) { (void)d; close_tab(v); 
 
 #define WRLDWEB_WPE 1
 #include "../linux-webkitgtk/wrldweb-adblock.h"
-static void text_at(cairo_t *c, double x, double y, const char *s, unsigned color, double size, gboolean bold, double maxw);
-static void panel(cairo_t *c, rect r, unsigned top, unsigned bottom, unsigned border);
-static void button(cairo_t *c, rect r, const char *label, gboolean enabled);
-static void ctx_draw(cairo_t *c);
+static void chrome_sync(void);
 #include "wrldweb-download.h"
+
+static void scroll_metrics_cb(GObject *obj, GAsyncResult *res, gpointer data) {
+    (void)data;
+    GError *err = NULL;
+    JSCValue *val = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(obj), res, &err);
+    if (val) {
+        if (jsc_value_is_string(val)) {
+            char *js = jsc_value_to_string(val);
+            int y = 0, h = 0, vis = 0;
+            if (js && sscanf(js, "[%d,%d,%d]", &y, &h, &vis) == 3) {
+                if (y != scroll_y || h != scroll_h || vis != scroll_vis) {
+                    scroll_y = y; scroll_h = h; scroll_vis = vis;
+                    chrome_sync();
+                }
+            }
+            g_free(js);
+        }
+        g_object_unref(val);
+    }
+    g_clear_error(&err);
+}
+static void query_scroll(void) {
+    WebKitWebView *v = current();
+    if (!v || shutting_down) return;
+    const char *js = "JSON.stringify([Math.round(window.scrollY||document.documentElement.scrollTop||0),Math.max(document.documentElement.scrollHeight||0,document.body?document.body.scrollHeight:0),window.innerHeight||document.documentElement.clientHeight||0])";
+    webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, scroll_metrics_cb, NULL);
+}
+static gboolean query_scroll_timeout(gpointer data) { (void)data; query_scroll(); return G_SOURCE_REMOVE; }
+static void scroll_to(int y) {
+    WebKitWebView *v = current(); if (!v) return;
+    char js[128]; snprintf(js, sizeof js, "window.scrollTo(0,%d)", y < 0 ? 0 : y);
+    webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, NULL, NULL);
+    g_timeout_add(180, query_scroll_timeout, NULL);
+}
+static void chrome_sync(void) {
+    if (winfd < 0) return;
+    struct wrldwin_chrome st;
+    memset(&st, 0, sizeof st);
+    st.magic = WRLDWIN_CHROME_MAGIC; st.version = WRLDWIN_CHROME_VERSION; st.size = sizeof st;
+    WebKitWebView *v = current();
+    const char *u = v ? webkit_web_view_get_uri(v) : NULL;
+    gboolean loading = v && webkit_web_view_is_loading(v);
+    gboolean secure = u && g_str_has_prefix(u, "https://");
+    gboolean local = !u || g_str_has_prefix(u, "file:") || g_str_has_prefix(u, "wrld:") || g_str_has_prefix(u, "about:") || strstr(u, "://localhost") || strstr(u, "://127.");
+    if (v) {
+        if (webkit_web_view_can_go_back(v)) st.flags |= WRLDWIN_CF_CAN_BACK;
+        if (webkit_web_view_can_go_forward(v)) st.flags |= WRLDWIN_CF_CAN_FWD;
+        if (loading) st.flags |= WRLDWIN_CF_LOADING;
+        if (secure) st.flags |= WRLDWIN_CF_SECURE;
+        if (local) st.flags |= WRLDWIN_CF_LOCAL;
+        st.zoom = (int32_t)(webkit_web_view_get_zoom_level(v) * 100.0 + 0.5);
+    }
+    if (curtab >= 0 && curtab < ntabs && tabs[curtab].mobile) st.flags |= WRLDWIN_CF_MOBILE;
+    st.curtab = curtab; st.ntabs = ntabs;
+    for (int i = 0; i < ntabs && i < WRLDWIN_CHROME_TABS; i++) {
+        const char *ti = webkit_web_view_get_title(tabs[i].view);
+        if (ti) snprintf(st.tabs[i].title, sizeof st.tabs[i].title, "%s", ti);
+        if (webkit_web_view_is_loading(tabs[i].view)) st.tabs[i].flags |= WRLDWIN_CF_LOADING;
+        if (i == curtab) st.tabs[i].flags |= WRLDWIN_CF_TAB_ACTIVE;
+    }
+    if (u) snprintf(st.url, sizeof st.url, "%s", u);
+    snprintf(st.status, sizeof st.status, "%s", status_text);
+    snprintf(st.hover_url, sizeof st.hover_url, "%s", hover_url);
+    st.scroll_y = scroll_y; st.scroll_h = scroll_h; st.scroll_vis = scroll_vis;
+    dl_fill_state(&st);
+    ioctl(winfd, WRLDWIN_CHROME, &st);
+}
 
 /* Every tab renders at the real window size (1 CSS pixel = 1 pixel), including Mobile view.
  * Mobile pages stay at their normal desktop scale; they only receive the phone user agent,
@@ -561,7 +597,7 @@ static void resize_views(void) {
     for (int i = 0; i < ntabs; i++) {
         tabs[i].vw = vw; tabs[i].vh = vh;
         wpe_view_resized(tabs[i].wpe, vw, vh);
-        if (i == curtab && focus_field == 0) wpe_view_focus_in(tabs[i].wpe);
+        if (i == curtab) wpe_view_focus_in(tabs[i].wpe);
         else wpe_view_focus_out(tabs[i].wpe);
         if (i == curtab) wpe_view_map(tabs[i].wpe); else wpe_view_unmap(tabs[i].wpe);
     }
@@ -570,9 +606,7 @@ static void resize_views(void) {
 static void select_tab(int i) {
     if (i < 0 || i >= ntabs) return;
     curtab = i;
-    address[0] = 0;
     const char *u = webkit_web_view_get_uri(current());
-    if (u && strcmp(u, HOME_URI) && strcmp(u, "about:blank")) snprintf(address, sizeof address, "%s", u);
     set_tab_mobile(current(), wants_mobile(u));
     apply_ua(u);
     update_title(&tabs[curtab]);
@@ -617,12 +651,12 @@ static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean 
     g_signal_connect(v, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(v, "mouse-target-changed", G_CALLBACK(on_target), NULL);
     g_signal_connect(v, "create", G_CALLBACK(on_create), NULL);
-    g_signal_connect(v, "context-menu", G_CALLBACK(on_context_menu), NULL);
     g_signal_connect(v, "decide-policy", G_CALLBACK(on_policy), NULL);
     g_signal_connect(v, "close", G_CALLBACK(on_close_req), NULL);
     g_signal_connect(v, "web-process-terminated", G_CALLBACK(on_crashed), NULL);
     if (show || curtab < 0) select_tab(ntabs - 1); else resize_views();
     if (uri || !related) load(v, uri);
+    chrome_sync();
     return v;
 }
 
@@ -638,13 +672,10 @@ static char *guess_uri(const char *t) {
     gboolean plain = g_ascii_isdigit(t[0]) || g_str_has_prefix(t, "localhost") || strchr(t, ':');
     return g_strconcat(plain ? "http://" : "https://", t, NULL);
 }
-static void go_address(void) {
-    char *u = guess_uri(address); load(current(), u); g_free(u); focus_field = 0; resize_views();
-}
-static void go_search(void) {
-    if (!*search_text) { focus_field = 2; invalidate(); return; }
-    char *q = g_uri_escape_string(search_text, NULL, TRUE), *u = g_strconcat(SEARCH_URI, q, NULL);
-    load(current(), u); g_free(q); g_free(u); focus_field = 0; resize_views();
+static void go_search_text(const char *text) {
+    if (!text || !*text) return;
+    char *q = g_uri_escape_string(text, NULL, TRUE), *u = g_strconcat(SEARCH_URI, q, NULL);
+    load(current(), u); g_free(q); g_free(u); resize_views();
 }
 static void zoom(double f) {
     WebKitWebView *v = current(); if (!v) return;
@@ -660,8 +691,7 @@ static void find_now(gboolean back) {
 }
 static void show_find(gboolean on) {
     find_open = on;
-    focus_field = on ? 3 : 0;
-    if (!on) webkit_find_controller_search_finish(webkit_web_view_get_find_controller(current()));
+    if (!on) { WebKitFindController *fc = webkit_web_view_get_find_controller(current()); if (fc) webkit_find_controller_search_finish(fc); }
     resize_views();
 }
 static void history_cleared(GObject *o, GAsyncResult *r, gpointer d) {
@@ -676,7 +706,7 @@ enum { A_NEW, A_CLOSE, A_EXIT, A_FIND, A_BACK, A_FORWARD, A_HOME, A_STOP, A_RELO
 static void do_action(int action, const char *arg) {
     WebKitWebView *v = current();
     switch (action) {
-    case A_NEW: new_tab(HOME(), NULL, TRUE); focus_field = 1; address[0] = 0; resize_views(); break;
+    case A_NEW: new_tab(HOME(), NULL, TRUE); break;
     case A_CLOSE: close_tab(v); break;
     case A_EXIT: running = 0; break;
     case A_FIND: show_find(TRUE); break;
@@ -717,13 +747,13 @@ static void do_action(int action, const char *arg) {
     case A_ABOUT: {
         char *html = g_strdup_printf("<!doctype html><title>About The WRLD Browser</title><body style=\"font-family:'Liberation Sans',sans-serif;margin:40px\">"
             "<h1 style='font-weight:normal'>The WRLD Browser</h1><p>WPE WebKit %u.%u.%u in THE WRLD OS's Linux layer.</p>"
-            "<p>The browser uses native Cairo controls and shared-memory frames; no GTK or Wayland compositor is running.</p>"
+            "<p>The page is rendered by WPE WebKit; the buttons, address bar, scroll bar and icons are native WRLD OS controls.</p>"
             "<p>Pages are drawn on the CPU. Downloads go to My Documents\\Downloads; cookies are kept in your profile.</p>"
             "<p>The built-in browser is still there: run <code>start classicbrowser</code> in the Command Prompt.</p>",
             webkit_get_major_version(), webkit_get_minor_version(), webkit_get_micro_version());
         webkit_web_view_load_html(new_tab(NULL, NULL, TRUE), html, "about:wrld"); g_free(html); break;
     }
-    case A_ADDRESS: focus_field = 1; select_all = 1; resize_views(); break;
+    case A_ADDRESS: break;
     case A_ADD_FAV: set_status("Favorites are fixed in this version: the page's address is in the address bar to copy."); break;
     case A_FAVORITE: load(v, arg); break;
     case A_DOWNLOAD_PAGE: {
@@ -735,157 +765,32 @@ static void do_action(int action, const char *arg) {
         break;
     }
     }
-    menu_open = -1; invalidate();
+    invalidate(); chrome_sync();
 }
 
-/* ---------------- native Cairo chrome ---------------- */
-static void text_at(cairo_t *c, double x, double y, const char *s, unsigned color, double size, gboolean bold, double maxw) {
-    cairo_save(c);
-    if (maxw > 0) { cairo_rectangle(c, x, y - size, maxw, size * 1.5); cairo_clip(c); }
-    cairo_select_font_face(c, "Liberation Sans", CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(c, size); rgb(c, color, 1); cairo_move_to(c, x, y); cairo_show_text(c, s ? s : "");
-    cairo_restore(c);
-}
-static void panel(cairo_t *c, rect r, unsigned top, unsigned bottom, unsigned border) {
-    cairo_pattern_t *g = cairo_pattern_create_linear(0, r.y, 0, r.y + r.h);
-    cairo_pattern_add_color_stop_rgb(g, 0, ((top >> 16) & 255) / 255.0, ((top >> 8) & 255) / 255.0, (top & 255) / 255.0);
-    cairo_pattern_add_color_stop_rgb(g, 1, ((bottom >> 16) & 255) / 255.0, ((bottom >> 8) & 255) / 255.0, (bottom & 255) / 255.0);
-    cairo_set_source(c, g); cairo_rectangle(c, r.x, r.y, r.w, r.h); cairo_fill(c); cairo_pattern_destroy(g);
-    if (border) { rgb(c, border, 1); cairo_set_line_width(c, 1); cairo_rectangle(c, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1); cairo_stroke(c); }
-}
-static void button(cairo_t *c, rect r, const char *label, gboolean enabled) {
-    panel(c, r, enabled ? 0xfdfeff : 0xe7e7e7, enabled ? 0xdce7f4 : 0xd0d0d0, 0x9aabc0);
-    text_at(c, r.x + 6, r.y + r.h / 2 + 4, label, enabled ? 0x172436 : 0x8a8a8a, 12, FALSE, r.w - 12);
-}
-static rect back_rect(void) { return R(4, 4, 30, 26); }
-static rect fwd_rect(void) { return R(38, 4, 30, 26); }
-static rect address_rect(void) { return R(76, 5, MAX(100, W - 330), 24); }
-static rect search_rect(void) { return R(W - 246, 5, 240, 24); }
-static rect refresh_rect(void) { rect a = address_rect(); return R(a.x + a.w - 52, a.y + 2, 24, 20); }
-static rect stop_rect(void) { rect a = address_rect(); return R(a.x + a.w - 26, a.y + 2, 24, 20); }
-static rect home_rect(void) { return R(W - 38, NAV_H + MENU_H + 3, 32, 22); }
-static rect tab_rect(int i) {
-    int x = 68, avail = MAX(100, W - 112), tw = MIN(180, MAX(72, avail / MAX(1, ntabs)));
-    return R(x + i * tw, NAV_H + MENU_H + 3, tw, 23);
-}
-static rect menu_rect(int i) { static const int xs[] = { 3, 48, 96, 154, 236, 300 }; return R(xs[i], NAV_H, i == 3 ? 82 : i == 4 ? 64 : i == 5 ? 48 : i == 2 ? 58 : 45, MENU_H); }
-
-typedef struct { const char *label; int action; const char *uri; } item_t;
-static const item_t file_items[] = { { "New Tab\tCtrl+T", A_NEW }, { "Close Tab\tCtrl+W", A_CLOSE }, { "-", -1 },
-    { "Download This Page\tCtrl+S", A_DOWNLOAD_PAGE }, { "-", -1 }, { "Exit", A_EXIT } };
-static const item_t edit_items[] = { { "Find on This Page...\tCtrl+F", A_FIND } };
-static const item_t view_items[] = { { "Go to Address Bar\tCtrl+L", A_ADDRESS }, { "-", -1 }, { "Back\tAlt+Left", A_BACK }, { "Forward\tAlt+Right", A_FORWARD }, { "Home Page\tAlt+Home", A_HOME }, { "-", -1 }, { "Stop\tEsc", A_STOP }, { "Refresh\tF5", A_RELOAD }, { "-", -1 }, { "Zoom In\tCtrl++", A_ZOOM_IN }, { "Zoom Out\tCtrl+-", A_ZOOM_OUT }, { "Zoom 100%\tCtrl+0", A_ZOOM_RESET } };
-static const item_t tools_items[] = { { "Mobile view", A_MOBILE }, { "-", -1 }, { "Delete Browsing History...", A_CLEAR }, { "About The WRLD Browser", A_ABOUT } };
-static const item_t help_items[] = { { "About The WRLD Browser", A_ABOUT } };
-static void menu_items(int m, const item_t **items, int *n) {
-    if (m == 0) { *items = file_items; *n = G_N_ELEMENTS(file_items); }
-    else if (m == 1) { *items = edit_items; *n = G_N_ELEMENTS(edit_items); }
-    else if (m == 2) { *items = view_items; *n = G_N_ELEMENTS(view_items); }
-    else if (m == 3) { *items = NULL; *n = G_N_ELEMENTS(favorites) + 1; }
-    else if (m == 4) { *items = tools_items; *n = G_N_ELEMENTS(tools_items); }
-    else { *items = help_items; *n = G_N_ELEMENTS(help_items); }
-}
-static rect dropdown_rect(int m) {
-    const item_t *items; int n; menu_items(m, &items, &n);
-    rect b = menu_rect(m); return R(b.x, NAV_H + MENU_H, m == 3 ? 210 : 250, n * 22 + 6);
-}
-static void draw_dropdown(cairo_t *c) {
-    if (menu_open < 0) return;
-    rect r = dropdown_rect(menu_open); panel(c, r, 0xfafbfd, 0xf0f0f0, 0x777777);
-    const item_t *items; int n; menu_items(menu_open, &items, &n);
-    for (int i = 0; i < n; i++) {
-        const char *label; int action;
-        if (menu_open == 3) { label = i == 0 ? "Add to Favorites..." : favorites[i - 1].name; action = i == 0 ? A_ADD_FAV : A_FAVORITE; }
-        else { label = items[i].label; action = items[i].action;
-            if (action == A_MOBILE) {
-                const char *u = current() ? webkit_web_view_get_uri(current()) : NULL;
-                label = wants_mobile(u) ? "* Mobile view (on for this site)" : "Mobile view";
-            } }
-        int y = r.y + 3 + i * 22;
-        if (!strcmp(label, "-")) { rgb(c, 0xa0a0a0, 1); cairo_set_line_width(c, 1); cairo_move_to(c, r.x + 4, y + 10.5); cairo_line_to(c, r.x + r.w - 4, y + 10.5); cairo_stroke(c); continue; }
-        if (inside(R(r.x + 2, y, r.w - 4, 22), pointer_x, pointer_y)) { rgb(c, 0xc1d2ee, 1); cairo_rectangle(c, r.x + 2, y, r.w - 4, 22); cairo_fill(c); }
-        char clean[160]; snprintf(clean, sizeof clean, "%s", label); char *tab = strchr(clean, '\t'); if (tab) *tab = 0;
-        text_at(c, r.x + 20, y + 15, clean, 0x111111, 12, FALSE, r.w - 28);
-        (void)action;
-    }
-}
-static void draw_chrome(cairo_t *c) {
-    panel(c, R(0, 0, W, NAV_H), 0xe6eef8, 0xc3d3e8, 0);
-    icon_at(c, IC_BACK, 5, 3, 26); icon_at(c, IC_FWD, 39, 3, 26);
-    if (current() && !webkit_web_view_can_go_back(current())) { rgb(c, 0xe6eef8, 0.5); cairo_rectangle(c, 4, 4, 30, 26); cairo_fill(c); }
-    if (current() && !webkit_web_view_can_go_forward(current())) { rgb(c, 0xe6eef8, 0.5); cairo_rectangle(c, 38, 4, 30, 26); cairo_fill(c); }
-    rect a = address_rect(); panel(c, a, 0xffffff, 0xffffff, 0x7f9db9);
-    icon_at(c, IC_DOC, a.x + 4, a.y + 4, 16);
-    const char *u = current() ? webkit_web_view_get_uri(current()) : NULL;
-    if (u && g_str_has_prefix(u, "https://")) icon_at(c, IC_LOCK, a.x + 22, a.y + 4, 16);
-    text_at(c, a.x + 43, a.y + 16, focus_field == 1 ? address : u && strcmp(u, HOME_URI) ? u : address, 0x111111, 12, FALSE, a.w - 105);
-    if (current() && webkit_web_view_is_loading(current())) {
-        double p = webkit_web_view_get_estimated_load_progress(current());
-        rgb(c, 0x83c878, 1); cairo_rectangle(c, a.x + 1, a.y + a.h - 3, (a.w - 2) * p, 2); cairo_fill(c);
-    }
-    icon_at(c, IC_REFRESH, refresh_rect().x + 3, refresh_rect().y + 2, 16);
-    icon_at(c, IC_STOP, stop_rect().x + 3, stop_rect().y + 2, 16);
-    rect s = search_rect(); panel(c, s, 0xffffff, 0xffffff, 0x7f9db9); icon_at(c, IC_SEARCH, s.x + 4, s.y + 4, 16);
-    text_at(c, s.x + 25, s.y + 16, *search_text || focus_field == 2 ? search_text : "The WRLD Web", *search_text || focus_field == 2 ? 0x111111 : 0x888888, 12, FALSE, s.w - 30);
-    panel(c, R(0, NAV_H, W, MENU_H), 0xfbfcfe, 0xeef2f8, 0);
-    static const char *names[] = { "File", "Edit", "View", "Favorites", "Tools", "Help" };
-    for (int i = 0; i < 6; i++) { rect r = menu_rect(i); if (menu_open == i) { rgb(c, 0xc1d2ee, 1); cairo_rectangle(c, r.x, r.y, r.w, r.h); cairo_fill(c); } text_at(c, r.x + 6, r.y + 15, names[i], 0x172436, 12, FALSE, r.w - 8); }
-    panel(c, R(0, NAV_H + MENU_H, W, TABS_H), 0xfafcff, 0xe4ecf7, 0);
-    icon_at(c, IC_STAR, 4, NAV_H + MENU_H + 4, 20); icon_at(c, IC_ADDFAV, 30, NAV_H + MENU_H + 4, 20);
-    for (int i = 0; i < ntabs; i++) {
-        rect r = tab_rect(i); panel(c, r, i == curtab ? 0xffffff : 0xeef3fa, i == curtab ? 0xf2f6fb : 0xd7e2f1, 0xa3b6d0);
-        icon_at(c, IC_DOC, r.x + 4, r.y + 3, 16);
-        const char *title = webkit_web_view_get_title(tabs[i].view);
-        text_at(c, r.x + 24, r.y + 15, title && *title ? title : "New Tab", 0x172436, 11, FALSE, r.w - 44);
-        icon_at(c, IC_CLOSE, r.x + r.w - 17, r.y + 5, 12);
-    }
-    icon_at(c, IC_HOME, home_rect().x + 6, home_rect().y + 2, 18);
-    if (find_open) {
-        int y = NAV_H + MENU_H + TABS_H;
-        panel(c, R(0, y, W, FIND_H), 0xfbfcfe, 0xe9eff7, 0);
-        icon_at(c, IC_FIND, 7, y + 4, 16); text_at(c, 30, y + 17, "Find:", 0x172436, 12, FALSE, 40);
-        panel(c, R(72, y + 3, 260, 20), 0xffffff, 0xffffff, 0x7f9db9);
-        text_at(c, 77, y + 17, find_text, 0x111111, 12, FALSE, 250);
-        button(c, R(340, y + 3, 70, 20), "Previous", TRUE); button(c, R(414, y + 3, 54, 20), "Next", TRUE); button(c, R(472, y + 3, 54, 20), "Close", TRUE);
-    }
-}
+/* ---------------- page image only (native WRLD OS chrome is drawn over it) ---------------- */
 static void draw_frame(void) {
     if (!winpx) return;
-    cairo_surface_t *sf = cairo_image_surface_create_for_data((unsigned char *)winpx, CAIRO_FORMAT_ARGB32, W, H, W * 4);
-    cairo_t *c = cairo_create(sf);
-    rgb(c, 0xf4f7fb, 1); cairo_paint(c);
-    draw_chrome(c);
+    const uint32_t bg = 0xFFF4F7FB;
+    for (size_t i = 0; i < (size_t)W * H; i++) winpx[i] = bg;
     int cy = content_y(), ch = content_h();
-    rgb(c, 0xffffff, 1); cairo_rectangle(c, 0, cy, W, ch); cairo_fill(c);
     if (curtab >= 0 && tabs[curtab].pixels) {
         tab_t *t = &tabs[curtab];
-        cairo_surface_t *page = cairo_image_surface_create_for_data((unsigned char *)t->pixels, CAIRO_FORMAT_ARGB32, t->pw, t->ph, t->pw * 4);
-        cairo_save(c); cairo_rectangle(c, 0, cy, W, ch); cairo_clip(c);
-        cairo_translate(c, 0, cy);
-        if (t->pw != W || t->ph != ch) cairo_scale(c, (double)W / MAX(1, t->pw), (double)ch / MAX(1, t->ph));
-        cairo_set_source_surface(c, page, 0, 0);
-        cairo_pattern_set_filter(cairo_get_source(c), CAIRO_FILTER_BILINEAR);
-        cairo_pattern_set_extend(cairo_get_source(c), CAIRO_EXTEND_PAD);
-        cairo_paint(c); cairo_restore(c); cairo_surface_destroy(page);
+        if (t->pw == W && t->ph == ch) {
+            for (int y = 0; y < ch; y++)
+                memcpy(winpx + (size_t)(cy + y) * W, t->pixels + (size_t)y * t->pw, (size_t)W * 4);
+        } else {
+            for (int y = 0; y < ch; y++) {
+                int sy = (int)((long long)y * t->ph / MAX(1, ch));
+                const uint32_t *sr = t->pixels + (size_t)sy * t->pw;
+                uint32_t *dr = winpx + (size_t)(cy + y) * W;
+                for (int x = 0; x < W; x++) {
+                    int sx = (int)((long long)x * t->pw / MAX(1, W));
+                    dr[x] = sr[sx] | 0xFF000000u;
+                }
+            }
+        }
     }
-    if (curtab >= 0 && !tabs[curtab].responsive) {
-        panel(c, R(0, cy, W, 26), 0xffffe1, 0xffffe1, 0xaca899);
-        text_at(c, 8, cy + 17, "This page is not responding. You can wait for it, or reload it.", 0x222222, 12, FALSE, W - 190);
-        button(c, R(W - 174, cy + 3, 50, 20), "Wait", TRUE); button(c, R(W - 118, cy + 3, 112, 20), "Reload page", TRUE);
-    }
-    int sy = H - STATUS_H;
-    panel(c, R(0, sy, W, STATUS_H), 0xf7f9fc, 0xe3e9f2, 0);
-    text_at(c, 5, sy + 15, status_text, 0x222222, 11, FALSE, W - 235);
-    const char *u = current() ? webkit_web_view_get_uri(current()) : NULL;
-    gboolean local = !u || g_str_has_prefix(u, "file:") || g_str_has_prefix(u, "wrld:") || g_str_has_prefix(u, "about:") || strstr(u, "://localhost") || strstr(u, "://127.");
-    icon_at(c, IC_GLOBE, W - 222, sy + 3, 16); text_at(c, W - 202, sy + 15, local ? "Local computer" : "Internet", 0x222222, 11, FALSE, 100);
-    if (curtab >= 0 && tabs[curtab].mobile) text_at(c, W - 140, sy + 15, "Mobile", 0x0b4f9c, 11, TRUE, 54);
-    char z[24]; snprintf(z, sizeof z, "%d%%", current() ? (int)(webkit_web_view_get_zoom_level(current()) * 100 + 0.5) : 100);
-    icon_at(c, IC_SEARCH, W - 82, sy + 3, 14); text_at(c, W - 64, sy + 15, z, 0x222222, 11, FALSE, 55);
-    draw_dropdown(c);
-    ctx_draw(c);
-    dl_draw(c);
-    cairo_destroy(c); cairo_surface_flush(sf); cairo_surface_destroy(sf);
     ioctl(winfd, WRLDWIN_PRESENT, 0);
     dirty = 0;
 }
@@ -957,159 +862,6 @@ static void page_key(struct wrldwin_event *ev) {
         v, WPE_INPUT_SOURCE_KEYBOARD, monotonic_ms(), wpe_mods(ev->mods), evdev_code(ev->code), keyval(ev->code, ev->ch));
     wpe_view_event(v, e); wpe_event_unref(e);
 }
-static char *field_text(int field) { return field == 1 ? address : field == 2 ? search_text : find_text; }
-static size_t field_cap(int field) { return field == 1 ? sizeof address : field == 2 ? sizeof search_text : sizeof find_text; }
-static void field_backspace(int field) {
-    char *s = field_text(field); size_t n = strlen(s); if (!n) return;
-    if (select_all) { *s = 0; select_all = 0; }
-    else { char *p = g_utf8_prev_char(s + n); *p = 0; }
-    if (field == 3) find_now(FALSE);
-}
-static void field_append(int field, uint32_t ch) {
-    char *s = field_text(field);
-    if (select_all) { *s = 0; select_all = 0; }
-    size_t n = strlen(s), cap = field_cap(field);
-    char u[6]; int len = g_unichar_to_utf8(ch, u);
-    if (n + len < cap) { memcpy(s + n, u, len); s[n + len] = 0; }
-    if (field == 3) find_now(FALSE);
-}
-static void clipboard_set(const char *text) {
-    int fd = open("/dev/wrld/window", O_RDWR | O_CLOEXEC); if (fd < 0) return;
-    struct wrldwin_clip q = { (uintptr_t)text, strlen(text), 0 }; ioctl(fd, WRLDWIN_CLIP_SET, &q); close(fd);
-}
-static void clipboard_paste(int field) {
-    char *text = malloc(65536); if (!text) return;
-    int fd = open("/dev/wrld/window", O_RDWR | O_CLOEXEC);
-    struct wrldwin_clip q = { (uintptr_t)text, 65535, 0 };
-    long n = fd < 0 ? -1 : ioctl(fd, WRLDWIN_CLIP_GET, &q); if (fd >= 0) close(fd);
-    if (n > 0) {
-        text[n] = 0;
-        for (char *p = text; *p; p = g_utf8_next_char(p)) {
-            if (*p == '\r' || *p == '\n') break;
-            field_append(field, g_utf8_get_char(p));
-        }
-    }
-    free(text);
-}
-static int handle_shortcut(struct wrldwin_event *ev) {
-    if (ev->type != WRLDWIN_EV_KEY_DOWN) return 0;
-    int ctrl = ev->mods & 2, alt = ev->mods & 4, shift = ev->mods & 1;
-    uint32_t k = ev->code;
-    if (ctrl && (k == 't' || k == 'T')) { do_action(A_NEW, NULL); return 1; }
-    if (ctrl && (k == 'w' || k == 'W')) { do_action(A_CLOSE, NULL); return 1; }
-    if ((ctrl && (k == 'l' || k == 'L')) || k == 0x10e || (alt && (k == 'd' || k == 'D'))) { do_action(A_ADDRESS, NULL); return 1; }
-    if (ctrl && (k == 'e' || k == 'E')) { focus_field = 2; resize_views(); return 1; }
-    if (ctrl && (k == 'd' || k == 'D')) { do_action(A_ADD_FAV, NULL); return 1; }
-    if (k == 0x10c || (ctrl && (k == 'r' || k == 'R'))) { do_action(A_RELOAD, NULL); return 1; } /* F5 */
-    if (alt && k == 0x117) { do_action(A_BACK, NULL); return 1; }
-    if (alt && k == 0x118) { do_action(A_FORWARD, NULL); return 1; }
-    if (alt && k == 0x119) { do_action(A_HOME, NULL); return 1; }
-    if (ctrl && k == 0x102) { select_tab((curtab + (shift ? ntabs - 1 : 1)) % ntabs); return 1; }
-    if (ctrl && (k == 'f' || k == 'F')) { do_action(A_FIND, NULL); return 1; }
-    if (k == 0x10a) { find_now(shift); return 1; } /* F3 */
-    if (ctrl && (k == '+' || k == '=')) { do_action(A_ZOOM_IN, NULL); return 1; }
-    if (ctrl && k == '-') { do_action(A_ZOOM_OUT, NULL); return 1; }
-    if (ctrl && k == '0') { do_action(A_ZOOM_RESET, NULL); return 1; }
-    if (ctrl && (k == 's' || k == 'S')) { do_action(A_DOWNLOAD_PAGE, NULL); return 1; }
-    if (k == WRLDWIN_KEY_ESC) {
-        if (ctx_open) { ctx_close(); return 1; }
-        if (menu_open >= 0) { menu_open = -1; invalidate(); return 1; }
-        if (find_open) { show_find(FALSE); return 1; }
-        if (current() && webkit_web_view_is_loading(current())) { do_action(A_STOP, NULL); return 1; }
-    }
-    if (focus_field && ctrl && (k == 'a' || k == 'A')) { select_all = 1; invalidate(); return 1; }
-    if (focus_field && ctrl && (k == 'c' || k == 'C' || k == 'x' || k == 'X')) { clipboard_set(field_text(focus_field)); if (k == 'x' || k == 'X') *field_text(focus_field) = 0; invalidate(); return 1; }
-    if (focus_field && ctrl && (k == 'v' || k == 'V')) { clipboard_paste(focus_field); invalidate(); return 1; }
-    return 0;
-}
-static void dropdown_click(int x, int y) {
-    rect r = dropdown_rect(menu_open); int i = (y - r.y - 3) / 22;
-    const item_t *items; int n; menu_items(menu_open, &items, &n);
-    if (i < 0 || i >= n) { menu_open = -1; invalidate(); return; }
-    if (menu_open == 3) { if (i == 0) do_action(A_ADD_FAV, NULL); else do_action(A_FAVORITE, favorites[i - 1].uri); }
-    else if (items[i].action >= 0) do_action(items[i].action, NULL);
-}
-static rect ctx_rect(void) {
-    int w = 230, h = (ctx_kind ? 2 : 1) * 22 + 6;
-    int x = ctx_x, y = ctx_y;
-    if (x + w > W) x = W - w;
-    if (y + h > H) y = H - h;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    return R(x, y, w, h);
-}
-static void ctx_draw(cairo_t *c) {
-    if (!ctx_open) return;
-    rect r = ctx_rect();
-    panel(c, r, 0xfafbfd, 0xf0f0f0, 0x777777);
-    const char *labels[2] = {
-        ctx_kind == 1 ? "Download Linked File" : ctx_kind == 2 ? "Download Image" : "Download This Page",
-        "Download Current Page"
-    };
-    int n = ctx_kind ? 2 : 1;
-    for (int i = 0; i < n; i++) {
-        int y = r.y + 3 + i * 22;
-        if (inside(R(r.x + 2, y, r.w - 4, 22), pointer_x, pointer_y)) {
-            rgb(c, 0xc1d2ee, 1); cairo_rectangle(c, r.x + 2, y, r.w - 4, 22); cairo_fill(c);
-        }
-        text_at(c, r.x + 20, y + 15, labels[i], 0x111111, 12, FALSE, r.w - 28);
-    }
-}
-static void ctx_click(int x, int y) {
-    rect r = ctx_rect();
-    int i = (y - r.y - 3) / 22, n = ctx_kind ? 2 : 1;
-    if (inside(r, x, y) && i >= 0 && i < n) {
-        WebKitWebView *v = current();
-        char *u = g_strdup(i == 0 && ctx_uri && *ctx_uri ? ctx_uri : (v ? webkit_web_view_get_uri(v) : NULL));
-        ctx_close();
-        if (v && u && *u) webkit_web_view_download_uri(v, u);
-        g_free(u);
-    } else ctx_close();
-}
-static void chrome_click(struct wrldwin_event *ev) {
-    int x = ev->x, y = ev->y;
-    if (dl_active()) { dl_click(x, y); invalidate(); return; }
-    if (ctx_open) { ctx_click(x, y); invalidate(); return; }
-    if (menu_open >= 0) {
-        if (inside(dropdown_rect(menu_open), x, y)) dropdown_click(x, y);
-        else { menu_open = -1; invalidate(); }
-        return;
-    }
-    if (inside(back_rect(), x, y)) { do_action(A_BACK, NULL); return; }
-    if (inside(fwd_rect(), x, y)) { do_action(A_FORWARD, NULL); return; }
-    if (inside(refresh_rect(), x, y)) { do_action(A_RELOAD, NULL); return; }
-    if (inside(stop_rect(), x, y)) { do_action(A_STOP, NULL); return; }
-    if (inside(address_rect(), x, y)) { focus_field = 1; select_all = 1; resize_views(); return; }
-    if (inside(search_rect(), x, y)) { focus_field = 2; resize_views(); return; }
-    for (int i = 0; i < 6; i++) if (inside(menu_rect(i), x, y)) { menu_open = i; invalidate(); return; }
-    if (inside(R(0, NAV_H + MENU_H, 56, TABS_H), x, y)) { menu_open = 3; invalidate(); return; }
-    if (inside(home_rect(), x, y)) { do_action(A_HOME, NULL); return; }
-    for (int i = 0; i < ntabs; i++) {
-        rect r = tab_rect(i);
-        if (inside(R(r.x + r.w - 20, r.y, 20, r.h), x, y)) { close_tab(tabs[i].view); return; }
-        if (inside(r, x, y)) { select_tab(i); focus_field = 0; resize_views(); return; }
-    }
-    if (find_open && y >= NAV_H + MENU_H + TABS_H && y < content_y()) {
-        int fy = NAV_H + MENU_H + TABS_H;
-        if (inside(R(340, fy + 3, 70, 20), x, y)) find_now(TRUE);
-        else if (inside(R(414, fy + 3, 54, 20), x, y)) find_now(FALSE);
-        else if (inside(R(472, fy + 3, 54, 20), x, y)) show_find(FALSE);
-        else { focus_field = 3; resize_views(); }
-        return;
-    }
-    if (curtab >= 0 && !tabs[curtab].responsive && y >= content_y() && y < content_y() + 26) {
-        if (x >= W - 174 && x < W - 124) { tabs[curtab].responsive = TRUE; invalidate(); }
-        else if (x >= W - 118) { webkit_web_view_terminate_web_process(current()); webkit_web_view_reload(current()); tabs[curtab].responsive = TRUE; invalidate(); }
-        return;
-    }
-    gboolean was_field = focus_field != 0;
-    focus_field = 0;
-    if (was_field && current_wpe()) wpe_view_focus_in(current_wpe());
-    if (y >= content_y()) {
-        page_pressed = TRUE; page_button = ev->code;
-        page_pointer(WPE_EVENT_POINTER_DOWN, x, y, ev->code, ev->mods);
-    }
-}
 static void os_drop(void) {
     char *text = malloc(65536); if (!text) return;
     struct wrldwin_clip q = { (uintptr_t)text, 65535, 0 };
@@ -1139,14 +891,18 @@ static void os_drop(void) {
     g_string_free(html, TRUE); g_strfreev(lines); free(text);
 }
 static void window_event(struct wrldwin_event *ev) {
-    pointer_x = ev->x; pointer_y = ev->y;
     switch (ev->type) {
     case WRLDWIN_EV_MOTION:
-        if (curtab >= 0 && pointer_y >= content_y() && !dl_active() && menu_open < 0) page_pointer(WPE_EVENT_POINTER_MOVE, ev->x, ev->y, 0, ev->mods);
+        if (curtab >= 0 && ev->x >= 0 && ev->x < W - SB_W && ev->y >= content_y() && ev->y < content_y() + content_h())
+            page_pointer(WPE_EVENT_POINTER_MOVE, ev->x, ev->y, 0, ev->mods);
         else if (curtab >= 0) page_pointer(WPE_EVENT_POINTER_LEAVE, ev->x, ev->y, 0, ev->mods);
-        invalidate();
         break;
-    case WRLDWIN_EV_BUTTON_DOWN: page_pressed = FALSE; chrome_click(ev); break;
+    case WRLDWIN_EV_BUTTON_DOWN:
+        if (curtab >= 0 && ev->x >= 0 && ev->x < W - SB_W && ev->y >= content_y() && ev->y < content_y() + content_h()) {
+            page_pressed = TRUE; page_button = ev->code;
+            page_pointer(WPE_EVENT_POINTER_DOWN, ev->x, ev->y, ev->code, ev->mods);
+        }
+        break;
     case WRLDWIN_EV_BUTTON_UP:
         if (page_pressed) {
             page_pressed = FALSE;
@@ -1155,26 +911,18 @@ static void window_event(struct wrldwin_event *ev) {
         break;
     case WRLDWIN_EV_WHEEL: {
         WPEView *v = current_wpe();
-        if (v && ev->y >= content_y()) {
+        if (v && ev->x >= 0 && ev->x < W - SB_W && ev->y >= content_y() && ev->y < content_y() + content_h()) {
             tab_t *t = &tabs[curtab];
             double sx = t->vw > 0 ? (double)t->vw / MAX(1, W) : 1.0;
             double sy = t->vh > 0 ? (double)t->vh / MAX(1, content_h()) : 1.0;
-            /* WRLD wheel steps are positive downwards; WPE's delta_y is positive upwards. */
-            WPEEvent *e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(ev->mods), 0, -(int)ev->code, FALSE, FALSE, ev->x * sx, (ev->y - content_y()) * sy);
+            WPEEvent *e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(ev->mods), 0, -(int)ev->code,
+                                               FALSE, FALSE, ev->x * sx, (ev->y - content_y()) * sy);
             wpe_view_event(v, e); wpe_event_unref(e);
         }
         break;
     }
-    case WRLDWIN_EV_LEAVE: if (current_wpe()) page_pointer(WPE_EVENT_POINTER_LEAVE, ev->x, ev->y, 0, ev->mods); pointer_x = pointer_y = -1; invalidate(); break;
     case WRLDWIN_EV_KEY_DOWN: case WRLDWIN_EV_KEY_UP:
-        if (!handle_shortcut(ev)) {
-            if (focus_field && ev->type == WRLDWIN_EV_KEY_DOWN) {
-                if (ev->code == WRLDWIN_KEY_BACKSPACE) field_backspace(focus_field);
-                else if (ev->code == WRLDWIN_KEY_ENTER) { if (focus_field == 1) go_address(); else if (focus_field == 2) go_search(); else find_now(FALSE); }
-                else if (ev->ch >= 32 && ev->ch != 127) field_append(focus_field, ev->ch);
-                invalidate();
-            } else if (!focus_field) page_key(ev);
-        }
+        page_key(ev);
         break;
     case WRLDWIN_EV_RESIZE: {
         struct wrldwin_size sz = { MAX(320, ev->x), MAX(240, ev->y) };
@@ -1182,12 +930,12 @@ static void window_event(struct wrldwin_event *ev) {
             munmap(winpx, map_len); W = sz.width; H = sz.height; map_len = (size_t)W * H * 4;
             winpx = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, 0);
             if (winpx == MAP_FAILED) { running = 0; break; }
-            resize_views();
+            resize_views(); chrome_sync();
         }
         break;
     }
     case WRLDWIN_EV_ACTIVE:
-        if (current_wpe()) { if (ev->code && !focus_field) wpe_view_focus_in(current_wpe()); else wpe_view_focus_out(current_wpe()); }
+        if (current_wpe()) { if (ev->code) wpe_view_focus_in(current_wpe()); else wpe_view_focus_out(current_wpe()); }
         break;
     case WRLDWIN_EV_CLOSE: running = 0; break;
     case WRLDWIN_EV_DROP: os_drop(); break;
@@ -1247,22 +995,72 @@ static void apply_options(void) {
     }
     invalidate();
 }
+static void process_command(char *line) {
+    if (!line || !*line) return;
+    if (line[0] == '@') line++;
+    if (!strncmp(line, "navigate:", 9)) {
+        char *u = guess_uri(line + 9); load(current(), u); g_free(u);
+    } else if (!strncmp(line, "search:", 7)) {
+        go_search_text(line + 7);
+    } else if (!strcmp(line, "back")) do_action(A_BACK, NULL);
+    else if (!strcmp(line, "forward")) do_action(A_FORWARD, NULL);
+    else if (!strcmp(line, "reload")) do_action(A_RELOAD, NULL);
+    else if (!strcmp(line, "stop")) do_action(A_STOP, NULL);
+    else if (!strcmp(line, "home")) do_action(A_HOME, NULL);
+    else if (!strcmp(line, "newtab")) new_tab(HOME(), NULL, TRUE);
+    else if (!strcmp(line, "closetab")) { if (curtab >= 0 && curtab < ntabs) close_tab(tabs[curtab].view); }
+    else if (!strncmp(line, "closetab:", 9)) { int i = atoi(line + 9); if (i >= 0 && i < ntabs) close_tab(tabs[i].view); }
+    else if (!strncmp(line, "tab:", 4)) { select_tab(atoi(line + 4)); }
+    else if (!strcmp(line, "nexttab")) { if (ntabs > 1) select_tab((curtab + 1) % ntabs); }
+    else if (!strcmp(line, "prevtab")) { if (ntabs > 1) select_tab((curtab + ntabs - 1) % ntabs); }
+    else if (!strcmp(line, "zoomin")) zoom(1.1);
+    else if (!strcmp(line, "zoomout")) zoom(1 / 1.1);
+    else if (!strcmp(line, "zoomreset")) zoom(0);
+    else if (!strcmp(line, "mobile")) do_action(A_MOBILE, NULL);
+    else if (!strcmp(line, "clear")) do_action(A_CLEAR, NULL);
+    else if (!strcmp(line, "about")) do_action(A_ABOUT, NULL);
+    else if (!strcmp(line, "downloadpage")) do_action(A_DOWNLOAD_PAGE, NULL);
+    else if (!strncmp(line, "download:", 9)) { WebKitWebView *v = current(); if (v) webkit_web_view_download_uri(v, line + 9); }
+    else if (!strcmp(line, "findopen")) { find_open = TRUE; resize_views(); }
+    else if (!strcmp(line, "findclose")) show_find(FALSE);
+    else if (!strncmp(line, "find:", 5)) { snprintf(find_text, sizeof find_text, "%s", line + 5); find_open = TRUE; find_now(FALSE); resize_views(); }
+    else if (!strcmp(line, "findnext")) find_now(FALSE);
+    else if (!strcmp(line, "findprev")) find_now(TRUE);
+    else if (!strncmp(line, "dl:", 3)) dl_choose(atoi(line + 3));
+    else if (!strcmp(line, "dlopen")) dl_open_file();
+    else if (!strcmp(line, "dlfolder")) dl_open_folder();
+    else if (!strcmp(line, "dlclose")) dl_close_dialog();
+    else if (!strncmp(line, "scroll:", 7)) scroll_to(atoi(line + 7));
+    else if (!strncmp(line, "load:", 5)) { char *u = guess_uri(line + 5); load(current(), u); g_free(u); }
+    else if (!strcmp(line, "exit")) running = 0;
+    else if (line[0] != '@' && line[0] != 'w') { new_tab(*line ? line : HOME(), NULL, TRUE); }
+    else if (!strncmp(line, "wrld:options", 12)) { apply_options(); if (ab_on) ab_load(); set_status("Internet Options changed."); }
+    else if (!strncmp(line, "wrld:clear-data", 15)) do_action(A_CLEAR, NULL);
+    chrome_sync();
+}
 static gboolean poll_requests(gpointer d) {
     (void)d;
     if (shutting_down) return G_SOURCE_REMOVE;
     if (!request_file) return G_SOURCE_REMOVE;
     char *text = NULL; gsize len = 0;
-    if (!g_file_get_contents(request_file, &text, &len, NULL) || !len) { g_free(text); dl_tick(); return G_SOURCE_CONTINUE; }
-    g_file_set_contents(request_file, "", 0, NULL);
-    char **lines = g_strsplit(text, "\n", -1);
-    for (char **l = lines; *l; l++) {
-        if (l[1] == NULL && !**l) break;
-        g_strstrip(*l);
-        if (!strcmp(*l, "wrld:options")) { apply_options(); if (ab_on) ab_load(); set_status("Internet Options changed."); continue; }
-        if (!strcmp(*l, "wrld:clear-data")) { do_action(A_CLEAR, NULL); continue; }
-        new_tab(**l ? *l : HOME(), NULL, TRUE);
+    if (g_file_get_contents(request_file, &text, &len, NULL) && len) {
+        g_file_set_contents(request_file, "", 0, NULL);
+        char **lines = g_strsplit(text, "\n", -1);
+        for (char **l = lines; *l; l++) {
+            if (l[1] == NULL && !**l) break;
+            g_strstrip(*l);
+            if (!**l) continue;
+            if (!strcmp(*l, "wrld:options")) { apply_options(); if (ab_on) ab_load(); set_status("Internet Options changed."); continue; }
+            if (!strcmp(*l, "wrld:clear-data")) { do_action(A_CLEAR, NULL); continue; }
+            process_command(*l);
+        }
+        g_strfreev(lines);
     }
-    g_strfreev(lines); g_free(text); dl_tick(); return G_SOURCE_CONTINUE;
+    g_free(text);
+    dl_tick();
+    query_scroll();
+    chrome_sync();
+    return G_SOURCE_CONTINUE;
 }
 
 /* ---------------- startup ---------------- */
@@ -1293,7 +1091,7 @@ int main(int argc, char **argv) {
     }
     winfd = open("/dev/wrld/window", O_RDWR | O_CLOEXEC);
     if (winfd < 0) { perror("wrldweb: /dev/wrld/window"); return 1; }
-    struct wrldwin_create wc = { W, H, WRLDWIN_RESIZABLE, APP_NAME };
+    struct wrldwin_create wc = { W, H, WRLDWIN_RESIZABLE | WRLDWIN_NATIVE_CHROME, APP_NAME };
     if (ioctl(winfd, WRLDWIN_CREATE, &wc)) { perror("wrldweb: create window"); return 1; }
     map_len = (size_t)W * H * 4;
     if (!map_window()) { perror("wrldweb: mmap"); return 1; }
@@ -1387,8 +1185,7 @@ int main(int argc, char **argv) {
        web process aborts on ordinary pages (en.wikipedia.org included) under the headless
        platform. The phone user agent below is what actually gets the phone pages. */
     new_tab(start && *start ? start : HOME(), NULL, TRUE);
-    if (!start) focus_field = 1;
-    resize_views();
+    resize_views(); chrome_sync();
     g_timeout_add(250, poll_requests, NULL);
 
     GMainContext *ctx = g_main_context_default();

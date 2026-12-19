@@ -6,6 +6,8 @@
  * for a check only a person can pass), the page says so and offers both sites directly. */
 #include <libsoup/soup.h>
 
+#include "wrldweb-logo.h"
+
 #define WRLD_WEB "wrld://web?q="
 static SoupSession *web_soup;
 static char *web_proxy;                       /* the proxy the browser uses, if any */
@@ -107,10 +109,12 @@ static char *url_key(const char *u) {                         /* for spotting th
     size_t n = strlen(k); while (n && (k[n - 1] == '/')) k[--n] = 0;
     return k;
 }
+static const char web_logo_html[] = "<img class=webglobe alt=\"WRLD OS\" src=\"data:image/png;base64," WRLD_LOGO_PNG_B64 "\">";
 static const char web_style[] =
     "<style>body{margin:0;font-family:'Liberation Sans',Arial,sans-serif;color:#222;background:#fff}"
     ".top{background:linear-gradient(#0b3f78,#1f6fb8);padding:14px 20px;display:flex;align-items:center;gap:16px;border-bottom:1px solid #8fb6de}"
-    ".top a.logo{color:#fff;font-size:22px;text-decoration:none;text-shadow:0 1px 2px #0006;white-space:nowrap}"
+    ".top a.logo{color:#fff;font-size:22px;text-decoration:none;text-shadow:0 1px 2px #0006;white-space:nowrap;display:inline-flex;align-items:center}"
+    ".webglobe{width:36px;height:36px;object-fit:contain;margin-right:9px;vertical-align:middle}"
     "form{display:flex;flex:1;max-width:620px;border:1px solid #7f9db9;background:#fff}input{flex:1;border:0;padding:6px 8px;font-size:15px;outline:none}"
     "button{border:0;border-left:1px solid #7f9db9;background:linear-gradient(#fff,#cfe3f7);padding:0 14px;cursor:pointer;font-size:13px}"
     ".info{color:#666;font-size:12px;padding:10px 20px 0}.r{max-width:680px;padding:12px 20px 4px}"
@@ -126,8 +130,8 @@ static void web_finish(web_job *j) {
     parse_brave(j->page[1], b);
     GString *h = g_string_new("<!doctype html><html><head><meta charset=utf-8><title>");
     char *qe = esc(j->q);
-    g_string_append_printf(h, "%s - The WRLD Web</title>%s</head><body><div class=top><a class=logo href='wrld://web'>The WRLD Web</a>"
-                           "<form action='wrld://web'><input name=q value=\"%s\" autofocus><button>Search</button></form></div>", qe, web_style, qe);
+    g_string_append_printf(h, "%s - The WRLD Web</title>%s</head><body><div class=top><a class=logo href='wrld://web'>%sThe WRLD Web</a>"
+                           "<form action='wrld://web'><input name=q value=\"%s\" autofocus><button>Search</button></form></div>", qe, web_style, web_logo_html, qe);
     GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     int shown = 0;
     for (guint i = 0; i < MAX(a->len, b->len); i++) {
@@ -187,7 +191,7 @@ static void web_fetch(web_job *j, int which, const char *url) {
 static void wrld_web(WebKitURISchemeRequest *r, const char *q) {
     if (!q || !*q) {                                           /* The WRLD Web's own front page */
         static const char head[] = "<!doctype html><html><head><meta charset=utf-8><title>The WRLD Web</title>";
-        char *page = g_strconcat(head, web_style, "</head><body><div class=home><h1>The WRLD Web</h1>"
+        char *page = g_strconcat(head, web_style, "</head><body><div class=home><h1>", web_logo_html, "The WRLD Web</h1>"
                                  "<form action='wrld://web'><input name=q autofocus><button>Search</button></form>"
                                  "<p>Results from DuckDuckGo and Brave Search, together on one page.</p></div></body></html>", NULL);
         gsize len = strlen(page);

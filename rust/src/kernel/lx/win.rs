@@ -72,6 +72,12 @@ extern "C" {
     fn clip_text() -> *const c_char;
     fn clip_gen() -> u32;
     fn keyboard_mods() -> c_int;
+    fn wrldchrome_init(w: *mut Window);
+    fn wrldchrome_destroy(w: *mut Window);
+    fn wrldchrome_paint(w: *mut Window);
+    fn wrldchrome_mouse(w: *mut Window, ty: c_int, x: c_int, y: c_int, btn: c_int) -> c_int;
+    fn wrldchrome_key(w: *mut Window, e: *mut KeyEvent) -> c_int;
+    fn wrldchrome_set_state(w: *mut Window, p: *const c_void, len: c_int);
     static SCREEN_W: c_int;
     static SCREEN_H: c_int;
 }
@@ -88,9 +94,11 @@ const WIN_OPEN: u64 = 0x57A9;        /* char path[512] (a Linux path): THE WRLD 
 const WIN_CLIP_SET: u64 = 0x57AA;    /* struct { uint64 text; uint32 len; }: the system clipboard's text */
 const WIN_CLIP_GET: u64 = 0x57AB;    /* struct { uint64 buf; uint32 cap; uint32 gen; }: copies it, returns its length */
 const WIN_DROP_GET: u64 = 0x57AC;    /* struct { uint64 buf; uint32 cap; }: the files of the last drop, as a text/uri-list */
+const WIN_CHROME: u64 = 0x57AD;      /* struct wrldwin_chrome: native browser chrome state */
 const WS_MINIMIZED: c_int = 1; const WS_MAXIMIZED: c_int = 2;
 const WINF_RESIZABLE: u32 = 1;
 const WINF_FRAMELESS: u32 = 2;       /* the program draws its own frame; pixels with alpha 0 are see-through */
+const WINF_NATIVE_CHROME: u32 = 4;   /* the OS draws the browser chrome; the program supplies page pixels */
 const WF_RESIZABLE: c_int = 0x001;
 const WF_SKINNED: c_int = 0x200;
 const ICON_EXE: c_int = 13;
@@ -118,6 +126,9 @@ struct LxWin {
     frameless: bool,
     frames: u32,
     owner: c_int,                                    /* pid of the process that created the window */
+    browser: bool,                                   /* native WRLD OS browser chrome (WPE page pixels below it) */
+    page_down: bool,
+    chrome_key: u32,
     next: *mut LxWin,
     drop_list: *mut u8, drop_len: usize,             /* the last drop, as a text/uri-list (kmalloc) */
 }
@@ -156,7 +167,12 @@ const BG: u32 = 0xFF20_2020;
 unsafe extern "C" fn win_paint(w: *mut Window) {
     let lw = (*w).data as *mut LxWin;
     let c = (*w).surf;
-    if lw.is_null() || (*lw).fb.is_null() || (*lw).bw == 0 { gfx_clear(c, BG); return; }
+    if lw.is_null() { if !c.is_null() { gfx_clear(c, BG); } return; }
+    if (*lw).fb.is_null() || (*lw).bw == 0 {
+        if !c.is_null() { gfx_clear(c, BG); }
+        if (*lw).browser { wrldchrome_paint(w); }
+        return;
+    }
     let cw = (*c).w.min((*lw).bw);
     let ch = (*c).h.min((*lw).bh);
     let stride = (*lw).bw as u64 * 4;
@@ -185,11 +201,25 @@ unsafe extern "C" fn win_paint(w: *mut Window) {
         for i in cw..(*c).w { *dst.add(i as usize) = BG; }
     }
     for y in ch..(*c).h { for i in 0..(*c).w { *(*c).px.add(y as usize * (*c).stride as usize + i as usize) = BG; } }
+    if (*lw).browser { wrldchrome_paint(w); }
 }
 fn button(btn: c_int) -> u32 { (if btn == MB_LEFT { 1 } else if btn == MB_RIGHT { 3 } else if btn == MB_MIDDLE { 2 } else { btn }) as u32 }
 unsafe extern "C" fn win_mouse(w: *mut Window, ty: c_int, x: c_int, y: c_int, btn: c_int) {
     let lw = (*w).data as *mut LxWin;
     if lw.is_null() { return; }
+    if (*lw).browser {
+        if ty == ME_DOWN {
+            if wrldchrome_mouse(w, ty, x, y, btn) == 0 { (*lw).page_down = false; return; }
+            (*lw).page_down = true;
+        } else if ty == ME_UP {
+            if !(*lw).page_down { return; }
+            (*lw).page_down = false;
+        } else if ty == ME_DBLCLICK {
+            if wrldchrome_mouse(w, ty, x, y, btn) == 0 { return; }
+        } else if wrldchrome_mouse(w, ty, x, y, btn) == 0 {
+            return;
+        }
+    }
     /* A click made while keyboard modifiers are held reports those modifiers to the
      * page (Ctrl+click, Shift+click, ...), just as a real compositor would. */
     let mods = keyboard_mods() as u32;
@@ -205,6 +235,19 @@ unsafe extern "C" fn win_mouse(w: *mut Window, ty: c_int, x: c_int, y: c_int, bt
 unsafe extern "C" fn win_key(w: *mut Window, e: *mut KeyEvent) {
     let lw = (*w).data as *mut LxWin;
     if lw.is_null() { return; }
+    if (*lw).browser {
+        let consumed = if (*e).pressed != 0 {
+            let c = wrldchrome_key(w, e) != 0;
+            (*lw).chrome_key = if c { (*e).key as u32 } else { 0 };
+            c
+        } else {
+            let k = (*e).key as u32;
+            if (*lw).chrome_key == k && (*lw).chrome_key != 0 {
+                (*lw).chrome_key = 0; true
+            } else { wrldchrome_key(w, e) != 0 }
+        };
+        if consumed { return; }
+    }
     push(lw, if (*e).pressed != 0 { WEV_KEY_DOWN } else { WEV_KEY_UP }, 0, 0, (*e).key as u32, (*e).ch as u8 as u32, (*e).mods as u32);
 }
 /* the window became active (1) or not (0), minimized included: wrldcomp slows its frames then */
@@ -225,7 +268,11 @@ unsafe extern "C" fn win_close(w: *mut Window) -> CBool {
     push(lw, WEV_CLOSE, 0, 0, 0, 0, 0);
     0                                                    /* the program decides; it usually exits */
 }
-unsafe extern "C" fn win_destroy(w: *mut Window) { let lw = (*w).data as *mut LxWin; if !lw.is_null() { (*lw).w = null_mut(); } (*w).data = null_mut(); }
+unsafe extern "C" fn win_destroy(w: *mut Window) {
+    let lw = (*w).data as *mut LxWin;
+    if !lw.is_null() { if (*lw).browser { wrldchrome_destroy(w); } (*lw).w = null_mut(); }
+    (*w).data = null_mut();
+}
 
 /* ---- the program side ---- */
 pub unsafe fn lxwin_new() -> *mut c_void { znew::<LxWin>() as *mut c_void }
@@ -267,18 +314,22 @@ pub unsafe fn lxwin_ioctl(o: *mut c_void, cmd: u64, arg: u64, vm: *mut Uvm) -> i
             (*w).icon = ICON_EXE; (*w).min_w = 120; (*w).min_h = 80;
             let th = lx_current();
             (*lw).owner = if !th.is_null() && !(*th).proc_.is_null() { (*(*th).proc_).pid } else { 0 };
+            let mut browser = a.flags & WINF_NATIVE_CHROME != 0 || ((*lw).owner != 0 && (*lw).owner == lxwin_browser_pid);
             if (*lw).owner != 0 && (*lw).owner == lxwin_browser_pid { (*w).icon = ICON_BROWSER; (*w).min_w = 480; (*w).min_h = 320; }
             if !th.is_null() && !(*th).proc_.is_null() {
                 let exe = cstr(&(*(*th).proc_).exe);
                 let name = exe.rsplit(|&c| c == b'/').next().unwrap_or(&[]);
-                if name == b"wrldnes" { (*w).icon = ICON_WRLD_NES; }
+                if name == b"wrldweb" { browser = true; (*w).icon = ICON_BROWSER; (*w).min_w = 480; (*w).min_h = 320; }
+                else if name == b"wrldnes" { (*w).icon = ICON_WRLD_NES; }
                 else if name == b"wrldmgba" { (*w).icon = ICON_WRLD_GBA; }
                 else if name == b"wrldatari" || name == b"wrldatari2600" ||
                         name == b"wrldatari800" || name == b"wrldatari7800" { (*w).icon = ICON_WRLD_ATARI; }
                 else if name == b"wrldcoleco" { (*w).icon = ICON_WRLD_COLECO; }
             }
+            (*lw).browser = browser;
             (*lw).next = ALL_WINS; ALL_WINS = lw;
             (*lw).w = w;
+            if browser { wrldchrome_init(w); }
             wm_center(w);
             (*w).dirty = 1;
             0
@@ -353,6 +404,17 @@ pub unsafe fn lxwin_ioctl(o: *mut c_void, cmd: u64, arg: u64, vm: *mut Uvm) -> i
             let n = s.len().min(cap);
             if n > 0 && !uout(vm, a[0], s.as_ptr(), n as u64) { return -EFAULT; }
             s.len() as i64
+        }
+        WIN_CHROME => {
+            let Some(h) = uget::<[u32; 3]>(vm, arg) else { return -EFAULT };
+            if h[0] != 0x5743_4852 || h[1] != 1 || h[2] < 64 || h[2] > 8192 { return -EINVAL; }
+            let mut buf = [0u8; 8192];
+            let n = (h[2] as usize).min(buf.len());
+            if !uin(vm, buf.as_mut_ptr(), arg, n as u64) { return -EFAULT; }
+            let w = (*lw).w;
+            if w.is_null() { return -ENODEV; }
+            wrldchrome_set_state(w, buf.as_ptr() as *const c_void, n as c_int);
+            0
         }
         WIN_DROP_GET => {
             let Some(a) = uget::<[u64; 2]>(vm, arg) else { return -EFAULT };

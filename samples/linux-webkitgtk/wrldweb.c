@@ -38,29 +38,23 @@ static const struct { const char *name, *uri; } favorites[] = {
     { "BBC News", "https://www.bbc.com/news" }, { "Weather", "https://wttr.in/" },
 };
 
-/* the home page, in the style of a 2007 portal: a blue band, a search box with its verticals */
+/* the home page, in the style of a 2007 portal: the WRLD Web banner, a search box with its verticals */
+#include "wrldweb-banner.h"
 static const char *start_page =
     "<!doctype html><html><head><meta charset=utf-8><title>WRLD Home</title><style>"
     "body{margin:0;font-family:'Liberation Sans',Arial,sans-serif;background:#fff;color:#222}"
-    ".band{height:96px;background:linear-gradient(#0b3f78,#1f6fb8 55%,#0b4d93);position:relative;overflow:hidden;border-bottom:1px solid #8fb6de}"
-    ".band:after{content:'';position:absolute;left:0;right:0;bottom:0;height:30px;background:linear-gradient(#ffffff00,#ffffff55)}"
-    ".band .swoosh{position:absolute;left:30%;top:-60px;width:900px;height:220px;border-radius:50%;border-top:2px solid #ffffff40;transform:rotate(-8deg)}"
-    ".logo{position:absolute;left:22px;top:20px;display:flex;align-items:center;color:#fff;font-size:24px;text-shadow:0 1px 2px #0006}"
-    ".globe{width:46px;height:46px;border-radius:50%;margin-right:12px;background:radial-gradient(circle at 35% 30%,#bfe6ff,#3d8ee0 45%,#0b3d7a);"
-    "box-shadow:0 0 0 3px #ffffff90,0 2px 6px #0007;position:relative;overflow:hidden}"
-    ".globe:before{content:'';position:absolute;left:8px;top:12px;width:18px;height:14px;background:#5fbf3f;border-radius:50% 40% 60% 40%}"
-    ".globe:after{content:'';position:absolute;left:24px;top:26px;width:14px;height:10px;background:#5fbf3f;border-radius:40% 60% 40% 50%}"
+    ".banner{display:block;width:100%;height:auto;border-bottom:1px solid #8fb6de}"
     ".opts{text-align:right;padding:12px 20px;font-size:13px}.opts a{color:#222;text-decoration:none;margin-left:14px}"
     ".main{text-align:center;margin-top:60px}h1{font-weight:normal;font-size:30px;margin:0 0 18px}"
     "form{display:inline-flex;border:1px solid #7f9db9}input{width:360px;border:0;padding:5px 6px;font-size:15px;outline:none}"
-    "button{border:0;border-left:1px solid #7f9db9;background:linear-gradient(#fff,#cfe3f7);width:30px;cursor:pointer;display:flex;align-items:center;justify-content:center}"
+    "button{border:0;border-left:1px solid #7f9db9;background:linear-gradient(#fff,#cfe3f7);padding:0 14px;cursor:pointer;font-size:13px;color:#111}"
     ".verts{margin-top:8px;font-size:13px}.verts a{margin:0 11px;color:#2f2fa0;text-decoration:none}.verts a.on{font-weight:bold;color:#22228a}"
     ".fav{margin:46px auto 0;max-width:560px;font-size:14px;color:#333}.fav a{color:#0645ad;margin:0 8px;line-height:24px}"
     ".foot{margin-top:70px;font-size:12px;color:#888}.foot a{color:#888}</style></head><body>"
-    "<div class=band><div class=swoosh></div><div class=logo><div class=globe></div>The WRLD Home</div></div>"
+    "<img class=banner alt=\"The WRLD Web\" src=\"data:image/png;base64," WRLD_BANNER_PNG_B64 "\">"
     "<div class=opts><a href='wrld://web'>The WRLD Web</a></div>"
     "<div class=main><h1>WRLD Search</h1>"
-    "<form id=f action='wrld://web'><input name=q id=q autofocus><input type=hidden name=tbm id=t disabled><button title=Search><svg width=16 height=16 viewBox='0 0 16 16'><circle cx=6.5 cy=6.5 r=4.2 fill=#dcefff stroke=#1d4f8c stroke-width=1.8 /><path d='M9.6 9.6 14 14' stroke=#1d4f8c stroke-width=2.6 stroke-linecap=round /></svg></button></form>"
+    "<form id=f action='wrld://web'><input name=q id=q autofocus><input type=hidden name=tbm id=t disabled><button>Search</button></form>"
     "<div class=verts><a href=# class=on data-t=''>Web</a><a href=# data-t=isch>Images</a><a href=# data-t=nws>News</a><a href=# data-t=vid>Videos</a></div>"
     "<div class=fav>Favorites: <a href='https://en.wikipedia.org/'>Wikipedia</a><a href='https://www.youtube.com/'>YouTube</a>"
     "<a href='https://news.ycombinator.com/'>Hacker News</a><a href='https://www.bbc.com/news'>BBC News</a><a href='https://github.com/'>GitHub</a>"

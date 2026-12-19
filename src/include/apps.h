@@ -31,6 +31,7 @@ canvas_t *image_decode(const uint8_t *d, uint32_t n, char *err, int errcap);
 uint8_t *bmp_save(canvas_t *c, uint32_t *size);
 uint8_t *image_encode(canvas_t *c, bool png, uint32_t *len);   /* PNG (RGBA) or 32-bit BMP */                /* src/apps/system.c: a 24-bit BMP of the canvas */   /* PNG, GIF, JPEG, BMP */
 void browser_open(const char *url);             /* WebKit when it can run, else the built-in engine (webkit.c) */
+void webkit_request_line(const char *line);     /* send a command/address to the running WPE browser */
 void browser_classic_open(const char *url);     /* the built-in engine */
 void cp_theme_thumb(canvas_t *s, int x, int y, int id, int hue, bool sel);
 canvas_t *cp_theme_preview(int id, int hue, int w, int h);   /* cached; owned by Control Panel */

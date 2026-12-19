@@ -1,8 +1,9 @@
 /* The WRLD Browser on WPE WebKit (64-bit edition): browser_open() starts the
- * native WPE browser in samples/linux-wpe/wrldweb.c. WPE renders into shared
- * memory and Cairo draws the controls directly into a desktop window, with no
- * GTK or Wayland compositor. The Classic engine remains the fallback on the
- * 32-bit edition, on smaller machines, or when "browser = classic" is chosen. */
+ * native WPE browser in samples/linux-wpe/wrldweb.c. WPE renders page pixels
+ * into shared memory; the WRLD OS draws the native browser chrome
+ * (src/apps/wpechrome.c) around them, with no GTK or Wayland compositor. The
+ * Classic engine remains the fallback on the 32-bit edition, on smaller
+ * machines, or when "browser = classic" is chosen. */
 #include "kernel.h"
 #include "wm.h"
 #include "apps.h"
@@ -53,6 +54,12 @@ static void tell(const char *line) {
     vnode_t *n = vfs_resolve(WK_REQ, NULL);
     if (n && !n->dir) vfs_append_node(n, line, strlen(line));
     else vfs_write_file(WK_REQ, line, strlen(line));
+}
+void webkit_request_line(const char *line) {
+    if (!line || !*line || !running()) return;
+    char b[1400];
+    int n = snprintf(b, sizeof b, "%s\n", line);
+    if (n > 0) tell(b);
 }
 void webkit_options_changed(void) { write_options(); if (running()) tell("wrld:options\n"); }
 /* Delete Browsing History: a running browser clears its own data (WebKit's website data
@@ -120,6 +127,7 @@ static bool webkit_open(const char *url) {
 bool webkit_browser_available(char *why, int cap) { snprintf(why, cap, "WebKit needs the 64-bit edition"); return false; }
 void webkit_options_changed(void) {}
 bool webkit_clear_data(void) { return false; }
+void webkit_request_line(const char *line) { (void)line; }
 static bool webkit_open(const char *url) { (void)url; return false; }
 #endif
 

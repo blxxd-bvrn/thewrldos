@@ -26,8 +26,51 @@
 #define WRLDWIN_CLIP_SET 0x57AA  /* struct wrldwin_clip: the system clipboard's text becomes this */
 #define WRLDWIN_CLIP_GET 0x57AB  /* struct wrldwin_clip: copies the clipboard's text, returns its length */
 #define WRLDWIN_DROP_GET 0x57AC  /* struct wrldwin_clip: the files of the last drop (text/uri-list) */
+#define WRLDWIN_CHROME   0x57AD  /* struct wrldwin_chrome: native WRLD OS browser chrome state */
 #define WRLDWIN_RESIZABLE 1
 #define WRLDWIN_FRAMELESS 2      /* no system frame: the program draws its own, alpha 0 pixels are see-through */
+#define WRLDWIN_NATIVE_CHROME 4  /* the OS draws the browser chrome and the program supplies page pixels/state */
+
+/* Native WRLD OS browser chrome geometry (client pixels, below the OS menu bar). */
+#define WRLDWIN_CHROME_TOP    64   /* toolbar + tab row */
+#define WRLDWIN_CHROME_STATUS 22   /* status bar */
+#define WRLDWIN_CHROME_SB     16   /* native vertical scroll bar */
+#define WRLDWIN_CHROME_FIND   26   /* native find bar, when open */
+#define WRLDWIN_CHROME_TABS   16
+
+#define WRLDWIN_CHROME_MAGIC   0x57434852u   /* "WCHR" */
+#define WRLDWIN_CHROME_VERSION 1u
+
+/* wrldwin_chrome.flags */
+#define WRLDWIN_CF_CAN_BACK  1u
+#define WRLDWIN_CF_CAN_FWD   2u
+#define WRLDWIN_CF_LOADING   4u
+#define WRLDWIN_CF_SECURE    8u
+#define WRLDWIN_CF_LOCAL     16u
+#define WRLDWIN_CF_MOBILE    32u
+#define WRLDWIN_CF_OFFLINE   64u
+#define WRLDWIN_CF_TAB_ACTIVE 128u
+
+struct wrldwin_chrome_tab {
+    char title[96];
+    uint32_t flags;
+};
+
+struct wrldwin_chrome {
+    uint32_t magic, version, size;
+    uint32_t flags;
+    int32_t  curtab, ntabs, zoom;
+    char url[1024];
+    char status[256];
+    char hover_url[1024];
+    char title[128];
+    struct wrldwin_chrome_tab tabs[WRLDWIN_CHROME_TABS];
+    int32_t scroll_y, scroll_h, scroll_vis;
+    uint32_t dl_active, dl_asking, dl_done, dl_failed, dl_mode, dl_pct;
+    uint64_t dl_size, dl_got;
+    char dl_name[128], dl_host[128], dl_type[96], dl_dest[512], dl_error[192];
+    char find_status[128];
+};
 #define WRLDWIN_DO_MOVE 1
 #define WRLDWIN_DO_RESIZE(edges) (2 | ((edges) << 8))   /* edges: 1 left, 2 right, 4 top, 8 bottom */
 #define WRLDWIN_DO_MINIMIZE 3

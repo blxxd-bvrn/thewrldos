@@ -5,8 +5,9 @@ still missing between that and running WebKit as THE WRLD OS's browser, in the o
 have to be built.
 
 **Where it stands (December 2026):** **WPE WebKit runs a native browser.** WPE 2.54 supplies
-shared-memory frames to Cairo controls in `samples/linux-wpe/wrldweb.c`, without GTK or a Wayland
-compositor. The earlier WebKitGTK frontend remains a build-time fallback. The Linux substrate is
+page frames from `samples/linux-wpe/wrldweb.c`, and the WRLD OS draws the native browser chrome
+(`src/apps/wpechrome.c`: buttons, text boxes, menu bar, tabs, scroll bar and download dialog),
+without GTK or a Wayland compositor. The earlier WebKitGTK frontend remains a build-time fallback. The Linux substrate is
 verified inside the OS by these test programs:
 
 - the C++ runtime (glibc's `libstdc++`): exceptions, RTTI, threads, `thread_local`, iostreams,
