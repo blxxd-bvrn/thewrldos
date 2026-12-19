@@ -171,8 +171,8 @@ static void page_content(window_t *w, io_t *o, rect_t b) {
     if (ui_button(w, R(x + wd - 132, y + 74, 120, 24), "Certificates...")) { vfs_mkdir_p(CERT_DIR); explorer_open(CERT_DIR); }
     y += 120;
     draw_group(s, R(x, y, wd, 88), "Phone versions");
-    check(w, o, x + 14, y + 24, "Open social sites in their phone version", &o->mobile);
-    draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "YouTube, Facebook, X and the rest answer a phone with a lighter page. Tools, Mobile view switches any other site.", T.gray_text, 2);
+    check(w, o, x + 14, y + 24, "Open popular sites in their phone layout", &o->mobile);
+    draw_text_wrapped(s, FONT_UI, x + 14, y + 46, wd - 28, "YouTube, Facebook, X and the rest answer a phone with a lighter, narrow page. Tools > Mobile view switches any site on or off.", T.gray_text, 2);
 }
 static void page_connections(window_t *w, io_t *o, rect_t b) {
     canvas_t *s = w->surf; int x = b.x + 12, wd = b.w - 24, y = b.y + 12;

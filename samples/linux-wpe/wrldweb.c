@@ -44,6 +44,8 @@ typedef struct {
     uint32_t *pixels;
     int pw, ph;
     gboolean responsive;
+    gboolean mobile;             /* this tab is laid out as a phone page */
+    int vw, vh;                  /* logical WPE view size (CSS pixels when mobile) */
 } tab_t;
 
 static int winfd = -1, W = 960, H = 660, running = 1, dirty = 1;
@@ -63,14 +65,20 @@ static char *home_uri;
 
 /* Phone versions. YouTube, Facebook and the rest send a far lighter page to a phone than to a
  * desktop browser, and that page is the one this engine can keep up with. Internet Options turns
- * it on for the sites below; Tools > Mobile view forces it on any site and remembers that host. */
+ * it on for the sites below; Tools > Mobile view switches any site on or off and remembers that
+ * host. Mobile mode does more than change the user agent: the WPE view is laid out at a phone
+ * CSS width and scaled to the window, and the page gets touch/viewport hints, so responsive
+ * phone layouts actually receive a phone-sized viewport instead of a tiny corner of a desktop. */
 #define MOBILE_UA "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+#define MOBILE_CSS_WIDTH 412
 static const char *mobile_hosts[] = { "youtube.com", "youtu.be", "facebook.com", "fb.com", "messenger.com",
     "instagram.com", "twitter.com", "x.com", "tiktok.com", "douyin.com", "reddit.com", "pinterest.com",
-    "linkedin.com", "weibo.com", "bilibili.com", "tumblr.com", "snapchat.com", "whatsapp.com", "quora.com", NULL };
+    "linkedin.com", "weibo.com", "bilibili.com", "tumblr.com", "snapchat.com", "whatsapp.com", "quora.com",
+    "google.com", "amazon.com", "ebay.com", "twitch.tv", "spotify.com", "discord.com", "netflix.com", NULL };
 static char *default_ua;                       /* what WebKit says about itself */
 static gboolean mobile_opt = TRUE;             /* the Internet Options setting */
-static char *forced[12]; static int nforced;   /* hosts switched by hand, as bare host names */
+static char *forced[16]; static int nforced;   /* hosts switched on by hand, as bare host names */
+static char *blocked[16]; static int nblocked; /* hosts switched off by hand (even if in the list above) */
 static gboolean cli_proxy;
 static gboolean no_supported_nic;              /* the kernel found no driver for the network hardware */
 static int focus_field;                       /* 0 page, 1 address, 2 search, 3 find */
@@ -78,6 +86,8 @@ static int select_all;
 static int menu_open = -1;                    /* File Edit View Favorites Tools Help */
 static int find_open;
 static int pointer_x = -1, pointer_y = -1;
+static gboolean page_pressed;
+static guint page_button;
 static uint32_t last_button_time;
 static int last_button = -1, press_count;
 
@@ -97,6 +107,8 @@ static void set_status(const char *s) { snprintf(status_text, sizeof status_text
 
 static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean show);
 static void close_tab(WebKitWebView *v);
+static void resize_views(void);
+static gboolean wants_mobile(const char *uri);
 
 /* ---------------- phone versions ---------------- */
 /* the host of an address, in a buffer that lasts until the next call */
@@ -120,14 +132,47 @@ static gboolean host_matches(const char *host, const char *const *list) {
     }
     return FALSE;
 }
-static gboolean mobile_forced(const char *host) {
-    for (int i = 0; i < nforced; i++) if (!g_ascii_strcasecmp(forced[i], host)) return TRUE;
+/* Bare site name for a manual Mobile view choice: www./m./mobile. variants share one rule. */
+static char *host_key(const char *host) {
+    char *low = g_ascii_strdown(host ? host : "", -1), *key;
+    if (g_str_has_prefix(low, "www.")) key = g_strdup(low + 4);
+    else if (g_str_has_prefix(low, "m.")) key = g_strdup(low + 2);
+    else if (g_str_has_prefix(low, "mobile.")) key = g_strdup(low + 7);
+    else key = g_strdup(low);
+    g_free(low);
+    return key;
+}
+static gboolean rule_matches_host(const char *rule, const char *host) {
+    if (!rule || !host || !*rule || !*host) return FALSE;
+    size_t hl = strlen(host), l = strlen(rule);
+    return hl >= l && !g_ascii_strcasecmp(host + hl - l, rule) && (hl == l || host[hl - l - 1] == '.');
+}
+static gboolean host_in_rules(const char *host, char **rules, int n) {
+    for (int i = 0; i < n; i++) if (rule_matches_host(rules[i], host)) return TRUE;
     return FALSE;
 }
+static void remove_rule(char **rules, int *n, const char *host) {
+    char *key = host_key(host);
+    for (int i = 0; i < *n; ) {
+        if (!g_ascii_strcasecmp(rules[i], key)) { g_free(rules[i]); rules[i] = rules[--*n]; rules[*n] = NULL; }
+        else i++;
+    }
+    g_free(key);
+}
+static gboolean add_rule(char **rules, int *n, int cap, const char *host) {
+    char *key = host_key(host);
+    for (int i = 0; i < *n; i++) if (!g_ascii_strcasecmp(rules[i], key)) { g_free(key); return TRUE; }
+    if (*n >= cap) { g_free(key); return FALSE; }
+    rules[(*n)++] = key;
+    return TRUE;
+}
+static gboolean wants_mobile_host(const char *host) {
+    if (!host || !*host) return FALSE;
+    if (host_in_rules(host, blocked, nblocked)) return FALSE;
+    return host_in_rules(host, forced, nforced) || (mobile_opt && host_matches(host, mobile_hosts));
+}
 static gboolean wants_mobile(const char *uri) {
-    const char *h = uri_host(uri);
-    if (!*h) return FALSE;
-    return mobile_forced(h) || (mobile_opt && host_matches(h, mobile_hosts));
+    return wants_mobile_host(uri_host(uri));
 }
 /* Avoid redirect races on the mobile sites. Some still have a phone hostname; the others have
    one responsive site, so only remove their bare-domain redirect and keep using the phone UA.
@@ -167,21 +212,71 @@ static char *direct_mobile_navigation(const char *uri) {
 }
 /* the user agent is what makes a site answer with its phone pages; it belongs to the settings
    every tab shares, so it follows the page that is about to load */
-static void apply_ua(const char *uri) {
+static void apply_ua_mode(const char *uri, gboolean mobile) {
+    (void)uri;
     if (!default_ua) return;
-    const char *want = wants_mobile(uri) ? MOBILE_UA : default_ua;
+    const char *want = mobile ? MOBILE_UA : default_ua;
     const char *have = webkit_settings_get_user_agent(wsettings);
     if (!have || strcmp(have, want)) webkit_settings_set_user_agent(wsettings, want);
+}
+static void apply_ua(const char *uri) { apply_ua_mode(uri, wants_mobile(uri)); }
+static tab_t *tab_for_view(WebKitWebView *v) {
+    for (int i = 0; i < ntabs; i++) if (tabs[i].view == v) return &tabs[i];
+    return NULL;
+}
+static gboolean set_tab_mobile(WebKitWebView *v, gboolean mobile) {
+    tab_t *t = tab_for_view(v);
+    if (!t || t->mobile == mobile) return FALSE;
+    t->mobile = mobile;
+    return TRUE;
 }
 static void load(WebKitWebView *v, const char *uri) {
     if (!v) return;
     const char *dest = !uri || !*uri || !strcmp(uri, HOME_URI) ? HOME_URI : uri;
+    gboolean mobile = wants_mobile(dest);
     char *direct = direct_mobile_navigation(dest);
     if (direct) dest = direct;
-    apply_ua(dest);
+    apply_ua_mode(dest, mobile);
+    gboolean changed = set_tab_mobile(v, mobile);
+    if (v == current()) { if (changed) resize_views(); else invalidate(); }
     webkit_web_view_load_uri(v, dest);
     g_free(direct);
 }
+/* A small phone-context shim for Mobile view pages. It only runs when the mobile user agent is
+   active: sites often gate menus and players on navigator.maxTouchPoints / ontouchstart, and
+   pages without a viewport meta tag would otherwise be laid out as an oversized desktop page. */
+static const char mobile_shim_js[] =
+"(function(){\n"
+"  var ua = navigator.userAgent || '';\n"
+"  if (!/Mobile|Android|iPhone|iPad/i.test(ua)) return;\n"
+"  try { if (!navigator.maxTouchPoints) Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { configurable: true, get: function () { return 5; } }); } catch (e) {}\n"
+"  try { Object.defineProperty(Navigator.prototype, 'msMaxTouchPoints', { configurable: true, get: function () { return 5; } }); } catch (e) {}\n"
+"  try { if (!('ontouchstart' in window)) Object.defineProperty(window, 'ontouchstart', { configurable: true, writable: true, value: null }); } catch (e) {}\n"
+"  try { if (typeof window.TouchEvent === 'undefined') window.TouchEvent = function TouchEvent() {}; } catch (e) {}\n"
+"  try { if (typeof window.Touch === 'undefined') window.Touch = function Touch() {}; } catch (e) {}\n"
+"  var ensure = function () {\n"
+"    try {\n"
+"      var h = document.head; if (!h) return false;\n"
+"      if (!document.querySelector('meta[name=\"viewport\" i]')) {\n"
+"        var m = document.createElement('meta'); m.name = 'viewport';\n"
+"        m.content = 'width=device-width, initial-scale=1, viewport-fit=cover';\n"
+"        h.appendChild(m);\n"
+"      }\n"
+"      return true;\n"
+"    } catch (e) { return false; }\n"
+"  };\n"
+"  if (!ensure()) {\n"
+"    try { document.addEventListener('DOMContentLoaded', ensure, { once: true }); } catch (e) {}\n"
+"    try {\n"
+"      var d = document.documentElement;\n"
+"      if (d) {\n"
+"        var mo = new MutationObserver(function () { if (ensure()) mo.disconnect(); });\n"
+"        mo.observe(d, { childList: true, subtree: true });\n"
+"        setTimeout(function () { mo.disconnect(); }, 4000);\n"
+"      }\n"
+"    } catch (e) {}\n"
+"  }\n"
+"})();\n";
 
 /* ---------------- WPE frame delivery ---------------- */
 static void frame_rendered(WPEView *wpe, WPEBuffer *buffer, gpointer data) {
@@ -251,7 +346,15 @@ static void on_responsive(WebKitWebView *v, GParamSpec *ps, gpointer d) {
 }
 static void on_load(WebKitWebView *v, WebKitLoadEvent e, gpointer d) {
     (void)d;
-    if (v == current()) set_status(e == WEBKIT_LOAD_FINISHED ? "Done" : "Waiting for the page...");
+    const char *uri = webkit_web_view_get_uri(v);
+    if (v == current()) {
+        set_status(e == WEBKIT_LOAD_FINISHED ? "Done" : "Waiting for the page...");
+        if (e == WEBKIT_LOAD_COMMITTED || e == WEBKIT_LOAD_FINISHED) {
+            gboolean mob = wants_mobile(uri);
+            if (set_tab_mobile(v, mob)) resize_views();
+            apply_ua_mode(uri, mob);
+        }
+    } else if (e == WEBKIT_LOAD_COMMITTED || e == WEBKIT_LOAD_FINISHED) set_tab_mobile(v, wants_mobile(uri));
     invalidate();
 }
 static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, GError *err, gpointer d) {
@@ -325,7 +428,11 @@ static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPol
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
         WebKitNavigationAction *a = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(dec));
         const char *dest = webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
-        apply_ua(dest);                       /* a link to a social site asks for its phone pages */
+        if (v == current()) {
+            gboolean mob = wants_mobile(dest);
+            if (set_tab_mobile(v, mob)) resize_views();
+            apply_ua_mode(dest, mob);         /* a link to a social site asks for its phone pages */
+        }
         if (webkit_navigation_action_get_mouse_button(a) == 2) {
             new_tab(dest, v, FALSE);
             webkit_policy_decision_ignore(dec);
@@ -350,9 +457,26 @@ static void panel(cairo_t *c, rect r, unsigned top, unsigned bottom, unsigned bo
 static void button(cairo_t *c, rect r, const char *label, gboolean enabled);
 #include "wrldweb-download.h"
 
+/* Mobile view lays the page out at a phone CSS width and scales the output to fill the content
+ * area. The WPE screen scale makes the backing buffer native-resolution when the headless
+ * platform supports fractional scales; if it renders at logical size, draw_frame scales it up. */
+static double mobile_scale(void) {
+    double s = (double)MAX(1, W) / (double)MOBILE_CSS_WIDTH;
+    if (s < 1.0) s = 1.0;
+    if (s > 4.0) s = 4.0;
+    return s;
+}
 static void resize_views(void) {
+    gboolean mobile = curtab >= 0 && curtab < ntabs && tabs[curtab].mobile;
+    double scale = mobile ? mobile_scale() : 1.0;
+    int vw = mobile ? MAX(1, (int)(W / scale + 0.5)) : MAX(1, W);
+    int vh = mobile ? MAX(1, (int)(content_h() / scale + 0.5)) : MAX(1, content_h());
+    WPEScreen *screen = current_wpe() ? wpe_view_get_screen(current_wpe()) : NULL;
+    if (!screen && display && wpe_display_get_n_screens(display) > 0) screen = wpe_display_get_screen(display, 0);
+    if (screen && fabs(wpe_screen_get_scale(screen) - scale) > 0.001) wpe_screen_set_scale(screen, scale);
     for (int i = 0; i < ntabs; i++) {
-        wpe_view_resized(tabs[i].wpe, MAX(1, W), MAX(1, content_h()));
+        tabs[i].vw = vw; tabs[i].vh = vh;
+        wpe_view_resized(tabs[i].wpe, vw, vh);
         if (i == curtab && focus_field == 0) wpe_view_focus_in(tabs[i].wpe);
         else wpe_view_focus_out(tabs[i].wpe);
         if (i == curtab) wpe_view_map(tabs[i].wpe); else wpe_view_unmap(tabs[i].wpe);
@@ -365,6 +489,8 @@ static void select_tab(int i) {
     address[0] = 0;
     const char *u = webkit_web_view_get_uri(current());
     if (u && strcmp(u, HOME_URI) && strcmp(u, "about:blank")) snprintf(address, sizeof address, "%s", u);
+    set_tab_mobile(current(), wants_mobile(u));
+    apply_ua(u);
     update_title(&tabs[curtab]);
     resize_views();
 }
@@ -394,6 +520,7 @@ static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean 
     tab_t *t = &tabs[ntabs++];
     memset(t, 0, sizeof *t);
     t->view = v; t->wpe = webkit_web_view_get_wpe_view(v); t->responsive = TRUE;
+    t->mobile = wants_mobile(uri); t->vw = W; t->vh = content_h();
     g_signal_connect(t->wpe, "buffer-rendered", G_CALLBACK(frame_rendered), NULL);
     g_signal_connect(t->wpe, "buffers-changed", G_CALLBACK(on_buffers), NULL);
     g_signal_connect(v, "notify::title", G_CALLBACK(on_changed), NULL);
@@ -471,21 +598,33 @@ static void do_action(int action, const char *arg) {
     case A_FORWARD: webkit_web_view_go_forward(v); break;
     case A_HOME: load(v, HOME()); break;
     case A_STOP: webkit_web_view_stop_loading(v); break;
-    case A_RELOAD: webkit_web_view_reload(v); break;
+    case A_RELOAD: apply_ua(webkit_web_view_get_uri(v)); webkit_web_view_reload(v); break;
     case A_ZOOM_IN: zoom(1.1); break;
     case A_ZOOM_OUT: zoom(1 / 1.1); break;
     case A_ZOOM_RESET: zoom(0); break;
     case A_MOBILE: {
-        /* Tools > Mobile view: remember this host and load the page again as a phone would */
-        const char *h = uri_host(webkit_web_view_get_uri(v));
-        if (!*h) { set_status("This page has no site name to switch."); break; }
-        int at = -1;
-        for (int i = 0; i < nforced; i++) if (!g_ascii_strcasecmp(forced[i], h)) at = i;
-        if (at >= 0) { g_free(forced[at]); forced[at] = forced[nforced - 1]; forced[--nforced] = NULL; }
-        else if (nforced < (int)(sizeof forced / sizeof *forced)) forced[nforced++] = g_ascii_strdown(h, -1);
-        else { set_status("Mobile view is already on for too many sites."); break; }
-        apply_ua(webkit_web_view_get_uri(v));
-        set_status(at >= 0 ? "Mobile view is off for this site." : "Mobile view is on for this site.");
+        /* Tools > Mobile view: switch this site on or off by hand and reload it in the new mode */
+        const char *u = webkit_web_view_get_uri(v);
+        char *h = g_strdup(uri_host(u));
+        if (!*h) { g_free(h); set_status("This page has no site name to switch."); break; }
+        gboolean on = wants_mobile_host(h);
+        if (on) {
+            if (!add_rule(blocked, &nblocked, (int)(sizeof blocked / sizeof *blocked), h)) {
+                set_status("Mobile view is already off for too many sites."); g_free(h); break;
+            }
+            remove_rule(forced, &nforced, h);
+        } else {
+            if (!add_rule(forced, &nforced, (int)(sizeof forced / sizeof *forced), h)) {
+                set_status("Mobile view is already on for too many sites."); g_free(h); break;
+            }
+            remove_rule(blocked, &nblocked, h);
+        }
+        gboolean now = wants_mobile_host(h);
+        g_free(h);
+        set_tab_mobile(v, now);
+        apply_ua_mode(u, now);
+        resize_views();
+        set_status(now ? "Mobile view is on for this site." : "Mobile view is off for this site.");
         webkit_web_view_reload_bypass_cache(v);
         break;
     }
@@ -566,7 +705,7 @@ static void draw_dropdown(cairo_t *c) {
         else { label = items[i].label; action = items[i].action;
             if (action == A_MOBILE) {
                 const char *u = current() ? webkit_web_view_get_uri(current()) : NULL;
-                label = mobile_forced(uri_host(u)) ? "* Mobile view (on for this site)" : "Mobile view";
+                label = wants_mobile(u) ? "* Mobile view (on for this site)" : "Mobile view";
             } }
         int y = r.y + 3 + i * 22;
         if (!strcmp(label, "-")) { rgb(c, 0xa0a0a0, 1); cairo_set_line_width(c, 1); cairo_move_to(c, r.x + 4, y + 10.5); cairo_line_to(c, r.x + r.w - 4, y + 10.5); cairo_stroke(c); continue; }
@@ -628,7 +767,12 @@ static void draw_frame(void) {
         tab_t *t = &tabs[curtab];
         cairo_surface_t *page = cairo_image_surface_create_for_data((unsigned char *)t->pixels, CAIRO_FORMAT_ARGB32, t->pw, t->ph, t->pw * 4);
         cairo_save(c); cairo_rectangle(c, 0, cy, W, ch); cairo_clip(c);
-        cairo_set_source_surface(c, page, 0, cy); cairo_paint(c); cairo_restore(c); cairo_surface_destroy(page);
+        cairo_translate(c, 0, cy);
+        if (t->pw != W || t->ph != ch) cairo_scale(c, (double)W / MAX(1, t->pw), (double)ch / MAX(1, t->ph));
+        cairo_set_source_surface(c, page, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(c), CAIRO_FILTER_BILINEAR);
+        cairo_pattern_set_extend(cairo_get_source(c), CAIRO_EXTEND_PAD);
+        cairo_paint(c); cairo_restore(c); cairo_surface_destroy(page);
     }
     if (curtab >= 0 && !tabs[curtab].responsive) {
         panel(c, R(0, cy, W, 26), 0xffffe1, 0xffffe1, 0xaca899);
@@ -641,6 +785,7 @@ static void draw_frame(void) {
     const char *u = current() ? webkit_web_view_get_uri(current()) : NULL;
     gboolean local = !u || g_str_has_prefix(u, "file:") || g_str_has_prefix(u, "wrld:") || g_str_has_prefix(u, "about:") || strstr(u, "://localhost") || strstr(u, "://127.");
     icon_at(c, IC_GLOBE, W - 222, sy + 3, 16); text_at(c, W - 202, sy + 15, local ? "Local computer" : "Internet", 0x222222, 11, FALSE, 100);
+    if (curtab >= 0 && tabs[curtab].mobile) text_at(c, W - 140, sy + 15, "Mobile", 0x0b4f9c, 11, TRUE, 54);
     char z[24]; snprintf(z, sizeof z, "%d%%", current() ? (int)(webkit_web_view_get_zoom_level(current()) * 100 + 0.5) : 100);
     icon_at(c, IC_SEARCH, W - 82, sy + 3, 14); text_at(c, W - 64, sy + 15, z, 0x222222, 11, FALSE, 55);
     draw_dropdown(c);
@@ -681,7 +826,17 @@ static guint keyval(uint32_t code, uint32_t ch) {
 }
 static void page_pointer(WPEEventType type, int x, int y, int button, uint32_t mods) {
     WPEView *v = current_wpe(); if (!v) return;
-    double px = x, py = y - content_y();
+    tab_t *t = &tabs[curtab];
+    double sx = t->vw > 0 ? (double)t->vw / MAX(1, W) : 1.0;
+    double sy = t->vh > 0 ? (double)t->vh / MAX(1, content_h()) : 1.0;
+    double px = x * sx, py = (y - content_y()) * sy;
+    /* WPEEvent carries pressed buttons in its modifiers; WebKit ignores the click when a
+     * mousedown/mouseup arrives with no pointer button in that mask. */
+    static guint pointer_buttons;
+    guint bit = button >= 1 && button <= 3 ? (guint)(WPE_MODIFIER_POINTER_BUTTON1 << (button - 1)) : 0;
+    if (type == WPE_EVENT_POINTER_DOWN) pointer_buttons |= bit;
+    else if (type == WPE_EVENT_POINTER_UP) pointer_buttons &= ~bit;
+    WPEModifiers wmods = wpe_mods(mods) | (WPEModifiers)pointer_buttons;
     WPEEvent *e = NULL;
     if (type == WPE_EVENT_POINTER_DOWN || type == WPE_EVENT_POINTER_UP) {
         uint32_t now = monotonic_ms();
@@ -689,10 +844,14 @@ static void page_pointer(WPEEventType type, int x, int y, int button, uint32_t m
             press_count = button == last_button && now - last_button_time < 500 ? press_count + 1 : 1;
             last_button = button; last_button_time = now;
         }
-        e = wpe_event_pointer_button_new(type, v, WPE_INPUT_SOURCE_MOUSE, now, wpe_mods(mods), button, px, py, press_count);
+        /* WPE only accepts a non-zero press count on POINTER_DOWN; passing the
+         * previous count for POINTER_UP makes wpe_event_pointer_button_new()
+         * reject the event, so releases (and clicks) would never reach the page. */
+        e = wpe_event_pointer_button_new(type, v, WPE_INPUT_SOURCE_MOUSE, now, wmods, button, px, py,
+                                         type == WPE_EVENT_POINTER_DOWN ? press_count : 0);
     } else {
         static double oldx, oldy;
-        e = wpe_event_pointer_move_new(type, v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(mods), px, py, px - oldx, py - oldy);
+        e = wpe_event_pointer_move_new(type, v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wmods, px, py, px - oldx, py - oldy);
         oldx = px; oldy = py;
     }
     if (e) { wpe_view_event(v, e); wpe_event_unref(e); }
@@ -808,8 +967,13 @@ static void chrome_click(struct wrldwin_event *ev) {
         else if (x >= W - 118) { webkit_web_view_terminate_web_process(current()); webkit_web_view_reload(current()); tabs[curtab].responsive = TRUE; invalidate(); }
         return;
     }
-    focus_field = 0; resize_views();
-    if (y >= content_y()) page_pointer(WPE_EVENT_POINTER_DOWN, x, y, ev->code, ev->mods);
+    gboolean was_field = focus_field != 0;
+    focus_field = 0;
+    if (was_field && current_wpe()) wpe_view_focus_in(current_wpe());
+    if (y >= content_y()) {
+        page_pressed = TRUE; page_button = ev->code;
+        page_pointer(WPE_EVENT_POINTER_DOWN, x, y, ev->code, ev->mods);
+    }
 }
 static void os_drop(void) {
     char *text = malloc(65536); if (!text) return;
@@ -847,14 +1011,20 @@ static void window_event(struct wrldwin_event *ev) {
         else if (curtab >= 0) page_pointer(WPE_EVENT_POINTER_LEAVE, ev->x, ev->y, 0, ev->mods);
         invalidate();
         break;
-    case WRLDWIN_EV_BUTTON_DOWN: chrome_click(ev); break;
+    case WRLDWIN_EV_BUTTON_DOWN: page_pressed = FALSE; chrome_click(ev); break;
     case WRLDWIN_EV_BUTTON_UP:
-        if (focus_field == 0 && ev->y >= content_y() && !dl_active() && menu_open < 0) page_pointer(WPE_EVENT_POINTER_UP, ev->x, ev->y, ev->code, ev->mods);
+        if (page_pressed) {
+            page_pressed = FALSE;
+            page_pointer(WPE_EVENT_POINTER_UP, ev->x, ev->y, ev->code ? ev->code : page_button, ev->mods);
+        }
         break;
     case WRLDWIN_EV_WHEEL: {
         WPEView *v = current_wpe();
         if (v && ev->y >= content_y()) {
-            WPEEvent *e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(ev->mods), 0, (int)ev->code, FALSE, FALSE, ev->x, ev->y - content_y());
+            tab_t *t = &tabs[curtab];
+            double sx = t->vw > 0 ? (double)t->vw / MAX(1, W) : 1.0;
+            double sy = t->vh > 0 ? (double)t->vh / MAX(1, content_h()) : 1.0;
+            WPEEvent *e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, monotonic_ms(), wpe_mods(ev->mods), 0, (int)ev->code, FALSE, FALSE, ev->x * sx, (ev->y - content_y()) * sy);
             wpe_view_event(v, e); wpe_event_unref(e);
         }
         break;
@@ -933,7 +1103,12 @@ static void apply_options(void) {
         }
     }
     g_strfreev(lines); g_free(text);
-    apply_ua(current() ? webkit_web_view_get_uri(current()) : NULL);   /* the page follows the setting */
+    if (current()) {
+        const char *u = webkit_web_view_get_uri(current());
+        set_tab_mobile(current(), wants_mobile(u));
+        apply_ua(u);
+        resize_views();
+    }
     invalidate();
 }
 static gboolean poll_requests(gpointer d) {
@@ -1037,7 +1212,12 @@ int main(int argc, char **argv) {
     webkit_settings_set_enable_developer_extras(wsettings, FALSE);
     webkit_settings_set_enable_webgl(wsettings, FALSE);
     webkit_settings_set_enable_2d_canvas_acceleration(wsettings, FALSE);
-    ab_init(); apply_options(); dl_init();
+    ab_init();
+    WebKitUserScript *mobile_shim = webkit_user_script_new(mobile_shim_js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    webkit_user_content_manager_add_script(ucm, mobile_shim);
+    webkit_user_script_unref(mobile_shim);
+    apply_options(); dl_init();
     display = wpe_display_headless_new();
     GError *error = NULL;
     if (!display || !wpe_display_connect(display, &error)) {

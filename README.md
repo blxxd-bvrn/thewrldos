@@ -1150,6 +1150,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   History, downloads into My Documents\Downloads, cookies in the user's profile. The built-in engine is used on the 32-bit
   edition, on smaller machines, or when the Classic engine is chosen in Internet Options. The old
   WebKitGTK frontend remains available as a build-time fallback (`LX_WEBKITGTK=1 LX_WPE=0`).
+  **Mobile view** (automatic for YouTube, Facebook, X, Google, Amazon, Reddit, TikTok and other
+  phone-oriented sites when enabled in Internet Options; Tools > Mobile view switches any site on
+  or off) lays the page out at a phone-sized 412 CSS pixel viewport scaled smoothly to the
+  window, sends the mobile user agent, provides touch capability hints and a viewport meta tag,
+  and maps mouse/wheel input to the scaled page so mobile sites behave like they do on a phone.
 - **CDs, DVDs, Blu-ray discs and USB flash drives** become drive letters by themselves, as in
   Windows: CD/DVD drives on IDE, SATA (AHCI), SCSI (LSI, PVSCSI, virtio-scsi) and USB, and USB
   sticks and card readers. A disc put in, or a stick plugged in, is mounted within two seconds and

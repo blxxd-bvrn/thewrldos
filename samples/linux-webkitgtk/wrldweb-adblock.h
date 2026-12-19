@@ -144,5 +144,5 @@ static void ab_set(gboolean on) {
     ab_on = on;
     if (!ucm) return;
     if (on) { webkit_user_content_manager_add_script(ucm, ab_script); ab_load(); }
-    else { webkit_user_content_manager_remove_all_filters(ucm); webkit_user_content_manager_remove_all_scripts(ucm); ab_applied = FALSE; }
+    else { webkit_user_content_manager_remove_all_filters(ucm); if (ab_script) webkit_user_content_manager_remove_script(ucm, ab_script); ab_applied = FALSE; }
 }
