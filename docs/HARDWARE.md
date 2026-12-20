@@ -57,12 +57,20 @@ None of it has been verified on a physical machine by this project yet: a report
 
 - **Graphics:** the firmware framebuffer on any card (no resolution change after boot, except in VMs
   with a Bochs/VirtualBox/VMware adapter or a VirtIO GPU). On Intel Gen9 integrated graphics
-  (Skylake through Comet Lake, plus Apollo/Gemini Lake) the `intelgpu` bring-up driver claims the
-  adapter, maps GTTMMADR, passes the render forcewake handshake and reports the read-only RCS ring
-  state; it deliberately does not touch display/GTT/ring/3D state yet, so scanout stays on the
-  firmware framebuffer and rendering stays on the CPU. Safe mode and `video=basic` skip it.
+  (Skylake through Comet Lake, plus Apollo/Gemini Lake) the `intelgpu` driver defaults to a
+  read-only PCI/BAR0/forcewake probe. Experimental opt-in stages via the kernel command line:
+  `intelgpu=gtt` (display-safe GGTT allocation + PTE/GMADR self-test), `intelgpu=submit`
+  (minimal Gen9 execlist no-op/fence probe with bounded reset/retry), `intelgpu=display`
+  (same-mode linear primary-plane flip to a WRLD GGTT framebuffer with rollback), or
+  `intelgpu=all`. A host-tested Gen9 EU SIMD8 encoder/SM3-subset compiler exists
+  (`intelgpu_3d_eu.c`), but the 3D state/submission backend and `gpu3d_backend_t`
+  registration are still pending, and there is no full runtime modeset; rendering stays
+  on the CPU and any failed stage leaves the firmware framebuffer and WRLD Basic Display
+  in charge. Safe mode, `video=basic` and `intelgpu=off` skip it.
   Unsupported Intel generations, AMD and NVIDIA keep the CPU-rendered Basic Display path.
-  `make check-intel` runs the host mocks; physical Intel hardware validation is still required.
+  `make check-intel` runs 109 driver-mock checks plus 65 EU/SM3 compiler checks;
+  **physical Intel hardware validation is still required** before relying on any opt-in
+  stage.
 - **Sound:** Intel HD Audio, AC'97, C-Media CMI8738, Ensoniq AudioPCI, Sound Blaster 16, USB audio
   (class 1 and 2, stereo or a wider stream with the stereo mix in the first two channels). The
   class is detected from the streaming interface's protocol and cross-checked with the control

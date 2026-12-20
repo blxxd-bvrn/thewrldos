@@ -194,15 +194,24 @@ Already working, and not on the list below:
   draws (one fixed SM3 vertex program and four fixed pixel variants, with 1/w depth converted
   to SVGA3D's convention and restored on readback); unsupported fixed-function state falls
   back per draw.
-- **Bare-metal GPU bring-up:** `src/kernel/intelgpu.c` is the first physical-adapter stage
-  for Intel Gen9 integrated graphics (Skylake through Comet Lake and Gen9 LP). It matches
-  PCI IDs, maps GTTMMADR (including high 64-bit BARs on x64), runs the bounded render
-  forcewake handshake and reads the render ring registers without writing display, GTT,
-  ring or batch state. Firmware scanout, WRLD Basic Display and the CPU renderers remain
-  authoritative; an unsupported ID or failed probe leaves them untouched. Still ahead:
-  display-safe GTT allocation, execlist context and batch submission, Gen9 shader/render
-  state lowering, runtime modeset and validation on physical hardware. AMD and NVIDIA
-  have no bare-metal driver yet.
+- **Bare-metal GPU bring-up:** `src/kernel/intelgpu*.c` implements Intel Gen9 integrated
+  graphics (Skylake through Comet Lake and Gen9 LP) in opt-in stages. The default boot is
+  the safe probe: PCI ID match, GTTMMADR map (high 64-bit BARs on x64), bounded render
+  forcewake and read-only RCS ring diagnostics. `intelgpu=gtt` adds GGTT geometry,
+  display-safe reservation over active plane/cursor ranges and all-zero PTE allocation,
+  BAR2 sizing/chunk mapping and a PTE+GMADR self-test. `intelgpu=submit` adds a minimal
+  22-page Gen9 LRC, WABB, ring and batch submission through ELSP with completion-store/CSB
+  polling, bounded RCS reset and one retry before wedging. `intelgpu=display` adds a
+  read-only display guard probe and an opt-in same-mode linear primary-plane flip to a
+  WRLD-owned GGTT framebuffer with `PLANE_SURFLIVE` confirmation and rollback. All stages
+  have host mocks (`make check-intel`, 109 checks) but **no physical Intel validation**;
+  firmware scanout, WRLD Basic Display and the CPU renderers remain authoritative by
+  default and on any failure. The Gen9 EU SIMD8 encoder and SM3-subset compiler
+  (`intelgpu_3d_eu.c`) are implemented and host-tested (65 checks) for non-textured
+  VS/PS subsets, but the RCS 3D state packet encoder, persistent submission path and
+  `gpu3d_backend_t` registration are still ahead, along with full runtime modeset
+  (CDCLK/PLL/DDI/transcoder/watermarks/panel power), physical-hardware validation and
+  AMD/NVIDIA bare-metal drivers.
   - Verified on Workstation 15.0.0 build-10134415 with 3D enabled, virtual hardware **7**,
     `svga.vgpu10 = "FALSE"`, and its DX11 renderer on an RTX 3050. The modern guest-backed
     interface (tested hardware 16) is **not implemented** and falls back. This is not a
@@ -266,10 +275,13 @@ Already working, and not on the list below:
   through the host GPU, and supports runtime mode changes with a fallback to the firmware
   framebuffer. It accelerates display scanout/presentation only; on the 3D side it uses the
   bounded virgl backend above. On bare metal, the **Intel Gen9 bring-up driver**
-  (`src/kernel/intelgpu.c`) identifies Skylake-through-Comet Lake and Gen9 LP iGPUs, maps
-  GTTMMADR, runs the render forcewake handshake and reports read-only RCS ring diagnostics;
-  it does not submit GTT/ring/3D state, so firmware scanout and CPU rendering stay active.
-  GTT allocation, execlist submission, Gen9 shader/render state, runtime modeset and physical
+  (`src/kernel/intelgpu*.c`) identifies Skylake-through-Comet Lake and Gen9 LP iGPUs, maps
+  GTTMMADR, runs the render forcewake handshake and reports read-only RCS ring diagnostics
+  by default. Opt-in stages add display-safe GGTT allocation/self-test, a minimal execlist
+  submission/reset probe and a same-mode WRLD GGTT primary-plane scanout flip with rollback;
+  all remain behind `intelgpu=gtt|submit|display|all` until validated on physical hardware.
+  The Gen9 SM3/EU shader compiler and 3D state backend behind `gpu3d_backend_t`, full
+  runtime modeset (CDCLK/PLL/DDI/transcoder/watermarks/panel power), hotplug and physical
   validation remain, and NVIDIA/AMD have no bare-metal driver. There is no vsync or
   display-engine audio; the limited VMware D3D10/D3D11 offload above is separate from the
   firmware framebuffer path.

@@ -1,12 +1,13 @@
 /* Intel Gen9 (Skylake through Comet Lake, plus Gen9 LP) bare-metal bring-up.
  *
- * Stage 1 is deliberately conservative: match a supported integrated GPU by
- * PCI vendor/device/class, map the 16 MiB GTTMMADR BAR, request and release
- * the render forcewake domain, and read the render command-streamer ring
- * registers while the GT is awake. No display register, GTT PTE, ring
- * register or batch buffer is written. The firmware framebuffer keeps the
- * screen live and gpu3d still uses its CPU fallback, so a missing or
- * unresponsive GPU cannot take the display or renderers down.
+ * The default boot runs stage 1 only: match a supported integrated GPU by PCI
+ * vendor/device/class, map the 16 MiB GTTMMADR BAR, request and release the
+ * render forcewake domain, and read the render command-streamer ring registers
+ * while the GT is awake. Opt-in stages selected with intelgpu=gtt|submit|
+ * display|all run the display-safe GTT allocator/self-test, the execlist
+ * submission/reset probe and the same-mode primary-plane flip after stage 1.
+ * No display or GTT state is touched by default; failure at any stage leaves
+ * firmware scanout, WRLD Basic Display and the CPU renderers in charge.
  *
  * Register references (Intel Gen9 PRM / Linux i915):
  *   BAR0 GTTMMADR: 16 MiB; MMIO 0..2 MiB, reserved, Global GTT at +8 MiB.
@@ -16,13 +17,12 @@
  *   RING_CTL +0x3C, RING_MI_MODE +0x9C, RING_MODE_GEN7 +0x29C.
  */
 #include "kernel.h"
-#include "intelgpu.h"
+#include "bootinfo.h"
+#include "intelgpu_internal.h"
 
 #define INTEL_VENDOR               0x8086u
 #define INTEL_DISPLAY_CLASS        0x03u
-#define INTEL_BAR0_BYTES           (16u * 1024u * 1024u)   /* GTTMMADR */
-#define INTEL_GTT_OFFSET           0x00800000u
-#define INTEL_MMIO_LIMIT           INTEL_GTT_OFFSET        /* never touch the GTT half */
+#define INTEL_MMIO_LIMIT           INTEL_GTT_OFFSET        /* register half of BAR0 */
 
 #define INTEL_FORCEWAKE_RENDER     0x0A278u
 #define INTEL_FORCEWAKE_ACK_RENDER 0x00D84u
@@ -103,26 +103,69 @@ static const intel_id_t *lookup(uint16_t device) {
 #ifdef INTELGPU_HOST_TEST
 uint32_t intelgpu_test_mmio_read(uint32_t offset);
 void intelgpu_test_mmio_write(uint32_t offset, uint32_t value);
-static uint32_t mmio_read(uint32_t off) { return intelgpu_test_mmio_read(off); }
-static void mmio_write(uint32_t off, uint32_t value) { intelgpu_test_mmio_write(off, value); }
+uint32_t intelgpu_mmio_read(uint32_t off) { return intelgpu_test_mmio_read(off); }
+void intelgpu_mmio_write(uint32_t off, uint32_t value) { intelgpu_test_mmio_write(off, value); }
+uint32_t intelgpu_bar0_read32(uint32_t off) { return intelgpu_test_mmio_read(off); }
+void intelgpu_bar0_write32(uint32_t off, uint32_t value) { intelgpu_test_mmio_write(off, value); }
 #else
 static uintptr_t mmio_base;
-static uint32_t mmio_read(uint32_t off) {
+uint32_t intelgpu_mmio_read(uint32_t off) {
     return off < INTEL_MMIO_LIMIT ? *(volatile uint32_t *)(mmio_base + off) : 0xFFFFFFFFu;
 }
-static void mmio_write(uint32_t off, uint32_t value) {
+void intelgpu_mmio_write(uint32_t off, uint32_t value) {
     if (off < INTEL_MMIO_LIMIT) *(volatile uint32_t *)(mmio_base + off) = value;
 }
+uint32_t intelgpu_bar0_read32(uint32_t off) {
+    return off < INTEL_BAR0_BYTES ? *(volatile uint32_t *)(mmio_base + off) : 0xFFFFFFFFu;
+}
+void intelgpu_bar0_write32(uint32_t off, uint32_t value) {
+    if (off < INTEL_BAR0_BYTES) *(volatile uint32_t *)(mmio_base + off) = value;
+}
 #endif
+#define mmio_read  intelgpu_mmio_read
+#define mmio_write intelgpu_mmio_write
 
 static uintptr_t mapped_base;
 static uint64_t bar0_physical;
+static pci_dev_t probed_pci;
 static const intel_id_t *detected;
 static bool ready;
 static char status[192] = "not probed";
 static uint32_t reg_fw_ack_get, reg_fw_ack_put;
 static uint32_t fw_get_polls, fw_put_polls, fw_get_ms, fw_put_ms;
+static uint32_t fw_last_ack;
+static int fw_last_stage;      /* 0 = stale ack, 1 = request ack, 2 = release ack */
 static uint32_t reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail, reg_mode, reg_mi_mode;
+
+/* Boot options: intelgpu=off|probe|gtt|submit|display|3d|all (comma-separated
+ * values after '=' are accepted; default is the read-only stage-1 probe). */
+typedef struct { bool off, gtt, submit, display, d3d; } intelgpu_options_t;
+static intelgpu_options_t intelgpu_options(void) {
+    intelgpu_options_t o = { false, false, false, false, false };
+    const char *p = bootinfo.cmdline;
+    while (p && *p) {
+        while (*p == ' ' || *p == '\t') p++;
+        const char *end = p; while (*end && *end != ' ' && *end != '\t') end++;
+        size_t n = (size_t)(end - p);
+        if (n > 9 && !strncmp(p, "intelgpu=", 9)) {
+            const char *v = p + 9, *ve = end;
+            while (v < ve) {
+                const char *c = v; while (c < ve && *c != ',') c++;
+                size_t l = (size_t)(c - v);
+                if (l == 3 && !strncmp(v, "off", 3)) { o.off = true; o.gtt = o.submit = o.display = o.d3d = false; }
+                else if (l == 5 && !strncmp(v, "probe", 5)) { o.off = false; }
+                else if (l == 3 && !strncmp(v, "gtt", 3)) { o.gtt = true; }
+                else if (l == 6 && !strncmp(v, "submit", 6)) { o.gtt = o.submit = true; }
+                else if (l == 7 && !strncmp(v, "display", 7)) { o.gtt = o.display = true; }
+                else if (l == 2 && !strncmp(v, "3d", 2)) { o.gtt = o.submit = o.d3d = true; }
+                else if (l == 3 && !strncmp(v, "all", 3)) { o.gtt = o.submit = o.display = o.d3d = true; }
+                v = c < ve ? c + 1 : ve;
+            }
+        }
+        p = end;
+    }
+    return o;
+}
 
 static void set_status(const char *fmt, ...) {
     va_list ap;
@@ -144,6 +187,44 @@ bool intelgpu_match(const pci_dev_t *p) {
 
 bool intelgpu_available(void) { return ready; }
 const char *intelgpu_status(void) { return status; }
+uint16_t intelgpu_device_id(void) { return detected ? detected->device : 0; }
+const char *intelgpu_family(void) { return detected ? detected->family : "Gen9"; }
+const char *intelgpu_gt(void) { return detected ? detected->gt : ""; }
+bool intelgpu_is_lp(void) {
+    return detected && (!strcmp(detected->family, "Apollo Lake") || !strcmp(detected->family, "Gemini Lake"));
+}
+uint64_t intelgpu_bar0_physical(void) { return bar0_physical; }
+uintptr_t intelgpu_bar0_mapped(void) { return mapped_base; }
+const pci_dev_t *intelgpu_pci(void) { return detected ? &probed_pci : NULL; }
+
+bool intelgpu_stage_gtt_passed(void) { return ready && intelgpu_gtt_selftest_passed(); }
+bool intelgpu_stage_cmd_ready(void) { return ready && intelgpu_cmd_ready(); }
+bool intelgpu_stage_display_active(void) { return ready && intelgpu_display_flip_active(); }
+const char *intelgpu_stage_summary(void) {
+    static char summary[160];
+    if (!ready) return "not active";
+    bool gtt = intelgpu_stage_gtt_passed(), cmd = intelgpu_stage_cmd_ready();
+    bool disp = intelgpu_stage_display_active();
+    if (!gtt && !cmd && !disp) return "MMIO/forcewake probe only";
+    snprintf(summary, sizeof summary, "MMIO/forcewake%s%s%s",
+             gtt ? " + GTT self-test" : "", cmd ? " + RCS execlist probe" : "",
+             disp ? " + WRLD GGTT scanout" : "");
+    return summary;
+}
+const char *intelgpu_device_detail(void) {
+    static char detail[240];
+    if (!ready) return "Intel Gen9 bring-up driver is not active. Firmware scanout and CPU rendering are used.";
+    bool gtt = intelgpu_stage_gtt_passed(), cmd = intelgpu_stage_cmd_ready();
+    bool disp = intelgpu_stage_display_active();
+    if (!gtt && !cmd && !disp)
+        return "Intel Gen9 bring-up driver mapped the GPU and passed the render forcewake handshake. Firmware framebuffer scanout and CPU rendering remain active; GTT, rings and 3D commands are not submitted by default.";
+    snprintf(detail, sizeof detail,
+             "Intel Gen9 bring-up driver: %s%s%s. 3D rendering still uses the multi-core CPU fallback; full runtime modeset is not implemented.",
+             gtt ? "GTT allocation/self-test passed" : "forcewake probe only",
+             cmd ? ", RCS execlist probe passed" : "",
+             disp ? ", scanout moved to a WRLD GGTT framebuffer" : "");
+    return detail;
+}
 
 /* Poll one forcewake ack bit, bounded by both the kernel tick clock and a
  * hard iteration limit in case the timer is not running yet. A read of all
@@ -161,17 +242,57 @@ static bool fw_wait(uint32_t ack_off, bool want_set, uint32_t start, uint32_t *p
     }
 }
 
+/* Exported forcewake handshake for later stages. */
+bool intelgpu_forcewake_get(void) {
+    uint32_t polls = 0, ack = 0, start = timer_ticks();
+    fw_last_stage = 0; fw_last_ack = 0;
+    if (!mapped_base) return false;
+    if (!fw_wait(INTEL_FORCEWAKE_ACK_RENDER, false, start, &polls, &ack)) {
+        fw_last_ack = ack;
+        reg_fw_ack_put = ack;
+        return false;
+    }
+    fw_last_stage = 1;
+    start = timer_ticks();
+    mmio_write(INTEL_FORCEWAKE_RENDER, INTEL_FORCEWAKE_KERNEL);
+    if (!fw_wait(INTEL_FORCEWAKE_ACK_RENDER, true, start, &polls, &ack)) {
+        mmio_write(INTEL_FORCEWAKE_RENDER, 0);
+        fw_last_ack = ack;
+        reg_fw_ack_get = ack;
+        fw_get_polls = polls;
+        fw_get_ms = (uint32_t)(timer_ticks() - start);
+        return false;
+    }
+    reg_fw_ack_get = ack; fw_get_polls = polls; fw_get_ms = (uint32_t)(timer_ticks() - start);
+    return true;
+}
+
+bool intelgpu_forcewake_put(void) {
+    uint32_t polls = 0, ack = 0;
+    fw_last_stage = 2; fw_last_ack = 0;
+    if (!mapped_base) return false;
+    uint32_t start = timer_ticks();
+    mmio_write(INTEL_FORCEWAKE_RENDER, 0);
+    bool ok = fw_wait(INTEL_FORCEWAKE_ACK_RENDER, false, start, &polls, &ack);
+    fw_last_ack = ack;
+    reg_fw_ack_put = ack; fw_put_polls = polls; fw_put_ms = (uint32_t)(timer_ticks() - start);
+    return ok;
+}
+
 bool intelgpu_probe(const pci_dev_t *p) {
 #ifndef INTELGPU_HOST_TEST
     mmio_base = 0;
 #endif
     mapped_base = 0; bar0_physical = 0; detected = NULL; ready = false;
     status[0] = 0;
+    intelgpu_options_t opts = intelgpu_options();
+    if (opts.off) { set_status("disabled by intelgpu=off"); return false; }
     reg_fw_ack_get = reg_fw_ack_put = 0;
     fw_get_polls = fw_put_polls = fw_get_ms = fw_put_ms = 0;
     reg_ring_ctl = reg_ring_start = reg_ring_head = reg_ring_tail = reg_mode = reg_mi_mode = 0;
 
     if (!p) { set_status("no PCI device"); return false; }
+    probed_pci = *p;
     if (p->vendor != INTEL_VENDOR) { set_status("not an Intel PCI device"); return false; }
     if (p->cls != INTEL_DISPLAY_CLASS) {
         set_status("Intel 8086:%04x is not a display adapter", p->device);
@@ -200,23 +321,17 @@ bool intelgpu_probe(const pci_dev_t *p) {
     mapped_base = mapped;
 
     /* Render forcewake domain: wait out a stale kernel ack, request, confirm. */
-    uint32_t polls = 0, ack = 0, start = timer_ticks();
-    if (!fw_wait(INTEL_FORCEWAKE_ACK_RENDER, false, start, &polls, &ack)) {
-        if (ack == 0xFFFFFFFFu) set_status("%s: MMIO did not respond (read 0xFFFFFFFF)", intelgpu_name());
-        else set_status("%s: render forcewake ack did not clear (ack=%08x)", intelgpu_name(), ack);
+    if (!intelgpu_forcewake_get()) {
+        uint32_t ack = fw_last_ack;
+        if (ack == 0xFFFFFFFFu) {
+            set_status("%s: MMIO did not respond%s", intelgpu_name(), fw_last_stage ? " after forcewake request" : " (read 0xFFFFFFFF)");
+        } else if (fw_last_stage == 0) {
+            set_status("%s: render forcewake ack did not clear (ack=%08x)", intelgpu_name(), ack);
+        } else {
+            set_status("%s: render forcewake timed out (ack=%08x)", intelgpu_name(), ack);
+        }
         return false;
     }
-    start = timer_ticks();
-    mmio_write(INTEL_FORCEWAKE_RENDER, INTEL_FORCEWAKE_KERNEL);
-    if (!fw_wait(INTEL_FORCEWAKE_ACK_RENDER, true, start, &polls, &ack)) {
-        mmio_write(INTEL_FORCEWAKE_RENDER, 0);   /* only our own request was written */
-        if (ack == 0xFFFFFFFFu) set_status("%s: MMIO did not respond after forcewake request", intelgpu_name());
-        else set_status("%s: render forcewake timed out (ack=%08x)", intelgpu_name(), ack);
-        return false;
-    }
-    fw_get_polls = polls;
-    fw_get_ms = (uint32_t)(timer_ticks() - start);
-    reg_fw_ack_get = ack;
 
     /* Read-only diagnostics while the GT is awake: no ring or GTT writes. */
     reg_ring_tail = mmio_read(INTEL_RCS_RING_TAIL);
@@ -226,14 +341,8 @@ bool intelgpu_probe(const pci_dev_t *p) {
     reg_mi_mode = mmio_read(INTEL_RCS_RING_MI_MODE);
     reg_mode = mmio_read(INTEL_RCS_RING_MODE_GEN7);
 
-    start = timer_ticks();
-    polls = 0;
-    mmio_write(INTEL_FORCEWAKE_RENDER, 0);
-    bool put_ok = fw_wait(INTEL_FORCEWAKE_ACK_RENDER, false, start, &polls, &ack);
-    fw_put_polls = polls;
-    fw_put_ms = (uint32_t)(timer_ticks() - start);
-    reg_fw_ack_put = ack;
-    if (!put_ok) {
+    if (!intelgpu_forcewake_put()) {
+        uint32_t ack = reg_fw_ack_put;
         if (ack == 0xFFFFFFFFu) set_status("%s: MMIO did not respond releasing forcewake", intelgpu_name());
         else set_status("%s: render forcewake ack did not clear after release (ack=%08x)", intelgpu_name(), ack);
         return false;
@@ -244,14 +353,34 @@ bool intelgpu_probe(const pci_dev_t *p) {
     klog("intelgpu: 8086:%04x %s: BAR0 %llx mapped, render forcewake ack=%08x (%u ms, %u polls; release %u ms, %u polls), RCS ring ctl=%08x start=%08x head=%08x tail=%08x",
          p->device, intelgpu_name(), (unsigned long long)bar, reg_fw_ack_get, fw_get_ms, fw_get_polls, fw_put_ms, fw_put_polls,
          reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail);
-    klog("intelgpu: bring-up stage only: display engine, GTT entries, rings and 3D state are untouched; CPU 3D fallback active");
+    if (opts.gtt) {
+        if (intelgpu_gtt_probe(p)) {
+            (void)intelgpu_gtt_selftest();
+            klog("intelgpu: %s; %s", intelgpu_gtt_status(), intelgpu_gtt_selftest_passed() ? "selftest passed" : "selftest not passed");
+            if (opts.submit) {
+                if (intelgpu_gtt_selftest_passed()) (void)intelgpu_cmd_probe();
+                klog("intelgpu: %s", intelgpu_cmd_status());
+            }
+            if (opts.display) {
+                if (intelgpu_gtt_selftest_passed() && intelgpu_display_probe()) {
+                    (void)intelgpu_display_flip();
+                }
+                klog("intelgpu: %s", intelgpu_display_status());
+            }
+            if (opts.d3d) klog("intelgpu: Gen9 3D backend is not enabled; GPU draws keep the CPU fallback");
+        } else {
+            klog("intelgpu: %s", intelgpu_gtt_status());
+        }
+    } else {
+        klog("intelgpu: bring-up stage only: display engine, GTT entries, rings and 3D state are untouched; CPU 3D fallback active");
+    }
     return true;
 }
 
 void intelgpu_diagnostics(char *out, size_t cap) {
     if (!out || !cap) return;
     if (!detected) { snprintf(out, cap, "Intel GPU: %s\n", status); return; }
-    snprintf(out, cap,
+    int n = snprintf(out, cap,
         "Intel GPU: 8086:%04x %s (Gen9), BAR0 %llx (%s)\n"
         "Intel bring-up: render forcewake ack=%08x read %u ms/%u polls, release %u ms/%u polls\n"
         "Intel RCS ring (read-only): ctl=%08x start=%08x head=%08x tail=%08x mi_mode=%08x mode=%08x\n"
@@ -259,6 +388,19 @@ void intelgpu_diagnostics(char *out, size_t cap) {
         detected->device, intelgpu_name(), (unsigned long long)bar0_physical, mapped_base ? "GTTMMADR mapped" : "unmapped",
         reg_fw_ack_get, fw_get_ms, fw_get_polls, fw_put_ms, fw_put_polls,
         reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail, reg_mi_mode, reg_mode, status);
+    if (n < 0 || (size_t)n >= cap) return;
+    char line[320];
+    intelgpu_gtt_diagnostics(line, sizeof line);
+    n += snprintf(out + n, cap - (size_t)n, "%s", line);
+    if (n < 0 || (size_t)n >= cap) return;
+    intelgpu_display_diagnostics(line, sizeof line);
+    n += snprintf(out + n, cap - (size_t)n, "%s", line);
+    if (n < 0 || (size_t)n >= cap) return;
+    intelgpu_cmd_diagnostics(line, sizeof line);
+    n += snprintf(out + n, cap - (size_t)n, "%s", line);
+    if (n < 0 || (size_t)n >= cap) return;
+    intelgpu_3d_diagnostics(line, sizeof line);
+    snprintf(out + n, cap - (size_t)n, "%s", line);
 }
 
 const driver_t drv_intelgpu = {

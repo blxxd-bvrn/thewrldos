@@ -959,17 +959,22 @@ build64/svgatest: tools/svgatest.c src/kernel/video.c src/kernel/pci_resource.c 
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/svgatest.c src/kernel/pci_resource.c src/gui/basicfb.c
 # Intel Gen9 bring-up driver: PCI matching, BAR mapping, forcewake sequencing,
 # bounded timeouts and the "MMIO only below the GTT half" rule, all mocked.
-build64/intelgputest: tools/intelgputest.c src/kernel/intelgpu.c src/include/intelgpu.h $(wildcard src/include/*.h)
+build64/intelgputest: tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_3d.c src/include/intelgpu.h src/include/intelgpu_internal.h $(wildcard src/include/*.h)
 	@mkdir -p build64
-	$(HOSTCC) $(SHADER_HOST_FLAGS) -DINTELGPU_HOST_TEST -o $@ tools/intelgputest.c src/kernel/intelgpu.c
-check-intel: build64/intelgputest
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -DINTELGPU_HOST_TEST -o $@ tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_3d.c
+build64/intelgpu_eutest: tools/intelgpu_eutest.c src/kernel/intelgpu_3d_eu.c src/include/intelgpu_3d_eu.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/intelgpu_eutest.c src/kernel/intelgpu_3d_eu.c
+check-intel: build64/intelgputest build64/intelgpu_eutest
 	./build64/intelgputest
-check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/intelgputest
+	./build64/intelgpu_eutest
+check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/intelgputest build64/intelgpu_eutest
 	./build64/shadertest
 	./build64/d3d10test
 	./build64/shadergputest
 	./build64/svgatest
 	./build64/intelgputest
+	./build64/intelgpu_eutest
 bench-shaders: build64/shadertest
 	./build64/shadertest --bench
 build64/basicfbtest: tools/basicfbtest.c src/gui/basicfb.c src/kernel/bootinfo.c src/include/basicfb.h src/include/fbmap.h src/include/bootinfo.h
