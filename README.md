@@ -977,20 +977,23 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         xHCI use UEFI-assigned USB-controller registers above 4 GiB. Other native
         drivers retain their existing limits until ported; this is not universal
         Windows/Linux driver compatibility.
-    - **VirtIO GPU 2D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`): QEMU/KVM's
+    - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
+      `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
       framebuffer is attached as a 2D resource and scanned out by the host GPU; changed
       regions are uploaded with `TRANSFER_TO_HOST_2D` and presented with `RESOURCE_FLUSH`
       over the virtio control queue. Runtime mode changes recreate the resource and scanout;
       control-queue or allocation failure falls back to the firmware framebuffer/basic
       display path. This is an actual host-GPU display accelerator for VMs; geometry and
-      shaders still render on the CPU unless a VMware SVGA3D backend below is used (the
-      VirtIO virgl 3D command stream is not implemented).
+      shaders still render on the CPU unless a VMware SVGA3D backend below is used or the
+      host advertises `VIRTIO_GPU_F_VIRGL`, in which case the same control queue drives the
+      bounded virgl 3D backend. The VirtIO Venus/Vulkan stream is not implemented.
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
-      A native **legacy VMware SVGA3D** backend offloads eligible D3D10/D3D11 draws and
-      eligible large WRLD 3D/OpenGL/fixed-function D3D8/D3D9 draws; see the 3D section below
-      for the tested VM configuration and CPU fallbacks.
+      Native paravirtual 3D backends offload eligible D3D10/D3D11 draws and eligible large
+      WRLD 3D/OpenGL/fixed-function D3D8/D3D9 draws: legacy **VMware SVGA3D** and, through
+      VirGL/VirtIO GPU, **VirtIO GPU virgl** when the host advertises `VIRTIO_GPU_F_VIRGL`;
+      see the 3D section below for the tested configuration and CPU fallbacks.
     - Resolution changes at runtime from Control Panel > Display, with an XP-style "keep these
       settings?" countdown, and are saved in `wrld.ini`.
     - On real hardware the bootloader asks for the display's preferred 32-bit mode (a
@@ -1620,11 +1623,12 @@ device manager's job is to say what the computer has and which driver runs it.
   16 pixels. Large triangle chunks are split into row bands across the application
   processors (`smp_run`); on x86-64 four vertices are transformed together with SSE2, depth
   is cleared with SSE2, and four depths are rejected together before any texture fetch.
-  When legacy VMware SVGA3D is active, large full-target draws (at least eight triangles,
-  about one eighth of the target covered, no scissor or sub-viewport) are also lowered to
-  fixed SM3 vertex/pixel programs and rendered on the GPU in bounded batches, converting
-  the 1/w depth buffer to and from SVGA3D's 0..1 range; small draws, scissored draws,
-  unsupported state and failed GPU draws fall back per draw to the CPU. Flip 3D,
+  When a GPU backend is active (legacy VMware SVGA3D or VirtIO GPU virgl), large full-target
+  draws (at least eight triangles, about one eighth of the target covered, no scissor or
+  sub-viewport) are also lowered to fixed SM3 vertex/pixel programs and rendered on the GPU
+  in bounded batches, converting the 1/w depth buffer to and from the 0..1 GPU range; small
+  draws, scissored draws, unsupported state and failed GPU draws fall back per draw to the
+  CPU. Flip 3D,
   WRLD 3D, OpenGL 1.1 and fixed-function Direct3D 8/9 share this engine; the separate
   D3D10/D3D11 shader pipeline uses the GPU backend described below. Desktop animations
   are unchanged.
@@ -1752,11 +1756,17 @@ device manager's job is to say what the computer has and which driver runs it.
         textures, newer shader profiles, stencil, multisampling, line/point primitives, stream
         output, lower mip storage and run-time HLSL compilation (`D3D10CompileShader` /
         `D3DCompile` fail). This is a bounded implementation, not a complete DXIL validator.
-      - **Native VMware GPU backend** (`src/kernel/gpu3d.c`, `src/win32/shader_gpu.c`):
-        real SVGA3D contexts, surfaces, shader programs, indexed draws, guest-memory DMA and
-        completion fences. The shared IR lowers directly to legal legacy SM3 programs,
-        including stage-specific comparison lowering and register-read-port limits; no
-        Mesa, LLVM, FreeType, Skia or ICU runtime is introduced.
+      - **Native GPU backends** (`src/kernel/gpu3d.c` backend dispatcher,
+        `gpu3d_svga.c`, `gpu3d_virgl.c`, `src/win32/shader_gpu.c`): a small backend table
+        selects **VirtIO GPU virgl** when the VirtIO device advertises `VIRTIO_GPU_F_VIRGL`,
+        otherwise legacy **VMware SVGA3D**. The VirGL backend translates the shader_gpu/WRLD 3D
+        SM3 subset to TGSI text, creates 3D colour/depth/texture/buffer resources through
+        virtio-gpu control commands, submits a virgl state+draw command stream and copies
+        the rendered result back; unsupported SM3 operations stay on the CPU per draw. The
+        SVGA3D backend keeps real contexts, surfaces, SM3 shader programs, indexed draws,
+        guest-memory DMA and completion fences. The shared IR lowers directly to legal legacy
+        SM3 programs, including stage-specific comparison lowering and register-read-port
+        limits; no Mesa, LLVM, FreeType, Skia or ICU runtime is introduced.
         - Tested with **VMware Workstation 15.0.0 build-10134415**, accelerated 3D enabled,
           **virtual hardware version 7** (`virtualHW.version = "7"`, `mks.enable3d = "TRUE"`,
           `svga.vgpu10 = "FALSE"`). Its DX11 host renderer used an NVIDIA RTX 3050; this is
@@ -1788,6 +1798,21 @@ device manager's job is to say what the computer has and which driver runs it.
           SM5 took **1,224–1,252 vs 908–1,167 ms** (1.05–1.38x). These include synchronous
           transfers and window presentation, not just shader time, and are not comparable
           to QEMU TCG figures or a general physical-GPU performance claim.
+      - **VirtIO GPU virgl 3D** (`src/kernel/virtgpu.c`, `src/kernel/gpu3d_virgl.c`): the
+        VirtIO GPU control queue now negotiates `VIRTIO_GPU_F_VIRGL` when the host offers it
+        and carries `CTX_CREATE`, 3D resource creation/backing, `TRANSFER_TO/FROM_HOST_3D`
+        and `SUBMIT_3D`. The backend emits TGSI vertex/fragment shaders from the shader_gpu/
+        WRLD 3D SM3 subset, vertex elements, rasterizer/blend/depth state, sampler views and
+        states, and draws, with row-flipped colour/depth readback. Unsupported SM3 operations
+        or failed commands fall back per draw to the CPU. A host-side mock validated the
+        generated TGSI and virgl command stream; end-to-end pixels still require a host with
+        virglrenderer.
+      - **Still needed for GPU acceleration:** guest-backed SVGA3D objects and resident/
+        batched SVGA3D resources that avoid per-draw transfers, broader virgl shader/state
+        coverage, scissored/sub-viewport GPU draws, broader real-device validation, and native
+        physical GPU drivers. Bare-metal Intel/AMD/NVIDIA support still needs PCI/MMIO/DMA/
+        IOMMU/firmware/modeset and a per-family command-submission driver; the backend table
+        in `gpu3d.c` is the integration point.
       - `C:\Samples\d3d10cube.exe` defaults to the original SM4 assembly; `--sm5` / `--sm6`
         select genuine FXC/DXC equivalents from `samples/d3d10cube.hlsl`. `--bench` draws four
         warm-up frames followed by 120 deterministic 480x360 frames, logging the elapsed

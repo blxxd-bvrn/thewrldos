@@ -181,8 +181,11 @@ Already working, and not on the list below:
   render targets have host framebuffer tests. A fixed 120-frame x64 QEMU cube improved from
   7.97–8.12 to 12.14–13.18 FPS across two paired runs; genuine SM5/SM6 cubes and a 16-check in-OS upload /
   rejection probe also pass. There is no LLVM runtime or new external graphics dependency.
-- **First native GPU backend:** eligible D3D10 vertex/pixel draws now lower that shared IR
-  directly to legacy SM3 programs and run through VMware SVGA3D (`gpu3d.c`, `shader_gpu.c`).
+- **Native GPU backends:** eligible D3D10 vertex/pixel draws now lower that shared IR
+  directly to legacy SM3 programs and run through VMware SVGA3D (`gpu3d_svga.c`,
+  `shader_gpu.c`). A backend table (`gpu3d.c`) also selects a VirtIO GPU virgl backend
+  (`gpu3d_virgl.c`, `virtgpu.c`) that emits TGSI text and virgl state/draw commands over
+  the virtio-gpu control queue when the host advertises `VIRTIO_GPU_F_VIRGL`.
   Contexts/surfaces, GMR DMA, indexed draws, shader constants and fences are real device
   commands, not a renamed CPU renderer. Stage-legal pixel comparisons and SM3 constant/input
   read-port restrictions are tested. Unsupported hardware operations, control flow,
@@ -205,11 +208,13 @@ Already working, and not on the list below:
     tests also cover the boundary. `d3d10cube --cpu --bench` supplies a forced-CPU comparison;
     small-cube measurements show workload-specific speedups, but synchronous upload/readback
     overhead still limits performance and is not a universal speedup.
-  - **Still needed:** guest-backed SVGA3D objects, more native shader/state lowering,
-    asynchronous/resident GPU resources that avoid per-draw transfers for both the shader
-    pipeline and WRLD 3D, scissored/sub-viewport GPU draws, broader real-device validation,
-    and native physical GPU drivers. Do not equate passing shader upload or
-    completed fences alone with correct pixels or faster frames.
+  - **Still needed:** guest-backed SVGA3D objects, resident/batched SVGA3D resources that
+    avoid per-draw transfers, broader virgl shader/state lowering, scissored/sub-viewport
+    GPU draws, broader real-device validation, and native physical GPU drivers. Bare-metal
+    Intel/AMD/NVIDIA support still needs PCI/MMIO/DMA/IOMMU/firmware/modeset and a
+    per-family command-submission driver; the backend table is the integration point. Do
+    not equate passing shader upload or completed fences alone with correct pixels or
+    faster frames.
 - **Direct3D 11 subset:** `d3d11.dll` (`src/win32/d3d11.c`, `tools/gen_d3d11.py`,
   `samples/d3d11cube.c`) provides a software D3D11 device and immediate context on the same
   SM4/SM5/DXIL shader IR, rasterizer and optional SVGA3D offload as D3D10. It accepts feature

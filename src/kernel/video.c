@@ -273,7 +273,7 @@ void video_init(void) {
     }
     if (drv == DRV_NONE) klog("video: %s, firmware mode %ux%u; VRAM size unknown; CPU rendering", name, fb_info.width, fb_info.height);
     else klog("video: %s, max %ux%u, %u MB video memory", name, max_w, max_h, vram >> 20);
-    if (drv == DRV_SVGA && !boot_safe_mode) gpu3d_init();
+    if ((drv == DRV_SVGA || drv == DRV_VGPU) && !boot_safe_mode) gpu3d_init();
 }
 bool video_svga_start(void) {
     if (drv != DRV_SVGA) return false;

@@ -7,10 +7,10 @@
  * 1/w so textures stay straight in perspective, and the depth buffer keeps 1/w
  * (larger is nearer).
  *
- * Two execution paths share that pipeline. On legacy VMware SVGA3D hardware a
- * large draw is handed to the GPU in staging-bounded batches (up to 4096
- * triangles, src/kernel/gpu3d.c), with the same fixed-function maths and a
- * depth-buffer convention conversion;
+ * Two execution paths share that pipeline. On a supported GPU backend
+ * (VMware SVGA3D or VirtIO GPU virgl, src/kernel/gpu3d.c) a large draw is
+ * handed to the GPU in bounded batches (up to 4096 triangles), with the same
+ * fixed-function maths and a depth-buffer convention conversion;
  * any unsupported state or failed draw falls back here. The software rasteriser
  * is row-parallel across the application processors when the work is large
  * enough, and uses SSE2 for vertex transforms, depth clearing and four-pixel
@@ -70,7 +70,7 @@ mat4 m4_perspective(float fovy, float aspect, float n, float f) {
 static float *zbuf;
 static int zcap;
 const char *r3d_renderer(void) {
-    if (gpu3d_available()) return "WRLD 3D fixed-function (VMware SVGA3D GPU offload + multi-core CPU fallback)";
+    if (gpu3d_available()) return "WRLD 3D fixed-function (GPU offload + multi-core CPU fallback)";
     return ARCH_BITS == 64 ? "WRLD 3D software renderer (x64, SSE2, multi-core)" : "WRLD 3D software renderer (x86, x87)";
 }
 static void defaults(r3d_t *r) {

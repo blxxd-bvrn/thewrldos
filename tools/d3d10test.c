@@ -32,7 +32,7 @@ bool gpu3d_draw(const gpu3d_draw_t *d) {
     if(mock_gpu_success){d->color[0]=7;d->color[1]=11;d->color[2]=13;d->color[3]=17;return true;}
     return false;
 }
-const char *gpu3d_name(void) { return "native CPU"; }
+const char *gpu3d_name(void) { return mock_gpu_available ? "VMware SVGA3D GPU" : "native CPU"; }
 
 typedef struct { float p[4], c[4], uv[2]; } test_vertex_t;
 enum { TEST_W = 64, TEST_H = 48 };

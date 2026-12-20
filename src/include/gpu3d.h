@@ -1,6 +1,7 @@
-/* Native paravirtual 3D offload. This is not a physical NVIDIA/AMD/Intel driver.
- * A successful draw has completed GPU execution/readback; false leaves caller
- * buffers untouched so the native CPU renderer can safely retry the draw. */
+/* Native paravirtual 3D offload (VMware SVGA3D and VirtIO GPU virgl). This is
+ * not a physical NVIDIA/AMD/Intel driver. A successful draw has completed GPU
+ * execution/readback; false leaves caller buffers untouched so the native CPU
+ * renderer can safely retry the draw. */
 #ifndef GPU3D_H
 #define GPU3D_H
 #include "types.h"
@@ -43,10 +44,20 @@ typedef struct {
 /* Control Panel > Visual Effects > GPU accelerator. False keeps the SVGA3D
  * context initialized but makes every draw use the CPU renderer. */
 extern bool gpu_accel;
+typedef struct gpu3d_backend {
+    const char *name;
+    bool (*init)(void);
+    bool (*available)(void);
+    bool (*float_depth)(void);
+    uint32_t (*completed_draws)(void);
+    bool (*draw)(const gpu3d_draw_t *draw);
+} gpu3d_backend_t;
+extern const gpu3d_backend_t gpu3d_svga_backend, gpu3d_virgl_backend;
 void gpu3d_init(void);
 bool gpu3d_available(void);
 bool gpu3d_float_depth(void);
 const char *gpu3d_name(void);
+const char *gpu3d_backend_name(void);
 uint32_t gpu3d_completed_draws(void);
 bool gpu3d_draw(const gpu3d_draw_t *draw);
 

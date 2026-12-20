@@ -726,13 +726,17 @@ static void page_effects(window_t *w, cp_t *c, int ox, int oy) {
         draw_text(s, FONT_UI_BOLD, x, y, "3D and graphics acceleration", T.text); y += 26;
         if (ui_checkbox(w, x + 8, y, "Enable 3D acceleration (WRLD 3D, OpenGL and Direct3D)", &accel3d)) { wm_effects_changed(); settings_save(); }
         y += 24;
-        if (ui_checkbox(w, x + 8, y, "Enable GPU accelerator (VMware SVGA3D 3D offload)", &gpu_accel)) { settings_save(); wm_redraw_all(); }
+        if (ui_checkbox(w, x + 8, y, "Enable GPU accelerator (SVGA3D / virgl 3D offload)", &gpu_accel)) { settings_save(); wm_redraw_all(); }
         y += 26;
         const char *desc;
         if (!accel3d) desc = "3D acceleration is off: Alt+Tab switches windows directly, and 3D programs show a message instead.";
         else if (!gpu_accel) desc = "GPU accelerator off: Flip 3D, WRLD 3D, OpenGL and Direct3D 8/9/10/11 render on the multi-core CPU.";
-        else if (gpu3d_available()) desc = "On: eligible large WRLD 3D, OpenGL, Direct3D 8/9 and Direct3D 10/11 draws use the legacy VMware SVGA3D GPU; unsupported or failed draws fall back to the multi-core CPU.";
-        else desc = "GPU accelerator on, but no supported VMware SVGA3D GPU is active; rendering uses the multi-core CPU fallback.";
+        else if (gpu3d_available()) {
+            static char gb[220];
+            snprintf(gb, sizeof gb, "On: eligible large WRLD 3D, OpenGL and Direct3D 8/9/10/11 draws use %s; unsupported or failed draws fall back to the multi-core CPU.", gpu3d_name());
+            desc = gb;
+        }
+        else desc = "GPU accelerator on, but no supported VMware SVGA3D or VirtIO virgl GPU is active; rendering uses the multi-core CPU fallback.";
         y += draw_text_wrapped(s, FONT_UI, x + 30, y, width - 30, desc, W7_TEXT, 2) + 6;
         if (ui_button(w, R(x + 30, y, 150, 24), "Test 3D (WRLD 3D)")) demo3d_open();
         y += 42;

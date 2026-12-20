@@ -1,4 +1,4 @@
-/* d3d10.dll and dxgi.dll: native Direct3D 10 with optional VMware GPU offload.
+/* d3d10.dll and dxgi.dll: native Direct3D 10 with optional GPU offload (SVGA3D/virgl).
  *
  * Direct3D 10 has no fixed-function pipeline: every draw runs a vertex shader
  * and a pixel shader in compiled HLSL bytecode. The native engine accepts SM4,
@@ -371,7 +371,7 @@ static HRESULT WINAPI AdapterGetDesc(com_t *a, uint16_t *d) {
     (void)a;
     if (!d) return E_INVALIDARG;
     memset(d, 0, 128 * 2 + 16 + 3 * sizeof(uintptr_t) + 8);
-    const char *n = gpu3d_available() ? "VMware SVGA3D GPU (native CPU fallback)" : "WRLD 3D (software rasterizer)";
+    const char *n = gpu3d_available() ? gpu3d_name() : "WRLD 3D (software rasterizer)";
     for (int i = 0; n[i]; i++) d[i] = n[i];
     uintptr_t *mem = (uintptr_t *)((uint8_t *)d + 128 * 2 + 16);
     mem[2] = 256u << 20;                               /* shared system memory */
@@ -1206,7 +1206,7 @@ static const char *WINAPI D3D10GetGeometryShaderProfile(void *dev) { (void)dev; 
 /* Optional WRLD diagnostics, not new Direct3D feature levels. */
 static const char *WINAPI WRLDGetD3D10Backend(device_t *d) {
     if (!d || d->force_cpu) return "native CPU";
-    return d->last_gpu ? "VMware SVGA3D GPU" : "native CPU (fallback)";
+    return d->last_gpu ? gpu3d_name() : "native CPU (fallback)";
 }
 static void WINAPI WRLDGetD3D10DrawStats(device_t *d, uint32_t *gpu, uint32_t *cpu) {
     if (gpu) *gpu = d ? d->gpu_draws : 0;

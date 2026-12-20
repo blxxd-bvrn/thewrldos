@@ -7,8 +7,8 @@
  * canvas, so the desktop (Flip 3D) and applications use the same engine.
  * The software rasteriser splits large triangle chunks into row bands across the
  * application processors and uses SSE2 on x86-64. Eligible large draws can also
- * use the native legacy VMware SVGA3D backend (gpu3d.h); unsupported state falls
- * back per draw to the multi-core CPU path. */
+ * use the native GPU backends (gpu3d.h: VMware SVGA3D or VirtIO GPU virgl);
+ * unsupported state falls back per draw to the multi-core CPU path. */
 #ifndef R3D_H
 #define R3D_H
 #include "gfx.h"
