@@ -53,15 +53,30 @@ void kfree(void *p) { free(p); }
 void klog(const char *fmt,...) { (void)fmt; }
 void paging_set_uncached(uintptr_t p) { (void)p; }
 uintptr_t paging_map_framebuffer(uint64_t p,uint32_t n,bool *wc) { (void)n;if(wc)*wc=true;return (uintptr_t)p; }
+uintptr_t paging_map_mmio(uint64_t p,uint32_t n) { (void)n;return (uintptr_t)p; }
 void gfx_refresh_framebuffer(void) { }
 void gpu3d_init(void) { }
+bool virtgpu_match(const pci_dev_t *p) { (void)p;return false; }
+bool virtgpu_init(pci_dev_t *p,int w,int h,uintptr_t *a,uint32_t *pi,uint32_t *mw,uint32_t *mh,uint32_t *v) { (void)p;(void)w;(void)h;(void)a;(void)pi;(void)mw;(void)mh;(void)v;return false; }
+bool virtgpu_set_mode(int w,int h,uintptr_t *a,uint32_t *p) { (void)w;(void)h;(void)a;(void)p;return false; }
+void virtgpu_update(int x,int y,int w,int h) { (void)x;(void)y;(void)w;(void)h; }
+const driver_t drv_virtgpu = { "virtgpu", "stub", DC_DISPLAY, "PCI", NULL };
+static bool intel_stub_match,intel_stub_probe;
+static int intel_stub_calls;
+static const driver_t *last_claim_drv;
+bool intelgpu_match(const pci_dev_t *p) { return intel_stub_match&&p&&p->vendor==0x8086&&p->device==0x1916; }
+bool intelgpu_probe(const pci_dev_t *p) { (void)p;intel_stub_calls++;return intel_stub_probe; }
+bool intelgpu_available(void) { return false; }
+const char *intelgpu_name(void) { return "Intel Skylake GT2"; }
+const char *intelgpu_status(void) { return "stub failure"; }
+const driver_t drv_intelgpu = { "intelgpu", "stub", DC_DISPLAY, "PCI", NULL };
 int pci_list(pci_dev_t **p) { *p=test_pci;return test_pci_count; }
 uint32_t pci_cfg_read(uint8_t b,uint8_t d,uint8_t f,uint8_t o) {
     for(int i=0;i<test_pci_count;i++)if(test_pci[i].bus==b&&test_pci[i].dev==d&&test_pci[i].fn==f&&o>=0x10&&o<0x28)return test_bars[i][(o-0x10)/4];
     return 0;
 }
 void pci_cfg_write(uint8_t b,uint8_t d,uint8_t f,uint8_t o,uint32_t v) { (void)b;(void)d;(void)f;(void)o;(void)v;config_writes++; }
-void dev_claim(const pci_dev_t *p,const driver_t *d,const char *n) { (void)p;(void)d;(void)n;claims++; }
+void dev_claim(const pci_dev_t *p,const driver_t *d,const char *n) { (void)p;(void)n;last_claim_drv=d;claims++; }
 fb_info_t fb_info;
 bootinfo_t bootinfo;
 bool boot_safe_mode;
@@ -76,6 +91,34 @@ static void reset(void) {
     now=selected=nseen=kicks=0;consume=ack_fences=true;
     drv=DRV_SVGA;max_w=2560;max_h=1600;vram=16u<<20;
     test_pci_count=config_writes=claims=0;memset(test_bars,0,sizeof test_bars);memset(test_pci,0,sizeof test_pci);memset(&bootinfo,0,sizeof bootinfo);
+    intel_stub_match=intel_stub_probe=false;intel_stub_calls=0;last_claim_drv=NULL;boot_safe_mode=false;
+}
+static void intel_selection(void) {
+    reset();test_pci_count=1;
+    test_pci[0]=(pci_dev_t){.bus=0,.dev=2,.fn=0,.cls=3,.vendor=0x8086,.device=0x1916};
+    fb_info.width=1920;fb_info.height=1080;bootinfo.is_efi=true;
+    intel_stub_match=intel_stub_probe=true;drv=DRV_NONE;
+    video_init();
+    check("Gen9 bring-up claims the boot display adapter",claims==1&&last_claim_drv==&drv_intelgpu&&intel_stub_calls==1);
+    check("Gen9 bring-up keeps firmware scanout and fixed mode",drv==DRV_NONE&&!video_can_set_mode()&&strstr(video_driver_name(),"Intel Skylake GT2"));
+    reset();test_pci_count=1;
+    test_pci[0]=(pci_dev_t){.bus=0,.dev=2,.fn=0,.cls=3,.vendor=0x8086,.device=0x1916};
+    fb_info.width=1920;fb_info.height=1080;bootinfo.is_efi=true;
+    intel_stub_match=true;intel_stub_probe=false;drv=DRV_NONE;
+    video_init();
+    check("failed Gen9 probe falls back to Basic Display",claims==1&&last_claim_drv==&drv_basic_display&&intel_stub_calls==1&&strstr(video_driver_name(),"WRLD Basic Display Driver"));
+    reset();test_pci_count=1;
+    test_pci[0]=(pci_dev_t){.bus=0,.dev=2,.fn=0,.cls=3,.vendor=0x8086,.device=0x1916};
+    fb_info.width=1920;fb_info.height=1080;bootinfo.is_efi=true;
+    intel_stub_match=intel_stub_probe=true;boot_safe_mode=true;drv=DRV_NONE;
+    video_init();
+    check("safe mode skips the Gen9 probe",intel_stub_calls==0&&claims==1&&last_claim_drv==&drv_basic_display);
+    reset();test_pci_count=1;
+    test_pci[0]=(pci_dev_t){.bus=0,.dev=2,.fn=0,.cls=3,.vendor=0x8086,.device=0x1916};
+    fb_info.width=1920;fb_info.height=1080;bootinfo.is_efi=true;bootinfo.cmdline="video=basic";
+    intel_stub_match=intel_stub_probe=true;drv=DRV_NONE;
+    video_init();
+    check("basic recovery skips the Gen9 probe",intel_stub_calls==0&&claims==1&&last_claim_drv==&drv_basic_display);
 }
 static void display_selection(void) {
     reset();test_pci_count=2;
@@ -98,7 +141,7 @@ static void display_selection(void) {
     bootinfo.cmdline="basicdisplay";check("basic recovery alias",basic_requested());
     bootinfo.cmdline="xvideo=basic video=basic2";check("recovery requires whole token",!basic_requested());
     bootinfo.cmdline="video=basic";drv=DRV_NONE;svga_on=false;bootinfo.is_efi=true;
-    video_init();check("forced Basic Display never initializes another GPU",drv==DRV_NONE&&config_writes==0&&!svga_on);
+    video_init();check("forced Basic Display never initializes another GPU",drv==DRV_NONE&&config_writes==0&&!svga_on&&intel_stub_calls==0);
     check("firmware fallback reports driver and fixed mode",strstr(video_driver_name(),"WRLD Basic Display Driver")&&!video_can_set_mode());
 }
 int main(void) {
@@ -136,6 +179,7 @@ int main(void) {
     reset();svga_caps=0;video_svga_cpu_fallback();check("legacy devices do not receive TRACES writes",writes[45]==0);
     svga_caps=0x00200000u;video_svga_cpu_fallback();check("advertised trace fallback enabled",writes[45]==1&&registers[45]==1);
     display_selection();
+    intel_selection();
     printf("SVGA transport tests: %s (%d checks)\n",failures?"FAILED":"passed",checks);
     return failures?1:0;
 }

@@ -13,7 +13,7 @@
 #include "usb.h"
 #include "bootinfo.h"
 #include "wm.h"
-extern const driver_t drv_basic_display;
+extern const driver_t drv_basic_display, drv_intelgpu;
 
 /* ---------------- the driver list ---------------- */
 extern const driver_t *const drivers_start[], *const drivers_end[];   /* collected by the linker script */
@@ -152,7 +152,9 @@ static void scan_pci(void) {
         int c = claim_find(p);
         if (c >= 0) {
             add(claims[c].drv->cls, DS_WORKING, claims[c].drv, hwid, claims[c].name, loc,
-                claims[c].drv == &drv_basic_display ? "Firmware framebuffer is working. CPU rendering; vendor GPU acceleration and mode changes are unavailable." : "This device is working properly.");
+                claims[c].drv == &drv_basic_display ? "Firmware framebuffer is working. CPU rendering; vendor GPU acceleration and mode changes are unavailable." :
+                claims[c].drv == &drv_intelgpu ? "Intel Gen9 bring-up driver mapped the GPU and passed the render forcewake handshake. Firmware framebuffer scanout and CPU rendering remain active; GTT, rings and 3D commands are not submitted yet." :
+                "This device is working properly.");
             continue;
         }
         const driver_t *m = NULL;

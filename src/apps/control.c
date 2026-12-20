@@ -11,6 +11,7 @@
 #include "audio.h"
 #include "tts.h"
 #include "gpu3d.h"
+#include "intelgpu.h"
 
 static void cp_refresh_theme(void *arg);
 
@@ -736,6 +737,7 @@ static void page_effects(window_t *w, cp_t *c, int ox, int oy) {
             snprintf(gb, sizeof gb, "On: eligible large WRLD 3D, OpenGL and Direct3D 8/9/10/11 draws use %s; unsupported or failed draws fall back to the multi-core CPU.", gpu3d_name());
             desc = gb;
         }
+        else if (intelgpu_available()) desc = "GPU accelerator on: the Intel Gen9 bring-up driver mapped the GPU and passed the render forcewake handshake, but 3D command submission is not implemented yet; rendering uses the multi-core CPU fallback.";
         else desc = "GPU accelerator on, but no supported VMware SVGA3D or VirtIO virgl GPU is active; rendering uses the multi-core CPU fallback.";
         y += draw_text_wrapped(s, FONT_UI, x + 30, y, width - 30, desc, W7_TEXT, 2) + 6;
         if (ui_button(w, R(x + 30, y, 150, 24), "Test 3D (WRLD 3D)")) demo3d_open();

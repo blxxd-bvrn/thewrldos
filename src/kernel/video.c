@@ -14,6 +14,7 @@
 #include "bootinfo.h"
 #include "basicfb.h"
 #include "virtgpu.h"
+#include "intelgpu.h"
 
 bool video_boot_framebuffer(void) {
     basicfb_mode_t m = { bootinfo.fb_width, bootinfo.fb_height, bootinfo.fb_pitch, bootinfo.fb_bpp,
@@ -267,9 +268,30 @@ void video_init(void) {
         }
     }
     if (drv == DRV_NONE) {
-        snprintf(name, sizeof name, "WRLD Basic Display Driver (%s)", bootinfo.is_efi ? "UEFI GOP" : "VESA");
-        if (boot) { char nm[96]; snprintf(nm, sizeof nm, "WRLD Basic Display (%04x:%04x, %ux%u)", boot->vendor, boot->device, fb_info.width, fb_info.height); dev_claim(boot, &drv_basic_display, nm); }
-        klog("basicdisplay: %s; firmware mode retained, no vendor GPU register writes", basic ? "explicit recovery selection" : "automatic firmware fallback");
+        bool intel = false;
+        /* On an Intel Gen9 laptop/desktop the firmware framebuffer stays live;
+         * the bring-up driver only maps GTTMMADR and exercises render
+         * forcewake, so the display and CPU renderers never depend on it. */
+        if (boot && !basic && !boot_safe_mode && intelgpu_match(boot)) {
+            if (intelgpu_probe(boot)) {
+                char nm[96];
+                snprintf(nm, sizeof nm, "%s graphics (Gen9 bring-up)", intelgpu_name());
+                dev_claim(boot, &drv_intelgpu, nm);
+                snprintf(name, sizeof name, "WRLD Basic Display + %s (bring-up)", intelgpu_name());
+                intel = true;
+            } else {
+                klog("intelgpu: %s; retaining WRLD Basic Display and CPU rendering", intelgpu_status());
+            }
+        } else if (boot && !basic && boot_safe_mode && intelgpu_match(boot)) {
+            klog("intelgpu: skipped in safe mode; firmware output and CPU rendering");
+        }
+        if (!intel) {
+            snprintf(name, sizeof name, "WRLD Basic Display Driver (%s)", bootinfo.is_efi ? "UEFI GOP" : "VESA");
+            if (boot) { char nm[96]; snprintf(nm, sizeof nm, "WRLD Basic Display (%04x:%04x, %ux%u)", boot->vendor, boot->device, fb_info.width, fb_info.height); dev_claim(boot, &drv_basic_display, nm); }
+            klog("basicdisplay: %s; firmware mode retained, no vendor GPU register writes", basic ? "explicit recovery selection" : "automatic firmware fallback");
+        } else {
+            klog("basicdisplay: firmware mode retained; Intel Gen9 bring-up owns MMIO/forcewake, scanout and CPU rendering stay active");
+        }
     }
     if (drv == DRV_NONE) klog("video: %s, firmware mode %ux%u; VRAM size unknown; CPU rendering", name, fb_info.width, fb_info.height);
     else klog("video: %s, max %ux%u, %u MB video memory", name, max_w, max_h, vram >> 20);

@@ -194,6 +194,15 @@ Already working, and not on the list below:
   draws (one fixed SM3 vertex program and four fixed pixel variants, with 1/w depth converted
   to SVGA3D's convention and restored on readback); unsupported fixed-function state falls
   back per draw.
+- **Bare-metal GPU bring-up:** `src/kernel/intelgpu.c` is the first physical-adapter stage
+  for Intel Gen9 integrated graphics (Skylake through Comet Lake and Gen9 LP). It matches
+  PCI IDs, maps GTTMMADR (including high 64-bit BARs on x64), runs the bounded render
+  forcewake handshake and reads the render ring registers without writing display, GTT,
+  ring or batch state. Firmware scanout, WRLD Basic Display and the CPU renderers remain
+  authoritative; an unsupported ID or failed probe leaves them untouched. Still ahead:
+  display-safe GTT allocation, execlist context and batch submission, Gen9 shader/render
+  state lowering, runtime modeset and validation on physical hardware. AMD and NVIDIA
+  have no bare-metal driver yet.
   - Verified on Workstation 15.0.0 build-10134415 with 3D enabled, virtual hardware **7**,
     `svga.vgpu10 = "FALSE"`, and its DX11 renderer on an RTX 3050. The modern guest-backed
     interface (tested hardware 16) is **not implemented** and falls back. This is not a
@@ -255,10 +264,15 @@ Already working, and not on the list below:
   **VirtIO GPU 2D acceleration** (`src/kernel/virtgpu.c`, `virtgpu`) attaches a guest-RAM 2D
   resource to QEMU/KVM's virtio-gpu/virtio-vga, transfers damaged regions and flushes scanouts
   through the host GPU, and supports runtime mode changes with a fallback to the firmware
-  framebuffer. It accelerates display scanout/presentation only; the virtio virgl 3D command
-  stream and physical NVIDIA/AMD/Intel GPU drivers are still missing. There is no physical
-  NVIDIA/AMD/Intel GPU driver, vsync or display-engine audio; the limited VMware D3D10/D3D11
-  offload above is separate from the firmware framebuffer path.
+  framebuffer. It accelerates display scanout/presentation only; on the 3D side it uses the
+  bounded virgl backend above. On bare metal, the **Intel Gen9 bring-up driver**
+  (`src/kernel/intelgpu.c`) identifies Skylake-through-Comet Lake and Gen9 LP iGPUs, maps
+  GTTMMADR, runs the render forcewake handshake and reports read-only RCS ring diagnostics;
+  it does not submit GTT/ring/3D state, so firmware scanout and CPU rendering stay active.
+  GTT allocation, execlist submission, Gen9 shader/render state, runtime modeset and physical
+  validation remain, and NVIDIA/AMD have no bare-metal driver. There is no vsync or
+  display-engine audio; the limited VMware D3D10/D3D11 offload above is separate from the
+  firmware framebuffer path.
 - PNG/JPEG/GIF/BMP, the native SVG subset and MP3/WAV audio are present. WebP, video decoding
   and a complete SVG implementation are still missing.
 - Display audio (HDMI/DP) is prepared on the HDA codec side (digital converter,

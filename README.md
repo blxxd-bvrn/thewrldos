@@ -977,6 +977,24 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         xHCI use UEFI-assigned USB-controller registers above 4 GiB. Other native
         drivers retain their existing limits until ported; this is not universal
         Windows/Linux driver compatibility.
+    - **Intel Gen9 bring-up driver** (`intelgpu`, `src/kernel/intelgpu.c`,
+      `src/include/intelgpu.h`): the first bare-metal physical-GPU step — an optional vendor
+      backend alongside the universal Basic Display fallback in the WRLD Basic GPU approach.
+      It claims supported Intel integrated graphics from Skylake through Comet Lake (including Whiskey Lake,
+      Amber Lake and Gen9 LP Apollo/Gemini Lake) by PCI ID, maps the 16 MiB GTTMMADR BAR0
+      (including 64-bit BARs above 4 GiB on x64), performs the bounded render-forcewake
+      handshake (`FORCEWAKE_RENDER_GEN9`/`FORCEWAKE_ACK_RENDER_GEN9`) and reads the render
+      ring-control/head/tail registers for diagnostics while the GT is awake. It writes **no**
+      display, GTT PTE, ring or batch registers: the firmware framebuffer stays live, WRLD
+      Basic Display remains the scanout path, and WRLD 3D/OpenGL/Direct3D stay on the CPU.
+      Unsupported IDs, a missing/unmappable BAR, all-ones MMIO or a forcewake timeout fall
+      back to Basic Display; safe mode and `video=basic` skip the probe entirely. Device
+      Manager shows the driver and its limited scope, and `display` prints the BAR,
+      forcewake and read-only RCS diagnostics. This is **not yet a 3D or modeset driver**:
+      GTT allocation, execlist command submission, Gen9 shader/render state and physical
+      hardware validation are still needed before it can accelerate rendering. Host-side
+      mocks cover PCI matching, BAR mapping, forcewake sequencing, timeouts and the
+      never-touch-the-GTT rule (`make check-intel`). See [Intel GPU bring-up](docs/INTEL_GPU.md).
     - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
       `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
@@ -999,9 +1017,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
     - On real hardware the bootloader asks for the display's preferred 32-bit mode (a
       1920x1080x32-through-1024x768x32 list, then `auto`) and the kernel marks the framebuffer
       write-combining, so a real GPU gets a native-resolution, faster surface; a 24-bit boot mode
-      is converted too. A physical NVIDIA/AMD/Intel **GPU-engine** driver is not included;
-      WRLD Basic Display uses the GRUB/UEFI framebuffer instead, and the display-engine
-      half of HDMI audio still needs such a driver.
+      is converted too. The Intel Gen9 bring-up driver above maps MMIO and forcewake but is
+      not yet a **GPU-engine** driver; NVIDIA and AMD have no driver, WRLD Basic Display uses
+      the GRUB/UEFI framebuffer for scanout, and the display-engine half of HDMI audio still
+      needs a full GPU display driver.
   - **Sound (`audio.c`):**
     - **Intel HD Audio:** CORB/RIRB codec commands, and a search for the output path from the
       DAC to the speaker or headphone pins. Every codec on the link and every audio function
@@ -1810,9 +1829,13 @@ device manager's job is to say what the computer has and which driver runs it.
       - **Still needed for GPU acceleration:** guest-backed SVGA3D objects and resident/
         batched SVGA3D resources that avoid per-draw transfers, broader virgl shader/state
         coverage, scissored/sub-viewport GPU draws, broader real-device validation, and native
-        physical GPU drivers. Bare-metal Intel/AMD/NVIDIA support still needs PCI/MMIO/DMA/
-        IOMMU/firmware/modeset and a per-family command-submission driver; the backend table
-        in `gpu3d.c` is the integration point.
+        physical GPU drivers. The **Intel Gen9 bring-up driver** (`src/kernel/intelgpu.c`)
+        starts the bare-metal path with PCI identification, GTTMMADR mapping, render forcewake
+        and read-only RCS ring diagnostics; it intentionally leaves firmware scanout and CPU
+        rendering active. Next are display-safe GTT allocation, execlist context/command
+        submission, a Gen9 shader/render-state lowering and physical-hardware validation.
+        AMD and NVIDIA still need their own PCI/MMIO/DMA/IOMMU/firmware/modeset and
+        command-submission drivers; the backend table in `gpu3d.c` is the integration point.
       - `C:\Samples\d3d10cube.exe` defaults to the original SM4 assembly; `--sm5` / `--sm6`
         select genuine FXC/DXC equivalents from `samples/d3d10cube.hlsl`. `--bench` draws four
         warm-up frames followed by 120 deterministic 480x360 frames, logging the elapsed
