@@ -320,8 +320,8 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   - `hello.exe`, a Win32 console program;
   - `winhello.exe`, a Win32 GUI program;
   - `wsget.exe`, a Windows sockets program that fetches a web page (`wsget example.com`);
-  - `glcube.exe`, `d3dcube.exe` and `d3d10cube.exe`, spinning cubes drawn through OpenGL,
-    Direct3D 9 and Direct3D 10 (3D acceleration must be on);
+  - `glcube.exe`, `d3dcube.exe`, `d3d10cube.exe` and `d3d11cube.exe`, spinning cubes drawn
+    through OpenGL, Direct3D 9, Direct3D 10 and the Direct3D 11 subset (3D acceleration must be on);
   - `dxdemo.exe`, a textured cube through Direct3D 8 that turns with the arrow keys or a
     mouse drag through DirectInput 8 and plays a tone through DirectSound on Space;
   - `demo.sh`, a shell script;
@@ -444,14 +444,16 @@ double-click one, or run it from the Run box or the Command Prompt. Try the 32-b
   `OPENFILENAME`, the C runtime's `_iob`, argv and environment, 32-bit `time_t` functions,
   `setjmp`/`longjmp`, and the variable arguments of the `printf`/`scanf` families.
   `IsWow64Process` says yes; `PROCESSOR_ARCHITECTURE` is `x86`, `PROCESSOR_ARCHITEW6432` is `AMD64`.
-- **DirectX:** Direct3D 8, 9 and 10, DXGI, DirectInput 8 and DirectSound work for 32-bit
-  programs (`d3dcube.exe`, `d3d10cube.exe` and `dxdemo.exe` in `C:\Samples\x86`). Their objects
-  are the same ones 64-bit programs get, but with a 32-bit method table: each method goes through
-  a stub like any other call, and the methods whose structures hold pointers or window handles
-  are translated (`D3DPRESENT_PARAMETERS`, `D3DLOCKED_RECT`, `DXGI_SWAP_CHAIN_DESC`,
-  `D3D10_SUBRESOURCE_DATA`, `D3D10_INPUT_ELEMENT_DESC`, `D3D10_MAPPED_TEXTURE2D`, the arrays of
-  buffers, views and samplers, `DIDATAFORMAT`, `DSBUFFERDESC`, `DSBPOSITIONNOTIFY`), as are the
-  enumeration callbacks.
+- **DirectX:** Direct3D 8, 9, 10 and the Direct3D 11 subset, DXGI, DirectInput 8 and DirectSound
+  work for 32-bit programs (`d3dcube.exe`, `d3d10cube.exe`, `d3d11cube.exe` and `dxdemo.exe` in
+  `C:\Samples\x86`). Their objects are the same ones 64-bit programs get, but with a 32-bit
+  method table: each method goes through a stub like any other call, and the methods whose
+  structures hold pointers or window handles are translated (`D3DPRESENT_PARAMETERS`,
+  `D3DLOCKED_RECT`, `DXGI_SWAP_CHAIN_DESC`, `D3D10_SUBRESOURCE_DATA`,
+  `D3D10_INPUT_ELEMENT_DESC`, `D3D10_MAPPED_TEXTURE2D`, the D3D11 subresource/input-element/
+  mapped-subresource structures and context array methods, the arrays of buffers, views and
+  samplers, `DIDATAFORMAT`, `DSBUFFERDESC`, `DSBPOSITIONNOTIFY`), as are the enumeration
+  callbacks.
 - **Not yet:** other COM interfaces, and structures not listed above, where they contain
   pointers. A 32-bit program that needs those may fail; `dmesg | grep wow` shows what it called.
 
@@ -1698,9 +1700,9 @@ device manager's job is to say what the computer has and which driver runs it.
       `src/win32/d3d10.c`, `rust/src/dxbc.rs`, `dxil.rs`): vertex/pixel shaders use a native CPU
       interpreter or eligible **VMware SVGA3D GPU** offload. SM4.0/4.1 DXBC is joined by
       tested **SM5.0 DXBC** and **SM6.0 / DXIL 1.0**
-      subsets. These are WRLD shader-upload extensions, **not D3D11/12 compatibility or a
-      higher feature level**; D3D10's vertex/pixel profile queries still return `vs_4_0` /
-      `ps_4_0`. Both formats lower to the same native IR. DXIL's LLVM bitstream is parsed
+      subsets. These are WRLD shader-upload extensions; D3D10's vertex/pixel profile queries
+      still return `vs_4_0` / `ps_4_0` (the separate `d3d11.dll` subset is described below).
+      Both formats lower to the same native IR. DXIL's LLVM bitstream is parsed
       directly: there is no LLVM runtime, JIT or native-code execution, and no new graphics
       library dependency.
       - SM4 arithmetic, integers, conversions/comparisons, structured if/else/loop, discard,
@@ -1781,13 +1783,31 @@ device manager's job is to say what the computer has and which driver runs it.
         compiler fixtures; `make bench-shaders` adds
         an interpreter microbenchmark, **not OS frame rate**. Regeneration uses host FXC/DXC
         only; see [`tools/shaders/README.md`](tools/shaders/README.md) for the exact subset,
-        limits and commands. The COM tables still come from `tools/gen_d3d10.py`.
+        limits and commands. The COM tables still come from `tools/gen_d3d10.py` and
+        `tools/gen_d3d11.py`.
+    - **Direct3D 11 subset** (`d3d11.dll`, `src/win32/d3d11.c`, `tools/gen_d3d11.py`): a
+      software Direct3D 11 device and immediate context layered on the same SM4/SM5/DXIL
+      shader IR, rasterizer and optional SVGA3D offload as D3D10. It implements
+      `D3D11CreateDevice` / `D3D11CreateDeviceAndSwapChain`, feature level 10.0/11.0 selection,
+      swap-chain presentation (including DXGI factory `CreateSwapChain` forwarding for 32-bit
+      and 64-bit callers), buffers, 2D textures, render-target/depth-stencil/shader-resource
+      views, vertex/pixel/input-layout and rasterizer/depth-stencil/blend/sampler states,
+      constant buffers, `Map`/`Unmap`, `UpdateSubresource`, copies, clears, draw calls and the
+      common context getters. The context vtable is the full D3D11 layout; unimplemented
+      methods return `E_NOTIMPL`. Not implemented: geometry/tessellation/compute shaders,
+      UAVs/UAV clears, stencil, MSAA, multiple render targets beyond the first, line/point
+      primitives, stream output, lower mip storage, and run-time HLSL compilation. `d3d11.dll`
+      has the same 32-bit WoW64 method-table and structure translations as the other
+      graphics DLLs. `C:\Samples\d3d11cube.exe` draws the same textured lit cube through
+      D3D11 (dynamic constant buffer `Map`/`Unmap`) and supports `--cpu`, `--bench` and the
+      `--sm5`/`--sm6` WRLD shader-upload fixtures.
     - **Vulkan** is not feasible: it draws only with SPIR-V shader programs. `vulkan-1.dll`
       exists so that programs can ask, and `vkCreateInstance` answers
       `VK_ERROR_INCOMPATIBLE_DRIVER` so that they fall back to Direct3D 9 or OpenGL.
-    - With 3D acceleration off, `wglCreateContext`, `Direct3DCreate9` and `D3D10CreateDevice` fail as on a computer
-      without 3D support. `glcube.exe` and `d3dcube.exe` in `C:\Samples` run at about 40-50
-      frames/s on the 64-bit edition under QEMU and 18-28 on the 32-bit one.
+    - With 3D acceleration off, `wglCreateContext`, `Direct3DCreate9`, `D3D10CreateDevice` and
+      `D3D11CreateDevice` fail as on a computer without 3D support. `glcube.exe` and
+      `d3dcube.exe` in `C:\Samples` run at about 40-50 frames/s on the 64-bit edition under
+      QEMU and 18-28 on the 32-bit one.
     - Linux programs do not get OpenGL yet (that would be Mesa's software renderer on
       `/dev/wrld/window`).
 - **Rendering:**
@@ -2104,7 +2124,7 @@ device manager's job is to say what the computer has and which driver runs it.
     `ms_abi`), variadic ones (`printf`, `wsprintfA`) the matching `va_list`; handles,
     `WPARAM`/`LPARAM` and `*LongPtr` values are pointer-sized while `long` stays 32-bit (LLP64).
   - About 190 kernel32, 190 msvcrt, 160 user32 and 45 gdi32 functions, plus advapi32/shell32
-    basics, and opengl32, glu32, d3d9, d3d10, dxgi and vulkan-1 (see 3D for Windows programs).
+    basics, and opengl32, glu32, d3d9, d3d10, d3d11, dxgi and vulkan-1 (see 3D for Windows programs).
     `src/win32/compat.c` adds about 230 more for real programs: the Unicode (`W`) file, process,
     environment and locale functions, `ReadFile`/`WriteFile` at an `OVERLAPPED` offset, SRW
     locks, condition variables, init-once, interlocked lists, time conversions, registry and
@@ -2306,7 +2326,7 @@ third_party/stb_vorbis  stb_vorbis (Ogg Vorbis), public domain or MIT
 third_party/dr_flac  dr_flac (FLAC), public domain or MIT-0
 third_party/pl_mpeg  PL_MPEG (MPEG-1 video, MP2), MIT
 src/media          decoder glue: one interface (mdec.c; WAV/AIFF/AU are read in rust/src/pcm.rs), MP3, Vorbis, FLAC, MPEG-1
-samples/           Win32 sample sources (hello.c, winhello.c, glcube.c, d3dcube.c, d3d10cube.c, dxdemo.c)
+samples/           Win32 sample sources (hello.c, winhello.c, glcube.c, d3dcube.c, d3d10cube.c, d3d11cube.c, dxdemo.c)
 dmgroot/           contents of Sample.dmg
 rootfs64/          files that replace rootfs/ ones in the 64-bit edition (x64 samples)
 rootfs/            live C: drive (initrd), including WRLD/Resources/Themes/*.wrldstyle;
@@ -2359,7 +2379,7 @@ docs/screenshots/  the screenshots in this README
   RARLAB; THE WRLD OS only extracts it and contains no RARLAB code. The RAR and ZIP archives the
   tests read come from libarchive's test suite (BSD licence) and are downloaded for testing,
   not shipped.
-- WRLD NES, WRLD mGBA/GBA, WRLD Snes9x, WRLD PSP, WRLD Atari and WRLD ColecoVision icons: rendered with Google's
+- WRLD NES, WRLD mGBA/GBA, WRLD Snes9x, WRLD Atari and WRLD ColecoVision icons: rendered with Google's
   Gemini image generation model (Gemini Nano Banana 3) for THE WRLD OS, then trimmed and
   embedded in `assets/icons.bin`.
 - Everything else (kernel, drivers, network stack, browser, DOM, ad blocker, GUI, applications,

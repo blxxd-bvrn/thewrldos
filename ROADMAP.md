@@ -202,8 +202,17 @@ Already working, and not on the list below:
     asynchronous/resident GPU resources that avoid per-draw transfers, broader real-device
     validation, and native physical GPU drivers. Do not equate passing shader upload or
     completed fences alone with correct pixels or faster frames.
-- **Still needed, not implied by shader acceptance:** D3D11/12 devices/resources/feature
-  levels and additional shader stages; geometry, tessellation, compute, waves, atomics/UAVs,
+- **Direct3D 11 subset:** `d3d11.dll` (`src/win32/d3d11.c`, `tools/gen_d3d11.py`,
+  `samples/d3d11cube.c`) provides a software D3D11 device and immediate context on the same
+  SM4/SM5/DXIL shader IR, rasterizer and optional SVGA3D offload as D3D10. It accepts feature
+  levels 10.0 and 11.0, creates the D3D11 resource/view/shader/input-layout/state objects,
+  implements `Map`/`Unmap`, `UpdateSubresource`, copies, clears, draw calls, context getters and
+  swap-chain presentation (including DXGI factory forwarding and 32-bit WoW64 method tables and
+  structure translators). Missing: geometry/tessellation/compute shaders, UAVs, stencil, MSAA,
+  multiple render targets beyond the first, line/point primitives, stream output, lower mip
+  storage, signed targets, and the remaining D3D11.1+/12 feature levels.
+- **Still needed, not implied by shader acceptance:** D3D12 and complete D3D11 feature levels,
+  additional shader stages; geometry, tessellation, compute, waves, atomics/UAVs,
   derivatives, double precision, broader textures/mips, signed render targets, newer profiles,
   stencil, MSAA and stream output. DXIL currently rejects helper functions, backward branches,
   nonzero resource spaces and unsupported intrinsics/properties at upload. D3D10 profile

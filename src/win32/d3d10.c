@@ -356,7 +356,16 @@ static HRESULT WINAPI EnumAdapters(com_t *f, uint32_t i, com_t **out) {
 }
 static HRESULT WINAPI MakeWindowAssociation(com_t *f, uintptr_t w, uint32_t fl) { (void)f; (void)w; (void)fl; return S_OK; }
 static HRESULT WINAPI GetWindowAssociation(com_t *f, uintptr_t *w) { (void)f; if (w) *w = 0; return S_OK; }
-static HRESULT WINAPI CreateSwapChain(com_t *f, device_t *dev, swap_desc_t *d, swap_t **out) { (void)f; return make_swapchain(dev, d, out); }
+/* d3d11.c registers a hook here so swaps for its devices are created by d3d11.dll */
+bool (*wrld_dxgi_swap_hook)(void *dev, void *desc, void **out, int32_t *hr);
+static HRESULT WINAPI CreateSwapChain(com_t *f, device_t *dev, swap_desc_t *d, swap_t **out) {
+    (void)f;
+    if (wrld_dxgi_swap_hook) {
+        int32_t hr = S_OK; void *s = NULL;
+        if (wrld_dxgi_swap_hook(dev, d, &s, &hr)) { if (hr == S_OK) *out = (swap_t *)s; return hr; }
+    }
+    return make_swapchain(dev, d, out);
+}
 static HRESULT WINAPI EnumOutputs(com_t *a, uint32_t i, void **out) { (void)a; (void)i; if (out) *out = NULL; return DXGI_ERROR_NOT_FOUND; }
 static HRESULT WINAPI AdapterGetDesc(com_t *a, uint16_t *d) {
     (void)a;

@@ -466,6 +466,28 @@ static uint64_t t_format(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     return wow_call64(f->fn, v, n, 0, &x);
 }
 
+/* UCRT's printf entry points: options is 64-bit, then the output, format, locale and a
+ * 32-bit va_list pointer whose arguments are widened to 8-byte slots */
+static uint64_t t_stdio_common(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    r->pop = 0;                                                    /* cdecl */
+    uint64_t v[8]; int n = 0;
+    v[n++] = (uint64_t)a[0] | ((uint64_t)a[1] << 32);
+    uint64_t va[64];
+    const char *fmt;
+    if (f->aux) {                                                  /* __stdio_common_vfprintf(options, FILE*, fmt, locale, ap) */
+        fmt = (const char *)PTR(3);
+        marshal(fmt, false, false, (const uint32_t *)(uintptr_t)a[5], va, 64);
+        v[n++] = wptr(a[2]); v[n++] = wptr(a[3]); v[n++] = wptr(a[4]);
+    } else {                                                       /* __stdio_common_vsprintf(options, buf, count, fmt, locale, ap) */
+        fmt = (const char *)PTR(4);
+        marshal(fmt, false, false, (const uint32_t *)(uintptr_t)a[6], va, 64);
+        v[n++] = wptr(a[2]); v[n++] = wptr(a[3]); v[n++] = wptr(a[4]); v[n++] = wptr(a[5]);
+    }
+    v[n++] = (uintptr_t)va;
+    double x;
+    return wow_call64(f->fn, v, n, 0, &x);
+}
+
 /* user32: classes, messages, painting */
 typedef struct { UINT style; uintptr_t proc; int ce, we; uintptr_t inst, icon, cursor, bg, menu, name; } wc64_t;
 typedef struct { UINT size, style; uintptr_t proc; int ce, we; uintptr_t inst, icon, cursor, bg, menu, name, sm; } wcx64_t;
@@ -693,6 +715,46 @@ static uint64_t m_Map2D(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     if (PTR(4)) { put32(PTR(4), 0, (uint32_t)m.data); put32(PTR(4), 4, m.pitch); }
     return res;
 }
+/* D3D11: D3D11_BUFFER_DESC, D3D11_TEXTURE2D_DESC and D3D11_INPUT_ELEMENT_DESC need the same
+ * D3D10 translations (the D3D11_*_DESC types are all 32-bit fields). The context's Map uses
+ * D3D11_MAPPED_SUBRESOURCE { pData, RowPitch, DepthPitch } (12 bytes, 16 for 64-bit). */
+static uint64_t m_Map11(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(6);
+    struct { uintptr_t data; uint32_t row, depth; } m = { 0, 0, 0 };
+    uint64_t v[6] = { wptr(ARG(0)), wptr(ARG(1)), ARG(2), ARG(3), ARG(4), PTR(5) ? (uintptr_t)&m : 0 };
+    uint64_t res = call_v(f, v, 6);
+    if (PTR(5)) { put32(PTR(5), 0, (uint32_t)m.data); put32(PTR(5), 4, m.row); put32(PTR(5), 8, m.depth); }
+    return res;
+}
+/* getters that fill an array of interface pointers (four arguments after this) */
+static uint64_t m_GetObjArray11(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4);
+    uint32_t n = MIN(ARG(2), 16u);
+    uint64_t objs[16] = { 0 };
+    uint64_t v[4] = { wptr(ARG(0)), ARG(1), ARG(2), PTR(3) ? (uintptr_t)objs : 0 };
+    uint64_t res = call_v(f, v, 4);
+    if (PTR(3)) { uint32_t *out = PTR(3); for (uint32_t i = 0; i < n; i++) out[i] = (uint32_t)objs[i]; }
+    return res;
+}
+static uint64_t m_GetRenderTargets11(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4);
+    uint32_t n = MIN(ARG(1), 8u);
+    uint64_t objs[8] = { 0 }, ds = 0;
+    uint64_t v[4] = { wptr(ARG(0)), ARG(1), PTR(2) ? (uintptr_t)objs : 0, PTR(3) ? (uintptr_t)&ds : 0 };
+    uint64_t res = call_v(f, v, 4);
+    if (PTR(2)) { uint32_t *out = PTR(2); for (uint32_t i = 0; i < n; i++) out[i] = (uint32_t)objs[i]; }
+    if (PTR(3)) out_obj(ARG(3), ds);
+    return res;
+}
+static uint64_t m_GetVertexBuffers11(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(6);
+    uint32_t n = MIN(ARG(2), 8u);
+    uint64_t objs[8] = { 0 };
+    uint64_t v[6] = { wptr(ARG(0)), ARG(1), ARG(2), PTR(3) ? (uintptr_t)objs : 0, wptr(ARG(4)), wptr(ARG(5)) };
+    uint64_t res = call_v(f, v, 6);
+    if (PTR(3)) { uint32_t *out = PTR(3); for (uint32_t i = 0; i < n; i++) out[i] = (uint32_t)objs[i]; }
+    return res;
+}
 /* DXGI_SWAP_CHAIN_DESC: OutputWindow at 44 of 60 bytes, 48 of 72 for 64-bit */
 static void swd_in(const uint8_t *s, uint8_t *d) { memset(d, 0, 72); if (!s) return; memcpy(d, s, 44); put64(d, 48, wptr(get32(s, 44))); memcpy(d + 56, s + 48, 12); }
 static void swd_out(const uint8_t *s, uint8_t *d) { if (!d) return; memcpy(d, s, 44); put32(d, 44, (uint32_t)*(const uint64_t *)(s + 48)); memcpy(d + 48, s + 56, 12); }
@@ -709,6 +771,17 @@ static uint64_t m_CreateSwapChain(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     uint64_t v[4] = { wptr(ARG(0)), wptr(ARG(1)), PTR(2) ? (uintptr_t)d : 0, PTR(3) ? (uintptr_t)&o : 0 };
     uint64_t res = call_v(f, v, 4);
     out_obj(ARG(3), o);
+    return res;
+}
+static uint64_t t_D3D11CreateDeviceAndSwapChain(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(12); uint8_t d[72]; uint64_t sw = 0, dev = 0, ctx = 0; uint32_t fl = 0;
+    swd_in(PTR(7), d);
+    uint64_t v[12] = { wptr(ARG(0)), ARG(1), wptr(ARG(2)), ARG(3), wptr(ARG(4)), ARG(5), ARG(6),
+        PTR(7) ? (uintptr_t)d : 0, PTR(8) ? (uintptr_t)&sw : 0, PTR(9) ? (uintptr_t)&dev : 0,
+        PTR(10) ? (uintptr_t)&fl : 0, PTR(11) ? (uintptr_t)&ctx : 0 };
+    uint64_t res = call_v(f, v, 12);
+    out_obj(ARG(8), sw); out_obj(ARG(9), dev); out_obj(ARG(11), ctx);
+    if (PTR(10)) put32(PTR(10), 0, fl);
     return res;
 }
 static uint64_t t_D3D10CreateDeviceAndSwapChain(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
@@ -773,6 +846,26 @@ static const struct { const char *name; wow_custom_t fn; int aux; } mcustoms[] =
     { "ID3D10Device::PSSetShaderResources", t_HandleArray, ARR(2, 3, 4) }, { "ID3D10Device::GSSetShaderResources", t_HandleArray, ARR(2, 3, 4) },
     { "ID3D10Device::VSSetSamplers", t_HandleArray, ARR(2, 3, 4) }, { "ID3D10Device::PSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
     { "ID3D10Device::GSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11Device::CreateBuffer", m_CreateBuffer10, 0 }, { "ID3D11Device::CreateTexture2D", m_CreateTexture2D10, 0 },
+    { "ID3D11Device::CreateInputLayout", m_CreateInputLayout10, 0 },
+    { "ID3D11DeviceContext::Map", m_Map11, 0 },
+    { "ID3D11DeviceContext::VSSetConstantBuffers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::PSSetConstantBuffers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::GSSetConstantBuffers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::PSSetShaderResources", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::VSSetShaderResources", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::GSSetShaderResources", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::PSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::VSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::GSSetSamplers", t_HandleArray, ARR(2, 3, 4) },
+    { "ID3D11DeviceContext::IASetVertexBuffers", t_HandleArray, ARR(2, 3, 6) },
+    { "ID3D11DeviceContext::OMSetRenderTargets", t_HandleArray, ARR(1, 2, 4) },
+    { "ID3D11DeviceContext::VSGetConstantBuffers", m_GetObjArray11, 0 },
+    { "ID3D11DeviceContext::PSGetConstantBuffers", m_GetObjArray11, 0 },
+    { "ID3D11DeviceContext::PSGetShaderResources", m_GetObjArray11, 0 },
+    { "ID3D11DeviceContext::PSGetSamplers", m_GetObjArray11, 0 },
+    { "ID3D11DeviceContext::OMGetRenderTargets", m_GetRenderTargets11, 0 },
+    { "ID3D11DeviceContext::IAGetVertexBuffers", m_GetVertexBuffers11, 0 },
     { "IDirectInputDevice8A::SetDataFormat", m_SetDataFormat, 0 },
     { "IDirectSound8::CreateSoundBuffer", m_CreateSoundBuffer, 0 }, { "IDirectSoundNotify::SetNotificationPositions", m_SetNotify, 0 },
 };
@@ -802,6 +895,8 @@ void **wow_vtable(void *const *vt64, int n, const char *iface, const char *const
 /* ---------------------------------------------------------------- binding */
 static const struct { const char *name; wow_custom_t fn; int aux; } customs[] = {
     { "D3D10CreateDeviceAndSwapChain", t_D3D10CreateDeviceAndSwapChain, 0 },
+    { "D3D11CreateDeviceAndSwapChain", t_D3D11CreateDeviceAndSwapChain, 0 },
+    { "__stdio_common_vfprintf", t_stdio_common, 1 }, { "__stdio_common_vsprintf", t_stdio_common, 0 },
     { "GetStartupInfoA", t_GetStartupInfo, 0 }, { "GetStartupInfoW", t_GetStartupInfo, 0 },
     { "GetSystemInfo", t_GetSystemInfo, 0 }, { "GetNativeSystemInfo", t_GetSystemInfo, 1 },
     { "GlobalMemoryStatus", t_GlobalMemoryStatus, 0 }, { "VirtualQuery", t_VirtualQuery, 0 },

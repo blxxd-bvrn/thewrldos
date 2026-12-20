@@ -617,9 +617,11 @@ static int vfprintf2_(FILE32 *f, const char *fmt, w32_va_list ap) {
 }
 static int CDECL __stdio_common_vfprintf_(uint64_t opt, FILE32 *f, const char *fmt, void *loc, w32_va_list ap) { return vfprintf2_(f, fmt, ap); }
 static int CDECL __stdio_common_vsprintf_(uint64_t opt, char *b, size_t n, const char *fmt, void *loc, w32_va_list ap) {
-    int r = w32_vformat(b, b ? n : 0, fmt, ap);
-    if (!b) return r;
-    if (r >= (int)n && n) { if (opt & 2) return r; b[n - 1] = 0; return (opt & 1) ? -1 : -1; }   /* legacy: -1 when it does not fit */
+    if (!b) return w32_vformat(NULL, 0, fmt, ap);
+    bool unlimited = n == (size_t)-1 || n > 0x7FFFFFFFu;        /* sprintf passes (size_t)-1 */
+    int cap = unlimited ? 0x7FFFFFFF : (int)n;
+    int r = w32_vformat(b, cap, fmt, ap);
+    if (!unlimited && r >= cap && n) { if (opt & 2) return r; b[n - 1] = 0; return -1; }   /* legacy: -1 when it does not fit */
     return r;
 }
 static int CDECL __stdio_common_vsprintf_s_(uint64_t opt, char *b, size_t n, const char *fmt, void *loc, w32_va_list ap) {
@@ -629,8 +631,9 @@ static int CDECL __stdio_common_vsprintf_s_(uint64_t opt, char *b, size_t n, con
 }
 static int CDECL __stdio_common_vsnprintf_s_(uint64_t opt, char *b, size_t n, size_t cnt, const char *fmt, void *loc, w32_va_list ap) {
     size_t lim = cnt == (size_t)-1 ? n : MIN(n, cnt + 1);
-    int r = w32_vformat(b, lim, fmt, ap);
-    if (r >= (int)lim) return cnt == (size_t)-1 ? -1 : -1;
+    bool unlimited = lim == (size_t)-1 || lim > 0xFFFFFFFFu;
+    int r = w32_vformat(b, unlimited ? 0x7FFFFFFF : (int)lim, fmt, ap);
+    if (!unlimited && r >= (int)lim) return -1;
     return r;
 }
 static int CDECL vsscanf_(const char *s, const char *fmt, w32_va_list ap) { scan_src_t src = { s, NULL, -1 }; return vscan(&src, fmt, ap); }

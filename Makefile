@@ -257,7 +257,7 @@ $(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc s
 # calls can be translated. Each file includes its table at the end.
 ifeq ($(ARCH),x86_64)
 WOWSIG  := $(BUILD)/wowsig
-WOW_TUS := compat d3d10 d3d9 dinput dsound gl kernel32 msvcp60 msvcrt shell_va user32 vulkan ws2_32
+WOW_TUS := compat d3d10 d3d11 d3d9 dinput dsound gl kernel32 msvcp60 msvcrt shell_va user32 vulkan ws2_32
 CFLAGS  += -I$(WOWSIG)
 $(WOWSIG)/%.sig.inc: src/win32/%.c $(wildcard src/win32/*.inc src/win32/*.h src/include/*.h) tools/gen_wow_sigs.py
 	@mkdir -p $(WOWSIG)
@@ -368,6 +368,9 @@ rootfs64/Samples/d3dcube.exe: samples/d3dcube.c
 rootfs64/Samples/d3d10cube.exe: samples/d3d10cube.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h
 	@mkdir -p $(dir $@)
 	$(MINGW64) -O2 -s -mwindows -o $@ $< -ld3d10 -ldxguid
+rootfs64/Samples/d3d11cube.exe: samples/d3d11cube.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h
+	@mkdir -p $(dir $@)
+	$(MINGW64) -O2 -s -mwindows -o $@ $< -ld3d11 -ldxguid
 rootfs64/Samples/shaderprobe.exe: samples/shaderprobe.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h samples/shaderprobe_shaders.h
 	@mkdir -p $(dir $@)
 	$(MINGW64) -O2 -s -o $@ $< -ld3d10
@@ -408,6 +411,8 @@ rootfs/Samples/d3dcube.exe: samples/d3dcube.c
 	$(MINGW) -O2 -s -mwindows -o $@ $< -ld3d9
 rootfs/Samples/d3d10cube.exe: samples/d3d10cube.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h
 	$(MINGW) $(MINGW32_SHADER_FLAGS) -O2 -s -mwindows -o $@ $< -ld3d10 -ldxguid
+rootfs/Samples/d3d11cube.exe: samples/d3d11cube.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h
+	$(MINGW) $(MINGW32_SHADER_FLAGS) -O2 -s -mwindows -o $@ $< -ld3d11 -ldxguid
 rootfs/Samples/shaderprobe.exe: samples/shaderprobe.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h samples/shaderprobe_shaders.h
 	$(MINGW) $(MINGW32_SHADER_FLAGS) -O2 -s -o $@ $< -ld3d10
 rootfs/Samples/gpuverify.exe: samples/gpuverify.c samples/d3d10cube.c samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h
@@ -937,7 +942,7 @@ SHADER_HOST_FLAGS := -std=gnu11 -O2 -fno-builtin -Wall -Wextra -Wno-unused-funct
 # build of the library provides them, allocating with the test programs' kmalloc
 SHADER_CORE := src/win32/shader_gpu.c src/win32/shader_abi.c rust/target/release/libwrldrs.a
 SHADER_HEADERS := src/win32/dxbc.h src/win32/shader_priv.h src/win32/shader_gpu.h src/include/gpu3d.h samples/d3d10cube_shaders.h samples/d3d10cube_modern_shaders.h
-$(BUILD)/win32/d3d10.o: src/win32/dxbc.h
+$(BUILD)/win32/d3d10.o $(BUILD)/win32/d3d11.o: src/win32/dxbc.h src/win32/d3d11_methods.h
 rust/target/release/libwrldrs.a: FORCE
 	cd rust && cargo build --release --quiet
 build64/shadertest: tools/shadertest.c $(SHADER_CORE) $(SHADER_HEADERS) $(wildcard tools/shaders/*)
