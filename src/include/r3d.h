@@ -5,8 +5,10 @@
  * the near plane, a depth buffer, perspective-correct texture mapping with
  * bilinear filtering, vertex colours and alpha blending. It draws into any
  * canvas, so the desktop (Flip 3D) and applications use the same engine.
- * This fixed-function engine stays on the CPU. D3D10's separate shader pipeline
- * can use the native legacy VMware SVGA3D backend (gpu3d.h), with CPU fallback. */
+ * The software rasteriser splits large triangle chunks into row bands across the
+ * application processors and uses SSE2 on x86-64. Eligible large draws can also
+ * use the native legacy VMware SVGA3D backend (gpu3d.h); unsupported state falls
+ * back per draw to the multi-core CPU path. */
 #ifndef R3D_H
 #define R3D_H
 #include "gfx.h"

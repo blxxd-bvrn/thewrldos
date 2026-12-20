@@ -987,8 +987,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       VirtIO virgl 3D command stream is not implemented).
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
-      A native **legacy VMware SVGA3D** backend offloads eligible D3D10/D3D11 draws; see
-      the 3D section below for the tested VM configuration and CPU fallbacks.
+      A native **legacy VMware SVGA3D** backend offloads eligible D3D10/D3D11 draws and
+      eligible large WRLD 3D/OpenGL/fixed-function D3D8/D3D9 draws; see the 3D section below
+      for the tested VM configuration and CPU fallbacks.
     - Resolution changes at runtime from Control Panel > Display, with an XP-style "keep these
       settings?" countdown, and are saved in `wrld.ini`.
     - On real hardware the bootloader asks for the display's preferred 32-bit mode (a
@@ -1609,13 +1610,21 @@ device manager's job is to say what the computer has and which driver runs it.
 ### Desktop (`src/gui`)
 - **3D rendering:** an on/off toggle in
   Control Panel > Visual Effects (saved as `accel3d`) enables both the native CPU engines
-  and supported VMware GPU offload. **WRLD 3D** (`src/gui/r3d.c`) is a software engine:
-  a fixed-function pipeline like early OpenGL: 4x4 matrices, per-vertex lighting,
-  near-plane clipping, a depth buffer,
-  perspective-correct texture mapping with bilinear filtering, and alpha blending. Rows are
-  filled as exact spans with one perspective division per 16 pixels. Flip 3D, WRLD 3D,
-  OpenGL 1.1 and fixed-function Direct3D 9 still use the processor; the separate D3D10
-  shader pipeline can use the GPU backend described below. Desktop animations are unchanged.
+  and supported VMware GPU offload. **WRLD 3D** (`src/gui/r3d.c`) is a fixed-function
+  pipeline like early OpenGL: 4x4 matrices, per-vertex lighting, near-plane clipping,
+  a depth buffer, perspective-correct texture mapping with bilinear filtering, and alpha
+  blending. The software path fills rows as exact spans with one perspective division per
+  16 pixels. Large triangle chunks are split into row bands across the application
+  processors (`smp_run`); on x86-64 four vertices are transformed together with SSE2, depth
+  is cleared with SSE2, and four depths are rejected together before any texture fetch.
+  When legacy VMware SVGA3D is active, large full-target draws (at least eight triangles,
+  about one eighth of the target covered, no scissor or sub-viewport) are also lowered to
+  fixed SM3 vertex/pixel programs and rendered on the GPU in bounded batches, converting
+  the 1/w depth buffer to and from SVGA3D's 0..1 range; small draws, scissored draws,
+  unsupported state and failed GPU draws fall back per draw to the CPU. Flip 3D,
+  WRLD 3D, OpenGL 1.1 and fixed-function Direct3D 8/9 share this engine; the separate
+  D3D10/D3D11 shader pipeline uses the GPU backend described below. Desktop animations
+  are unchanged.
   - **Flip 3D** (`flip3d.c`): with 3D on, Alt+Tab shows the open windows as a tilted stack of
     cards. Tab, Shift+Tab, the arrow keys or the wheel move through it; releasing Alt, Enter or a
     click picks a window; Esc goes back. Ctrl+Alt+Tab keeps the stack open. With 3D off, Alt+Tab
@@ -1624,8 +1633,9 @@ device manager's job is to say what the computer has and which driver runs it.
     scene with a frame counter and toggles for lighting, textures and filtering. Under QEMU's
     emulation it draws about 170,000 pixels a frame at about 24 frames/s on the 64-bit edition
     and about 7 on the 32-bit one, which uses x87 floating point.
-  - **3D for Windows programs** (`src/win32`): OpenGL and fixed-function D3D9 share WRLD 3D;
-    D3D10 has a separate shader pipeline.
+  - **3D for Windows programs** (`src/win32`): OpenGL and fixed-function D3D8/D3D9 share
+    WRLD 3D, including its selective SVGA3D offload and multi-core/SSE2 CPU fallback;
+    D3D10/D3D11 have a separate shader pipeline.
     - **OpenGL 1.1** (`opengl32.dll`, `glu32.dll`): WGL contexts (`ChoosePixelFormat`,
       `wglCreateContext`, `SwapBuffers`), `glBegin`/`glEnd` with every primitive type, vertex
       arrays, display lists, the matrix stacks, textures (RGB, RGBA, BGR(A), luminance), one

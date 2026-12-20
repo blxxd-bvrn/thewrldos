@@ -168,8 +168,12 @@ Already working, and not on the list below:
 - The GUI also has its own **software rasteriser** (`src/gui/raster.c`): path fills and strokes,
   anti-aliasing, round joins, linear and radial gradients and clipping, used by The WRLD Browser for
   `border-radius` and gradient backgrounds. Skia and Cairo are still not used.
-- The fixed-function engine remains native CPU rendering: `src/gui/r3d.c` serves OpenGL 1.1 and D3D9;
-  D3D10's shared interpreter now accepts SM4, a staged **SM5.0 DXBC** subset and a staged
+- The fixed-function engine (`src/gui/r3d.c`, serving OpenGL 1.1, fixed-function D3D8/D3D9,
+  WRLD 3D and Flip 3D) now uses row-band workers across the application processors and SSE2
+  vertex transforms, depth clears and four-pixel depth rejection on x86-64, with unchanged
+  software pixels. Eligible large full-target draws also lower to fixed SM3 programs and
+  use the SVGA3D backend below, with per-draw CPU fallback; small, scissored and sub-viewport
+  draws stay on the CPU. D3D10's shared interpreter now accepts SM4, a staged **SM5.0 DXBC** subset and a staged
   **SM6.0 / DXIL 1.0** vertex/pixel subset (`dxbc.c`, `dxil.c`, `shader_priv.h`). Prepared
   per-draw register/operand bindings remove shader-invocation allocations; masked execution,
   native float32 rounding and live-component scanline planes/spans reduce CPU work. Packed
@@ -183,7 +187,10 @@ Already working, and not on the list below:
   commands, not a renamed CPU renderer. Stage-legal pixel comparisons and SM3 constant/input
   read-port restrictions are tested. Unsupported hardware operations, control flow,
   linkage, formats, states and large temporary banks retain per-draw native CPU fallback.
-  OpenGL, fixed-function D3D9, Flip 3D and desktop animations are not GPU-offloaded.
+  The same backend now also offloads eligible large WRLD 3D/OpenGL/fixed-function D3D8/D3D9
+  draws (one fixed SM3 vertex program and four fixed pixel variants, with 1/w depth converted
+  to SVGA3D's convention and restored on readback); unsupported fixed-function state falls
+  back per draw.
   - Verified on Workstation 15.0.0 build-10134415 with 3D enabled, virtual hardware **7**,
     `svga.vgpu10 = "FALSE"`, and its DX11 renderer on an RTX 3050. The modern guest-backed
     interface (tested hardware 16) is **not implemented** and falls back. This is not a
@@ -199,8 +206,9 @@ Already working, and not on the list below:
     small-cube measurements show workload-specific speedups, but synchronous upload/readback
     overhead still limits performance and is not a universal speedup.
   - **Still needed:** guest-backed SVGA3D objects, more native shader/state lowering,
-    asynchronous/resident GPU resources that avoid per-draw transfers, broader real-device
-    validation, and native physical GPU drivers. Do not equate passing shader upload or
+    asynchronous/resident GPU resources that avoid per-draw transfers for both the shader
+    pipeline and WRLD 3D, scissored/sub-viewport GPU draws, broader real-device validation,
+    and native physical GPU drivers. Do not equate passing shader upload or
     completed fences alone with correct pixels or faster frames.
 - **Direct3D 11 subset:** `d3d11.dll` (`src/win32/d3d11.c`, `tools/gen_d3d11.py`,
   `samples/d3d11cube.c`) provides a software D3D11 device and immediate context on the same
