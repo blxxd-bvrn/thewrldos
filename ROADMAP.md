@@ -267,8 +267,9 @@ Already working, and not on the list below:
   preserving their accents and renderers. Explicit advanced colour overrides are applied
   after dark mode and hue/tone. Images, web document colours and Paint canvases stay unchanged.
 - Control Panel's **Visual Effects** page selects XP-style border scaling or Aero-style
-  fading for window transitions, Slide/Fade for the Start menu, and separate sidebar-slide
-  and tile-fade switches. An overall animation switch and per-effect None choices are
+  fading for window transitions, Slide/Fade for the Start menu, separate sidebar-slide
+  and tile-fade switches, the 3D engine switch and a separate **Enable GPU accelerator**
+  switch (persisted as `gpu_accel`) that forces CPU rendering when off. An overall animation switch and per-effect None choices are
   available; choices persist in `wrld.ini`, and safe mode turns animations off.
 - Sidebar tiles have framed bodies and theme-aware title strips; Aero bodies remain glass.
   Time-based transitions run in the existing shell loop without sleeping or waiting for

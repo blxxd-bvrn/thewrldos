@@ -40,6 +40,9 @@ typedef struct {
     gpu3d_texture_t texture[GPU3D_MAX_TEXTURES];
 } gpu3d_draw_t;
 
+/* Control Panel > Visual Effects > GPU accelerator. False keeps the SVGA3D
+ * context initialized but makes every draw use the CPU renderer. */
+extern bool gpu_accel;
 void gpu3d_init(void);
 bool gpu3d_available(void);
 bool gpu3d_float_depth(void);

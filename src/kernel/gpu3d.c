@@ -44,7 +44,8 @@ static bool lost(const char *why) {
     video_svga_cpu_fallback();
     return false;
 }
-bool gpu3d_available(void) { return G.state == 2; }
+bool gpu_accel = true;
+bool gpu3d_available(void) { return gpu_accel && G.state == 2; }
 bool gpu3d_float_depth(void) { return gpu3d_available() && G.depth_format == F_D32F; }
 const char *gpu3d_name(void) { return gpu3d_available() ? "VMware SVGA3D GPU" : "native CPU"; }
 uint32_t gpu3d_completed_draws(void) { return G.completed; }

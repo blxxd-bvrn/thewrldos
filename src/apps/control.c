@@ -10,6 +10,7 @@
 #include "net.h"
 #include "audio.h"
 #include "tts.h"
+#include "gpu3d.h"
 
 static void cp_refresh_theme(void *arg);
 
@@ -42,7 +43,7 @@ static const applet_t applets[] = {
     { "personalization", "Personalization", "Theme, colour hue and background", ICON_CP_APPEARANCE, CAT_APPEARANCE },
     { "advanced", "Advanced Appearance", "Individual colours, scrollbars, buttons and cursors", ICON_CP_APPEARANCE, CAT_APPEARANCE },
     { "display", "Display", "Screen resolution and effects", ICON_CP_DISPLAY, CAT_APPEARANCE },
-    { "effects", "Visual Effects", "Animations and 3D acceleration", ICON_CP_DISPLAY, CAT_APPEARANCE },
+    { "effects", "Visual Effects", "Animations, 3D and GPU acceleration", ICON_CP_DISPLAY, CAT_APPEARANCE },
     { "taskbar", "Taskbar and Start Menu", "Customise the taskbar", ICON_CP_TASKBAR, CAT_APPEARANCE },
     { "fonts", "Fonts", "View installed fonts", ICON_CP_FONTS, CAT_APPEARANCE },
     { "datetime", "Date and Time", "Set the time zone and clock", ICON_CP_DATETIME, CAT_CLOCK },
@@ -695,6 +696,7 @@ static void page_display(window_t *w, cp_t *c, int ox, int oy) {
 }
 static void page_effects(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
+    oy -= c->scroll;
     heading(s, ox + 20, oy + 16, "Choose your visual effects", "Animations follow your visual style and never pause mouse or keyboard handling.");
     int x = ox + 24, y = oy + 88, width = s->w - x - 28;
     if (ui_checkbox(w, x, y, "Enable visual animations", &wm_animations)) { wm_effects_changed(); settings_save(); }
@@ -719,24 +721,30 @@ static void page_effects(window_t *w, cp_t *c, int ox, int oy) {
     if (changed) { wm_effects_changed(); settings_save(); }
     y += 40;
     hline(s, x, y - 12, width, T.face_dark);
-    {   /* the 3D engine */
+    {   /* the 3D engine and GPU offload */
         extern bool accel3d;
-        draw_text(s, FONT_UI_BOLD, x, y, "3D", T.text); y += 26;
-        if (ui_checkbox(w, x + 8, y, "Enable 3D acceleration (CPU / VMware GPU)", &accel3d)) { wm_effects_changed(); settings_save(); }
+        draw_text(s, FONT_UI_BOLD, x, y, "3D and graphics acceleration", T.text); y += 26;
+        if (ui_checkbox(w, x + 8, y, "Enable 3D acceleration (WRLD 3D, OpenGL and Direct3D)", &accel3d)) { wm_effects_changed(); settings_save(); }
         y += 24;
-        y += draw_text_wrapped(s, FONT_UI, x + 30, y, width - 30, accel3d
-            ? "On: Flip 3D, OpenGL and Direct3D 9 use the processor. Direct3D 10 can use a legacy VMware SVGA3D GPU for supported shaders, with native CPU fallback. Desktop animations stay on the processor."
-            : "Off: Alt+Tab switches windows directly, and 3D programs show a message instead.", W7_TEXT, 2) + 6;
-        if (ui_button(w, R(x + 30, y, 150, 26), "Test 3D (WRLD 3D)")) demo3d_open();
-        y += 44;
+        if (ui_checkbox(w, x + 8, y, "Enable GPU accelerator (VMware SVGA3D 3D offload)", &gpu_accel)) { settings_save(); wm_redraw_all(); }
+        y += 26;
+        const char *desc;
+        if (!accel3d) desc = "3D acceleration is off: Alt+Tab switches windows directly, and 3D programs show a message instead.";
+        else if (!gpu_accel) desc = "GPU accelerator off: Flip 3D, WRLD 3D, OpenGL and Direct3D 8/9/10/11 render on the multi-core CPU.";
+        else if (gpu3d_available()) desc = "On: eligible large WRLD 3D, OpenGL, Direct3D 8/9 and Direct3D 10/11 draws use the legacy VMware SVGA3D GPU; unsupported or failed draws fall back to the multi-core CPU.";
+        else desc = "GPU accelerator on, but no supported VMware SVGA3D GPU is active; rendering uses the multi-core CPU fallback.";
+        y += draw_text_wrapped(s, FONT_UI, x + 30, y, width - 30, desc, W7_TEXT, 2) + 6;
+        if (ui_button(w, R(x + 30, y, 150, 24), "Test 3D (WRLD 3D)")) demo3d_open();
+        y += 42;
     }
     int bw = MIN(140, (width - 20) / 3);
     if (ui_button(w, R(x, y, bw, 26), "Preview window")) notepad_open(NULL);
     if (ui_button(w, R(x + bw + 10, y, bw, 26), "Preview Start menu")) startmenu_toggle();
     if (ui_button(w, R(x + 2 * (bw + 10), y, bw, 26), "Toggle sidebar")) sidebar_open = !sidebar_open;
     y += 44;
-    draw_text_wrapped(s, FONT_UI, x, y, width, wm_animations ? "Settings are saved automatically. Choose None for individual effects, or clear Enable visual animations to turn all of them off." : "All visual animations are off. Your individual choices are kept for when you enable them again.", W7_TEXT, 2);
-    (void)c;
+    y += draw_text_wrapped(s, FONT_UI, x, y, width, wm_animations ? "Settings are saved automatically. Choose None for individual effects, or clear Enable visual animations to turn all of them off." : "All visual animations are off. Your individual choices are kept for when you enable them again.", W7_TEXT, 2) + 8;
+    c->scroll_max = MAX(0, y + c->scroll - s->h);
+    if (c->scroll > c->scroll_max) { c->scroll = c->scroll_max; w->dirty = true; }
 }
 static void page_taskbar(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
@@ -1427,7 +1435,7 @@ static void cp_tick(window_t *w) {
         if (before != devmgr_count() || strcmp(a, b)) w->dirty = true;
     }
 }
-static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
+static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound") || !strcmp(c->page, "effects"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
 static void cp_menu(window_t *w, int id) {
     cp_t *c = w->data;
     if (id <= -1000 && !strcmp(c->page, "effects")) { wm_effects_changed(); settings_save(); }

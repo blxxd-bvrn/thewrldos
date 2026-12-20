@@ -321,7 +321,8 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   - `winhello.exe`, a Win32 GUI program;
   - `wsget.exe`, a Windows sockets program that fetches a web page (`wsget example.com`);
   - `glcube.exe`, `d3dcube.exe`, `d3d10cube.exe` and `d3d11cube.exe`, spinning cubes drawn
-    through OpenGL, Direct3D 9, Direct3D 10 and the Direct3D 11 subset (3D acceleration must be on);
+    through OpenGL, Direct3D 9, Direct3D 10 and the Direct3D 11 subset (3D acceleration must be on;
+    the separate GPU accelerator switch in Control Panel > Visual Effects can force CPU rendering);
   - `dxdemo.exe`, a textured cube through Direct3D 8 that turns with the arrow keys or a
     mouse drag through DirectInput 8 and plays a tone through DirectSound on Space;
   - `demo.sh`, a shell script;
@@ -1609,8 +1610,10 @@ device manager's job is to say what the computer has and which driver runs it.
 
 ### Desktop (`src/gui`)
 - **3D rendering:** an on/off toggle in
-  Control Panel > Visual Effects (saved as `accel3d`) enables both the native CPU engines
-  and supported VMware GPU offload. **WRLD 3D** (`src/gui/r3d.c`) is a fixed-function
+  Control Panel > Visual Effects (saved as `accel3d`) enables the 3D engines (CPU and
+  supported VMware GPU), and a separate **Enable GPU accelerator** switch (saved as
+  `gpu_accel`) turns the SVGA3D offload on or off without disabling 3D; when it is off,
+  Direct3D 10/11 and WRLD 3D use the CPU fallback. **WRLD 3D** (`src/gui/r3d.c`) is a fixed-function
   pipeline like early OpenGL: 4x4 matrices, per-vertex lighting, near-plane clipping,
   a depth buffer, perspective-correct texture mapping with bilinear filtering, and alpha
   blending. The software path fills rows as exact spans with one perspective division per
@@ -1873,7 +1876,9 @@ device manager's job is to say what the computer has and which driver runs it.
     minimizing, restoring and maximizing windows. Start menu transitions have separate
     **Slide**, **Fade** and **None** choices; sidebar sliding and tile fading can be toggled
     independently. A master switch disables all of these effects without losing the choices.
-    Defaults are border scale, Start-menu slide, sidebar slide and tile fade.
+    The page's 3D section also holds the **Enable GPU accelerator** switch (off forces CPU
+    rendering for WRLD 3D, OpenGL and Direct3D 8/9/10/11). Defaults are border scale,
+    Start-menu slide, sidebar slide and tile fade, with 3D and the GPU accelerator on.
   - Effects use timer-based software composition, not sleeps or blocking animation loops.
     Transitions can reverse, and theme/resolution changes and shell recovery settle them.
     Preferences are saved in `C:\WRLD\wrld.ini`; safe mode disables animations.
