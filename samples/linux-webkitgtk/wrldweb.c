@@ -3,7 +3,7 @@
  * Forward buttons, the address bar with Refresh and Stop beside it and a search box,
  * a menu bar, tabs sharing their row with the Favorites buttons and the command bar
  * (Home, Page, Tools), and a status bar with the zone and the zoom. Also find in page,
- * zoom, downloads into My Documents\Downloads and cookies kept in the user's profile.
+ * zoom, downloads into the user's Downloads folder and cookies kept in the user's profile.
  *   C:/Linux/usr/local/bin/wrldcomp /usr/local/bin/wrldweb [--proxy URL] [address]
  * The OS starts it from the desktop (src/apps/webkit.c) and passes later addresses
  * through the file named by WRLD_REQUEST, one per line ("" = a new tab). */
@@ -629,7 +629,7 @@ ACT(act_about) {
     (void)a; (void)p; (void)d;
     char *html = g_strdup_printf("<!doctype html><title>About The WRLD Browser</title><body style=\"font-family:'Liberation Sans',sans-serif;margin:40px\">"
         "<h1 style='font-weight:normal'>The WRLD Browser</h1><p>WebKitGTK %u.%u.%u in THE WRLD OS's Linux layer, through the wrldcomp Wayland compositor.</p>"
-        "<p>Pages are drawn on the CPU. Downloads go to My Documents\\Downloads; cookies are kept in your profile.</p>"
+        "<p>Pages are drawn on the CPU. Downloads go to Downloads in your user folder; cookies are kept in your profile.</p>"
         "<p>The built-in browser is still there: run <code>start classicbrowser</code> in the Command Prompt.</p>",
         webkit_get_major_version(), webkit_get_minor_version(), webkit_get_micro_version());
     webkit_web_view_load_html(new_tab(NULL, NULL, TRUE), html, "about:wrld");
@@ -851,8 +851,8 @@ static void activate(GtkApplication *app, gpointer d) {
     } else session = webkit_network_session_new_ephemeral();
     g_free(data);
     /* (no favicon database: it is SQLite with shared-memory locking, which a file mapping here cannot give) */
-    const char *docs = g_getenv("WRLD_DOCS");
-    downloads_dir = docs ? g_build_filename(docs, "Downloads", NULL) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
+    const char *dldir = g_getenv("WRLD_DOWNLOADS");
+    downloads_dir = dldir && *dldir ? g_strdup(dldir) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
     g_signal_connect(session, "download-started", G_CALLBACK(on_download), NULL);
     const char *proxy = g_object_get_data(G_OBJECT(app), "wrld-proxy");
     cli_proxy = proxy != NULL;

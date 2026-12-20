@@ -1583,11 +1583,11 @@ static void nav_worker(void *arg) {
                 url_parse(r.url, sch, host, sizeof host, &port, path, sizeof path);
                 char *q = strchr(path, '?'); if (q) *q = 0;
                 const char *base = strrchr(path, '/'); base = base && base[1] ? base + 1 : "download.bin";
-                char dst[600]; snprintf(dst, sizeof dst, USER_DOCS "\\Downloads\\%s", base);
-                vfs_mkdir_p(USER_DOCS "\\Downloads");
+                char dst[600]; snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s", base);
+                vfs_mkdir_p(USER_DOWNLOADS);
                 vfs_write_file(dst, r.body, r.body_len);
                 char *h = kmalloc(2048);
-                snprintf(h, 2048, "<html><head><title>Download complete</title></head><body><h2>Download complete</h2><p>Saved <b>%s</b> (%u bytes) to <a href=\"file:///C:/Documents and Settings/User/My Documents/Downloads/\">My Documents\\Downloads</a>.</p></body></html>", base, r.body_len);
+                snprintf(h, 2048, "<html><head><title>Download complete</title></head><body><h2>Download complete</h2><p>Saved <b>%s</b> (%u bytes) to <a href=\"file:///C:/Documents and Settings/User/Downloads/\">Downloads</a>.</p></body></html>", base, r.body_len);
                 p = page_from_html(r.url, h, strlen(h), NULL); kfree(h);
             }
             if (p) { p->secure = r.secure; strlcpy(p->tls, r.tls_info, sizeof p->tls); }

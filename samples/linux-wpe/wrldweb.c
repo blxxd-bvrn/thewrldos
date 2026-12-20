@@ -785,7 +785,7 @@ static void do_action(int action, const char *arg) {
         char *html = g_strdup_printf("<!doctype html><title>About The WRLD Browser</title><body style=\"font-family:'Liberation Sans',sans-serif;margin:40px\">"
             "<h1 style='font-weight:normal'>The WRLD Browser</h1><p>WPE WebKit %u.%u.%u in THE WRLD OS's Linux layer.</p>"
             "<p>The page is rendered by WPE WebKit; the buttons, address bar, scroll bar and icons are native WRLD OS controls.</p>"
-            "<p>Pages are drawn on the CPU. Downloads go to My Documents\\Downloads; cookies are kept in your profile.</p>"
+            "<p>Pages are drawn on the CPU. Downloads go to Downloads in your user folder; cookies are kept in your profile.</p>"
             "<p>The built-in browser is still there: run <code>start classicbrowser</code> in the Command Prompt.</p>",
             webkit_get_major_version(), webkit_get_minor_version(), webkit_get_micro_version());
         webkit_web_view_load_html(new_tab(NULL, NULL, TRUE), html, "about:wrld"); g_free(html); break;
@@ -1196,8 +1196,8 @@ int main(int argc, char **argv) {
         g_free(cookies);
     } else session = webkit_network_session_new_ephemeral();
     g_free(data);
-    const char *docs = g_getenv("WRLD_DOCS");
-    downloads_dir = docs ? g_build_filename(docs, "Downloads", NULL) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
+    const char *dldir = g_getenv("WRLD_DOWNLOADS");
+    downloads_dir = dldir && *dldir ? g_strdup(dldir) : g_build_filename(g_get_home_dir(), "Downloads", NULL);
     g_signal_connect(session, "download-started", G_CALLBACK(on_download), NULL);
     const char *proxy = g_getenv("WRLD_PROXY");
     for (int i = 1; i < argc - 1; i++) if (!strcmp(argv[i], "--proxy")) proxy = argv[i + 1];

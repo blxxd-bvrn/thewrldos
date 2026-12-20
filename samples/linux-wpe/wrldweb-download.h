@@ -118,12 +118,12 @@ static int dl_active(void) { return dl_current && dl_current->visible; }
 static void dl_choose(int mode) {
     wpe_dl_t *d = dl_current; if (!d || !d->asking) return;
     if (!mode) { webkit_download_cancel(d->dl); d->visible = FALSE; dl_current = NULL; chrome_sync(); return; }
-    const char *dir = mode == 1 ? "/mnt/c/WRLD/Temp/Downloads" : downloads_dir;
+    const char *dir = downloads_dir;              /* the user's Downloads folder, never a temp folder */
     g_mkdir_with_parents(dir, 0755);
     d->mode = mode; g_free(d->dest); d->dest = unique_destination(dir, d->name);
     d->asking = FALSE;
     webkit_download_set_destination(d->dl, d->dest);
-    set_status(mode == 1 ? "Running the download when it finishes..." : "Downloading...");
+    set_status(mode == 1 ? "Opening the file when the download finishes..." : "Downloading...");
     chrome_sync();
 }
 static void dl_open_file(void) {
@@ -140,6 +140,16 @@ static void dl_close_dialog(void) {
     if (!d->done && !d->failed) { webkit_download_cancel(d->dl); d->visible = FALSE; dl_current = NULL; chrome_sync(); return; }
     dl_release(d);
 }
+/* /mnt/c/Documents and Settings/User/Downloads/x -> C:\Documents and Settings\User\Downloads\x */
+static void dl_win_path(const char *in, char *out, size_t cap) {
+    if (!out || !cap) return;
+    if (in && g_str_has_prefix(in, "/mnt/") && in[5] && in[6] == '/') {
+        size_t o = 0;
+        if (cap > 4) { out[o++] = g_ascii_toupper(in[5]); out[o++] = ':'; out[o++] = '\\'; }
+        for (const char *p = in + 7; *p && o + 1 < cap; p++) out[o++] = *p == '/' ? '\\' : *p;
+        out[o] = 0;
+    } else snprintf(out, cap, "%s", in ? in : "");
+}
 static void dl_fill_state(struct wrldwin_chrome *st) {
     wpe_dl_t *d = dl_current && dl_current->visible ? dl_current : NULL;
     st->dl_active = d != NULL;
@@ -154,7 +164,7 @@ static void dl_fill_state(struct wrldwin_chrome *st) {
     snprintf(st->dl_host, sizeof st->dl_host, "%s", d->host ? d->host : "this computer");
     char *tp = type_of(d->name ? d->name : "download");
     snprintf(st->dl_type, sizeof st->dl_type, "%s", tp); g_free(tp);
-    snprintf(st->dl_dest, sizeof st->dl_dest, "%s", d->dest ? d->dest : "");
+    dl_win_path(d->dest, st->dl_dest, sizeof st->dl_dest);
     snprintf(st->dl_error, sizeof st->dl_error, "%s", d->error);
 }
 static void dl_tick(void) {}

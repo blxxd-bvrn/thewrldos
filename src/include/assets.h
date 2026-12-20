@@ -114,6 +114,7 @@ enum {
     ICON_WRLD_GBA = 87,
     ICON_WRLD_ATARI = 88,
     ICON_WRLD_COLECO = 89,
-    ICON_COUNT = 90
+    ICON_DOWNLOADS = 90,
+    ICON_COUNT = 91
 };
 #endif

@@ -1180,7 +1180,7 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   The page is supplied without Cairo by the Linux
   browser process, and the default browser does not start GTK or a Wayland compositor.
   Find (Ctrl+F), zoom, Delete Browsing
-  History, downloads into My Documents\Downloads, cookies in the user's profile. The built-in engine is used on the 32-bit
+  History, downloads into the user's Downloads folder, cookies in the user's profile. The built-in engine is used on the 32-bit
   edition, on smaller machines, or when the Classic engine is chosen in Internet Options. The old
   WebKitGTK frontend remains available as a build-time fallback (`LX_WEBKITGTK=1 LX_WPE=0`).
   Pages always render at their normal 1:1 desktop size and are never auto-zoomed. **Mobile view**
@@ -1270,8 +1270,10 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   - **Downloads** ask as Internet Explorer does: *File Download - Security Warning* (name, type,
     size and server; Run, Save, Cancel), then the *File Download* window with a progress bar,
     the time left, where the file goes and the transfer rate, "Close this dialog box when
-    download completes", and Open / Open Folder. Run keeps the file in `C:\WRLD\Temp\Downloads`
-    and opens it when it is complete. Every file type is downloadable: anything other than an
+    download completes", and Open / Open Folder. Both Run and Save put the file in the user's
+    own `C:\Documents and Settings\User\Downloads` folder (shown on the desktop, in Explorer
+    and the Start menu with its Downloads icon), not in a browser temp folder; Run opens it
+    when it is complete. Every file type is downloadable: anything other than an
     HTML page is saved instead of displayed, any link with a file extension downloads even if
     the server mislabels its MIME type, and **File > Download This Page** (Ctrl+S) or the
     right-click menu can download the current page, a linked file or an image on demand.
@@ -1548,7 +1550,7 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Window:**
   - Back/Forward/Stop/Refresh/Home, an address bar with a padlock for HTTPS, and a status bar.
   - Page source, Save Page, Favorites.
-  - Error pages, `file://` folder listings, and downloads saved to `My Documents\Downloads`.
+  - Error pages, `file://` folder listings, and downloads saved to `Downloads`.
 
 ### Devices and drivers (`src/kernel/devmgr.c`, `src/include/devmgr.h`)
 Every driver is part of the kernel, so there is nothing to download or install by hand; the

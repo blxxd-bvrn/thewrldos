@@ -315,6 +315,7 @@ static const char *side_tile_name[ST_N] = { "Clock & Date", "Apps", "Search", "S
 static const int side_tile_icon[ST_N] = { ICON_CP_CLOCK, ICON_CP_PROGRAMS, ICON_SEARCH, ICON_FOLDER, ICON_BROWSER, ICON_TASKMGR, ICON_NOTEPAD, ICON_MEDIA_PLAYER };
 static const struct { const char *name, *action; int icon; } side_short[] = {
     { "My Documents", USER_DOCS, ICON_MY_DOCUMENTS },
+    { "Downloads", USER_DOWNLOADS, ICON_DOWNLOADS },
     { "My Computer", "::computer", ICON_COMPUTER },
     { "Control Panel", "::control", ICON_CONTROL_PANEL },
 };
@@ -529,9 +530,10 @@ static void side_run_result(int i) {
     side_search_focus = false;
 }
 static void side_shortcut(int i) {
-    if (i == 0) shell_open(USER_DOCS, NULL);
-    else if (i == 1) explorer_open("::computer");
-    else if (i == 2) app_launch("control", NULL);
+    if (i < 0 || i >= SIDE_SHORTCUTS) return;
+    if (!strcmp(side_short[i].action, "::computer")) explorer_open("::computer");
+    else if (!strcmp(side_short[i].action, "::control")) app_launch("control", NULL);
+    else shell_open(side_short[i].action, NULL);
 }
 static void side_quick_launch(int i) {
     if (i < 0 || i >= SIDE_QUICK) return;
@@ -914,12 +916,14 @@ static uint32_t dgen;
 void desktop_refresh(void) {
     extern int recycle_count(void);
     vfs_mkdir_p(USER_DOCS "\\My Pictures");
+    vfs_mkdir_p(USER_DOWNLOADS);
     ndicons = 0;
     const struct { const char *n; int ic; const char *p; } fixed[] = {
         { "My Documents", ICON_MY_DOCUMENTS, USER_DOCS }, { "My Computer", ICON_COMPUTER, "::computer" },
-        { "Recycle Bin", ICON_RECYCLE_BIN, "::recycle" } };
-    for (int i = 0; i < 3; i++) { strcpy(dicons[i].name, fixed[i].n); dicons[i].icon = i == 2 && recycle_count() ? ICON_RECYCLE_FULL : fixed[i].ic; strcpy(dicons[i].path, fixed[i].p); dicons[i].node = NULL; }
-    ndicons = 3;
+        { "Recycle Bin", ICON_RECYCLE_BIN, "::recycle" }, { "Downloads", ICON_DOWNLOADS, USER_DOWNLOADS } };
+    int nf = (int)ARRAY_LEN(fixed);
+    for (int i = 0; i < nf; i++) { strcpy(dicons[i].name, fixed[i].n); dicons[i].icon = i == 2 && recycle_count() ? ICON_RECYCLE_FULL : fixed[i].ic; strcpy(dicons[i].path, fixed[i].p); dicons[i].node = NULL; }
+    ndicons = nf;
     vnode_t *d = vfs_resolve(USER_DESKTOP, NULL);
     if (d) {
         vfs_sort_children(d);
@@ -1708,6 +1712,7 @@ static void sm_build(void) {
 }
 static const sm_item_t sm_right[] = {
     { "My Documents", NULL, ICON_MY_DOCUMENTS, "explorer:" USER_DOCS, true },
+    { "Downloads", NULL, ICON_DOWNLOADS, "explorer:" USER_DOWNLOADS, true },
     { "My Computer", NULL, ICON_COMPUTER, "explorer:::computer", true },
     { "The WRLD Search", NULL, ICON_SEARCH, "search", true },
     { NULL },

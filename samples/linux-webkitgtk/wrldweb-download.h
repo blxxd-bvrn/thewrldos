@@ -4,8 +4,8 @@
  *  2. Then the "File Download" progress window: the server and the file, a progress bar, the time
  *     left, where it goes and how fast, "Close this dialog box when download completes", and
  *     Open / Open Folder / Cancel (Close once it is done).
- * Run keeps the file in C:\WRLD\Temp\Downloads and has THE WRLD OS open it when it is complete;
- * Save asks where (My Documents\Downloads to start with). Open and Open Folder go through
+ * Run saves the file in the user's Downloads folder and has THE WRLD OS open it when it is complete;
+ * Save asks where (Downloads to start with). Open and Open Folder go through
  * /dev/wrld/window (WRLDWIN_OPEN), as a double-click in Explorer would. */
 #include <sys/ioctl.h>
 #include <fcntl.h>
@@ -285,8 +285,9 @@ static void on_warn_choice(GtkButton *b, gpointer p) {
     gtk_window_destroy(GTK_WINDOW(w));
     if (choice == 0) { webkit_download_cancel(d->dl); return; }
     d->mode = choice;
-    if (choice == 1) {                                        /* Run: a temporary copy THE WRLD OS opens when done */
-        char *path = unique_path("/mnt/c/WRLD/Temp/Downloads", d->name);
+    if (choice == 1) {                                        /* Run: saved in Downloads, THE WRLD OS opens it when done */
+        g_mkdir_with_parents(downloads_dir, 0755);
+        char *path = unique_path(downloads_dir, d->name);
         dl_start(d, path); g_free(path);
         return;
     }

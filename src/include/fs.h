@@ -70,4 +70,5 @@ int inflate_raw(const uint8_t *src, uint32_t srclen, uint8_t *dst, uint32_t dstc
 #define USER_HOME "C:\\Documents and Settings\\User"
 #define USER_DESKTOP USER_HOME "\\Desktop"
 #define USER_DOCS USER_HOME "\\My Documents"
+#define USER_DOWNLOADS USER_HOME "\\Downloads"
 #endif

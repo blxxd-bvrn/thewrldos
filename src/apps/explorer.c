@@ -67,6 +67,7 @@ static void title_for(expl_t *e, char *b, int cap) {
         if (!n) strlcpy(b, e->path, cap);
         else if (!n->parent) snprintf(b, cap, "%s (%c:)", vfs_drive_label(n->drive), n->drive);
         else if (!strcasecmp(e->path, USER_DOCS)) strlcpy(b, "My Documents", cap);
+        else if (!strcasecmp(e->path, USER_DOWNLOADS)) strlcpy(b, "Downloads", cap);
         else strlcpy(b, n->name, cap);
     }
 }
@@ -86,6 +87,7 @@ static void rebuild(expl_t *e) {
             }
         add_item(e, "Control Panel", ICON_CONTROL_PANEL, NULL, "::control", "System Folder", 2);
         add_item(e, "My Documents", ICON_MY_DOCUMENTS, vfs_resolve(USER_DOCS, NULL), USER_DOCS, "File Folder", 2);
+        add_item(e, "Downloads", ICON_DOWNLOADS, vfs_resolve(USER_DOWNLOADS, NULL), USER_DOWNLOADS, "File Folder", 2);
     } else if (!strcmp(e->path, "::recycle")) {
         vnode_t *r = recycler();
         for (vnode_t *c = r->child; c; c = c->next) { char p[256]; vfs_path(c, p, sizeof p); add_item(e, c->name, file_icon(c), c, p, file_type_name(c), 0); }
@@ -104,7 +106,7 @@ static void rebuild(expl_t *e) {
     if (e->sel >= e->n) e->sel = -1;
     char t[128]; title_for(e, t, sizeof t);
     wm_set_title(e->win, t);
-    e->win->icon = !strcmp(e->path, "::computer") ? ICON_COMPUTER : !strcmp(e->path, "::recycle") && !recycle_count() ? ICON_RECYCLE_BIN : !strcmp(e->path, "::recycle") ? ICON_RECYCLE_FULL : !strcasecmp(e->path, USER_DOCS) ? ICON_MY_DOCUMENTS : ICON_FOLDER_OPEN;
+    e->win->icon = !strcmp(e->path, "::computer") ? ICON_COMPUTER : !strcmp(e->path, "::recycle") && !recycle_count() ? ICON_RECYCLE_BIN : !strcmp(e->path, "::recycle") ? ICON_RECYCLE_FULL : !strcasecmp(e->path, USER_DOCS) ? ICON_MY_DOCUMENTS : !strcasecmp(e->path, USER_DOWNLOADS) ? ICON_DOWNLOADS : ICON_FOLDER_OPEN;
 }
 static void navigate(expl_t *e, const char *path, bool push) {
     if (!strcmp(path, "::control")) { control_open(NULL); return; }
@@ -439,11 +441,12 @@ static void expl_paint(window_t *w) {
             }
         }
         clicked = -1;
-        const char *op[] = { "My Computer", "My Documents", "Desktop", "Control Panel", "Recycle Bin" };
-        const int oi[] = { ICON_COMPUTER, ICON_MY_DOCUMENTS, ICON_DESKTOP, ICON_CONTROL_PANEL, ICON_RECYCLE_BIN };
-        pane_box(w, c, bx, &y, bw, "Other Places", op, oi, 5, &clicked);
+        const char *op[] = { "My Computer", "My Documents", "Downloads", "Desktop", "Control Panel", "Recycle Bin" };
+        const int oi[] = { ICON_COMPUTER, ICON_MY_DOCUMENTS, ICON_DOWNLOADS, ICON_DESKTOP, ICON_CONTROL_PANEL, ICON_RECYCLE_BIN };
+        pane_box(w, c, bx, &y, bw, "Other Places", op, oi, 6, &clicked);
         if (clicked == 0) navigate(e, "::computer", true); else if (clicked == 1) navigate(e, USER_DOCS, true);
-        else if (clicked == 2) navigate(e, USER_DESKTOP, true); else if (clicked == 3) control_open(NULL); else if (clicked == 4) navigate(e, "::recycle", true);
+        else if (clicked == 2) navigate(e, USER_DOWNLOADS, true); else if (clicked == 3) navigate(e, USER_DESKTOP, true);
+        else if (clicked == 4) control_open(NULL); else if (clicked == 5) navigate(e, "::recycle", true);
         /* details box */
         if (y + 80 < py + ph) {
             int hh = 25;

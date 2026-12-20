@@ -130,6 +130,7 @@ int file_icon(vnode_t *n) {
         if (str_ends_with_ci(n->name, ".app")) return ICON_APP_BUNDLE;
         if (!n->parent) { int k = vfs_drive_kind(n->drive); return k == 2 ? ICON_DRIVE_DMG : k == 3 ? ICON_DRIVE_CD : k == 4 ? ICON_DRIVE_USB : ICON_DRIVE; }
         if (!strcasecmp(n->name, "My Documents")) return ICON_MY_DOCUMENTS;
+        if (!strcasecmp(n->name, "Downloads")) return ICON_DOWNLOADS;
         if (!strcasecmp(n->name, "My Music")) return ICON_MY_MUSIC;
         if (!strcasecmp(n->name, "My Videos")) return ICON_MY_VIDEOS;
         if (!strcasecmp(n->name, "My Pictures")) return ICON_MY_PICTURES;

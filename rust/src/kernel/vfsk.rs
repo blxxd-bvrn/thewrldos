@@ -195,7 +195,7 @@ pub unsafe extern "C" fn vfs_init() {
     LABELS[2][..10].copy_from_slice(b"Local Disk");
     KINDS[2] = 1;
     for p in [&b"C:\\WRLD\\System32"[..], b"C:\\Program Files", b"C:\\Documents and Settings\\User\\Desktop",
-              b"C:\\Documents and Settings\\User\\My Documents", b"C:\\tmp"] {
+              b"C:\\Documents and Settings\\User\\My Documents", b"C:\\Documents and Settings\\User\\Downloads", b"C:\\tmp"] {
         mkdir_p(p);
     }
 }

@@ -252,6 +252,12 @@ unsafe fn upgrade(v: *mut Vol) {
         vol_sync(v);
         klog(c"persist: desktop shortcut renamed to The WRLD Browser".as_ptr());
     }
+    /* the user's Downloads folder, added to existing installations */
+    let dl = p(b"Documents and Settings\\User\\Downloads");
+    if vol_exists(v, dl.as_ptr() as _) == 0 && vol_mkdir(v, dl.as_ptr() as _) != 0 {
+        vol_sync(v);
+        klog(c"persist: created the Downloads folder".as_ptr());
+    }
 }
 /// Find the system partition (by volume serial, or the one with boot\wrld.elf) and load it into C:.
 #[no_mangle]
