@@ -658,7 +658,7 @@ $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/.egl-stub: samples/linux-webkitgtk/stub
 # static PIE with musl when musl-gcc is available.
 EMUCC := $(if $(MUSLCC),$(MUSLCC),gcc)
 EMU_LDFLAGS := $(if $(MUSLCC),-static-pie,)
-EMU_CFLAGS := -O3 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -std=gnu11
+EMU_CFLAGS := -O3 -DNDEBUG -fomit-frame-pointer -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -std=gnu11
 MGBA := samples/linux-emu/mgba
 MGBA_SRC := $(addprefix $(MGBA)/src/core/,bitmap-cache.c cache-set.c cheats.c config.c core.c directories.c input.c interface.c library.c lockstep.c log.c map-cache.c mem-search.c rewind.c serialize.c sync.c thread.c tile-cache.c timing.c) \
             $(addprefix $(MGBA)/src/gba/,audio.c bios.c cart/ereader.c cart/gpio.c cart/matrix.c cart/vfame.c cheats.c cheats/codebreaker.c cheats/gameshark.c cheats/parv3.c core.c dma.c gba.c hle-bios.c input.c io.c memory.c overrides.c renderers/cache-set.c renderers/common.c renderers/gl.c renderers/software-bg.c renderers/software-mode0.c renderers/software-obj.c renderers/video-software.c savedata.c serialize.c sharkport.c sio.c sio/gbp.c sio/joybus.c timer.c video.c) \
@@ -695,7 +695,7 @@ STELLA_C_OBJ := $(patsubst $(STELLA_DIR)/%.c,$(STELLA_OBJDIR)/%.o,$(STELLA_C_SOU
 STELLA_INC := -I$(STELLA_DIR) -I$(STELLA_DIR)/stella/src -I$(STELLA_DIR)/stella/stubs \
               -I$(STELLA_DIR)/stella/src/emucore -I$(STELLA_DIR)/stella/src/common \
               -I$(STELLA_DIR)/stella/src/gui -I$(STELLA_DIR)/libretro-common/include
-STELLA_COMMON := -O2 -D__LIBRETRO__ -DINLINE=inline -DHAVE_STDINT_H -DNDEBUG -w $(STELLA_INC)
+STELLA_COMMON := -O3 -D__LIBRETRO__ -DINLINE=inline -DHAVE_STDINT_H -DNDEBUG -fomit-frame-pointer -w $(STELLA_INC)
 $(STELLA_OBJDIR)/%.o: $(STELLA_DIR)/%.cxx
 	@mkdir -p $(dir $@)
 	g++ -std=gnu++11 -fexceptions -fno-rtti $(STELLA_COMMON) -c -o $@ $<
@@ -729,10 +729,43 @@ $(JOLLYCV_OBJDIR)/%.o: $(JOLLYCV_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(EMUCC) $(JOLLYCV_CFLAGS) -c -o $@ $<
 
+# WRLD Snes9x: Super Nintendo libretro core (Snes9x license).  Built static with
+# the system g++ like the Stella 2014 frontend.
+SNES_DIR := samples/linux-emu/snes9x
+SNES_COMM := $(SNES_DIR)/libretro/libretro-common
+SNES_OBJDIR := $(BUILD)/linux-emu/snes9x
+SNES_CORE_C_SRC := $(addprefix $(SNES_DIR)/,c4emu.c msu1.c zipfile.c srtc.c obc1.c bsflash.c tile.c bsx.c \
+                   spc7110.c fxemu.c sdd1.c seta.c sa1hw.c dsp.c filter/snes_ntsc.c)
+SNES_COMM_C_SRC := $(addprefix $(SNES_COMM)/,compat/compat_posix_string.c compat/compat_strcasestr.c compat/compat_snprintf.c \
+                   compat/compat_strl.c compat/fopen_utf8.c encodings/encoding_utf.c encodings/encoding_crc32.c \
+                   encodings/encoding_deflate.c features/features_cpu.c file/file_path.c file/file_path_io.c \
+                   streams/file_stream.c streams/file_stream_transforms.c string/rstrtod.c string/stdstring.c \
+                   time/rtime.c vfs/vfs_implementation.c vfs/vfs_hybrid.c file/retro_dirent.c)
+SNES_CXX_SRC := $(addprefix $(SNES_DIR)/,apu/apu.cpp apu/bapu/dsp/sdsp.cpp apu/bapu/smp/smp.cpp \
+                apu/bapu/smp/smp_state.cpp cheats2.cpp clip.cpp controls.cpp cpu.cpp cpuexec.cpp cpuops.cpp \
+                crosshairs.cpp dma.cpp gfx.cpp globals.cpp loadzip.cpp memmap.cpp ppu.cpp sa1.cpp sa1cpu.cpp \
+                snapshot.cpp sha256.cpp bml.cpp fscompat.cpp libretro/libretro.cpp)
+SNES_C_OBJ := $(patsubst $(SNES_DIR)/%.c,$(SNES_OBJDIR)/%.o,$(SNES_CORE_C_SRC)) \
+              $(patsubst $(SNES_COMM)/%.c,$(SNES_OBJDIR)/common/%.o,$(SNES_COMM_C_SRC))
+SNES_CXX_OBJ := $(patsubst $(SNES_DIR)/%.cpp,$(SNES_OBJDIR)/%.o,$(SNES_CXX_SRC))
+SNES_INC := -I$(SNES_DIR) -I$(SNES_DIR)/apu -I$(SNES_DIR)/apu/bapu -I$(SNES_DIR)/libretro -I$(SNES_COMM)/include
+SNES_CFLAGS := $(EMU_CORE_CFLAGS) -D__LIBRETRO__ -DALLOW_CPU_OVERCLOCK -DSKIP_STDIO_REDEFINES $(SNES_INC)
+SNES_CXXFLAGS := -O3 -DNDEBUG -fomit-frame-pointer -fno-rtti -fno-exceptions -fno-strict-aliasing \
+                 -w -D_GNU_SOURCE -D__LIBRETRO__ -DALLOW_CPU_OVERCLOCK -DSKIP_STDIO_REDEFINES -DHAVE_STRINGS_H $(SNES_INC)
+$(SNES_OBJDIR)/%.o: $(SNES_DIR)/%.c
+	@mkdir -p $(dir $@)
+	gcc $(SNES_CFLAGS) -c -o $@ $<
+$(SNES_OBJDIR)/common/%.o: $(SNES_COMM)/%.c
+	@mkdir -p $(dir $@)
+	gcc $(SNES_CFLAGS) -c -o $@ $<
+$(SNES_OBJDIR)/%.o: $(SNES_DIR)/%.cpp
+	@mkdir -p $(dir $@)
+	g++ $(SNES_CXXFLAGS) -c -o $@ $<
+
 LXEMU := $(LXROOT)/Linux/usr/local/bin/wrldnes $(LXROOT)/Linux/usr/local/bin/wrldmgba \
          $(LXROOT)/Linux/usr/local/bin/wrldatari $(LXROOT)/Linux/usr/local/bin/wrldatari2600 \
          $(LXROOT)/Linux/usr/local/bin/wrldatari800 $(LXROOT)/Linux/usr/local/bin/wrldatari7800 \
-         $(LXROOT)/Linux/usr/local/bin/wrldcoleco
+         $(LXROOT)/Linux/usr/local/bin/wrldcoleco $(LXROOT)/Linux/usr/local/bin/wrldsnes
 $(LXROOT)/Linux/usr/local/bin/wrldnes: samples/linux-emu/wrldnes.c samples/linux-emu/emu_common.h samples/linux-emu/agnes/agnes.c samples/linux-emu/agnes/agnes.h samples/linux-gnome/wrldwin.h
 	@mkdir -p $(dir $@)
 	$(EMUCC) $(EMU_CFLAGS) -Wno-type-limits -Isamples/linux-emu -o $@ samples/linux-emu/wrldnes.c $(EMU_LDFLAGS) -lm
@@ -782,6 +815,10 @@ ifeq ($(MUSLCC),)
 	@for lib in $$(ldd $@ | awk '/=> \// { print $$3 }'); do cp -L $$lib $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/; done
 	@mkdir -p $(LXROOT)/Linux/usr/lib64 && cp -L /lib64/ld-linux-x86-64.so.2 $(LXROOT)/Linux/usr/lib64/
 endif
+$(LXROOT)/Linux/usr/local/bin/wrldsnes: samples/linux-emu/wrldsnes.c samples/linux-emu/emu_libretro.h samples/linux-emu/emu_common.h $(SNES_C_OBJ) $(SNES_CXX_OBJ) samples/linux-gnome/wrldwin.h
+	@mkdir -p $(dir $@) $(BUILD)/linux-emu
+	gcc -O3 -DNDEBUG -std=gnu11 -D_GNU_SOURCE -w $(SNES_INC) -c samples/linux-emu/wrldsnes.c -o $(BUILD)/linux-emu/wrldsnes.o
+	g++ -static-pie -pthread -o $@ $(BUILD)/linux-emu/wrldsnes.o $(SNES_C_OBJ) $(SNES_CXX_OBJ) -lm
 # the build machine's BusyBox, when it is position-independent (Debian/Ubuntu's "busybox" package; their
 # "busybox-static" is linked at a fixed address in the low 4 GiB, which the kernel keeps for itself)
 LXBUSYBOX := $(firstword $(foreach b,/usr/bin/busybox /bin/busybox,$(if $(wildcard $(b)),$(if $(shell readelf -h $(b) 2>/dev/null | grep -q DYN && echo pie),$(b)))))

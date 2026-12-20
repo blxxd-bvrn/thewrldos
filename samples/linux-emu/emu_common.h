@@ -48,6 +48,42 @@ typedef struct {
 
 typedef void (*emu_key_fn)(void *ctx, const struct wrldwin_event *ev, int down);
 
+/* Open Sound System ioctls understood by /dev/dsp on THE WRLD OS. */
+#define EMU_OSS_AFMT_S16_LE 0x10
+#define EMU_OSS_SNDCTL_DSP_SYNC 0x5001
+#define EMU_OSS_SNDCTL_DSP_SPEED 0xC0045002
+#define EMU_OSS_SNDCTL_DSP_SETFMT 0xC0045005
+#define EMU_OSS_SNDCTL_DSP_CHANNELS 0xC0045006
+
+static int emu_write_all(int fd, const void *buf, size_t n) {
+    const uint8_t *p = (const uint8_t *)buf;
+    while (n) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) return -1;
+        p += (size_t)w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* Open /dev/dsp as 16-bit stereo at the given rate; -1 when there is no sound device. */
+static int emu_audio_open(int sample_rate) {
+    int fd = open("/dev/dsp", O_WRONLY);
+    if (fd < 0) return -1;
+    int fmt = EMU_OSS_AFMT_S16_LE, ch = 2, rate = sample_rate;
+    if (ioctl(fd, EMU_OSS_SNDCTL_DSP_SETFMT, &fmt) < 0 ||
+        ioctl(fd, EMU_OSS_SNDCTL_DSP_CHANNELS, &ch) < 0 ||
+        ioctl(fd, EMU_OSS_SNDCTL_DSP_SPEED, &rate) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static int emu_key_code(uint32_t code) {
     if (code >= 'a' && code <= 'z') code -= ('a' - 'A');
     return code < EMU_KEY_MAX ? (int)code : -1;
@@ -201,6 +237,56 @@ static void emu_clear_argb(emu_win_t *g, uint32_t color) {
     for (size_t i = 0; i < n; i++) d[i] = color;
 }
 
+/* Push indexed 8-bit pixels through a palette (pal[src & mask]), aspect-preserving
+ * nearest-neighbour with integer scaling when the window is large enough. */
+static void emu_present_lut8(emu_win_t *g, const uint8_t *src, const uint32_t *pal, int sw, int sh, int mask) {
+    if (!g->px || !src || sw <= 0 || sh <= 0 || g->w <= 0 || g->h <= 0) return;
+    uint32_t *dst = g->px;
+    int dw = g->w, dh = g->h;
+    if (g->clear_bg) { emu_clear_argb(g, 0xFF101010u); g->clear_bg = 0; }
+    int scale = dw / sw;
+    int sy = dh / sh;
+    if (sy < scale) scale = sy;
+    if (scale >= 1) {
+        int ow = sw * scale, oh = sh * scale;
+        int ox = (dw - ow) / 2, oy = (dh - oh) / 2;
+        for (int y = 0; y < sh; y++) {
+            const uint8_t *srow = src + (size_t)y * sw;
+            uint32_t *drow = dst + (size_t)(oy + y * scale) * dw + ox;
+            if (scale == 1) {
+                for (int x = 0; x < sw; x++) drow[x] = pal[srow[x] & mask];
+            } else {
+                for (int x = 0; x < sw; x++) {
+                    uint32_t c = pal[srow[x] & mask];
+                    uint32_t *p = drow + (size_t)x * scale;
+                    for (int k = 0; k < scale; k++) p[k] = c;
+                }
+            }
+            for (int k = 1; k < scale; k++)
+                memcpy(dst + (size_t)(oy + y * scale + k) * dw + ox, drow, (size_t)ow * 4);
+        }
+    } else {
+        int dw2, dh2;
+        if ((long long)dw * sh <= (long long)dh * sw) {
+            dw2 = dw; dh2 = (int)((long long)dw * sh / sw); if (dh2 < 1) dh2 = 1;
+        } else {
+            dh2 = dh; dw2 = (int)((long long)dh * sw / sh); if (dw2 < 1) dw2 = 1;
+        }
+        int ox = (dw - dw2) / 2, oy = (dh - dh2) / 2;
+        for (int y = 0; y < dh2; y++) {
+            int srow_y = (int)((long long)y * sh / dh2);
+            const uint8_t *srow = src + (size_t)srow_y * sw;
+            uint32_t *drow = dst + (size_t)(oy + y) * dw + ox;
+            int sx = 0, err = 0;
+            for (int x = 0; x < dw2; x++) {
+                drow[x] = pal[srow[sx] & mask];
+                err += sw;
+                while (err >= dw2) { err -= dw2; sx++; }
+            }
+        }
+    }
+}
+
 /* Push 0xAARRGGBB pixels, aspect-preserving nearest-neighbour with integer
  * scaling when the window is large enough for pixel-perfect output. */
 static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh) {
@@ -217,10 +303,14 @@ static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh)
         for (int y = 0; y < sh; y++) {
             const uint32_t *srow = src + (size_t)y * sw;
             uint32_t *drow = dst + (size_t)(oy + y * scale) * dw + ox;
-            for (int x = 0; x < sw; x++) {
-                uint32_t c = srow[x] | 0xFF000000u;
-                uint32_t *p = drow + (size_t)x * scale;
-                for (int k = 0; k < scale; k++) p[k] = c;
+            if (scale == 1) {
+                for (int x = 0; x < sw; x++) drow[x] = srow[x] | 0xFF000000u;
+            } else {
+                for (int x = 0; x < sw; x++) {
+                    uint32_t c = srow[x] | 0xFF000000u;
+                    uint32_t *p = drow + (size_t)x * scale;
+                    for (int k = 0; k < scale; k++) p[k] = c;
+                }
             }
             for (int k = 1; k < scale; k++)
                 memcpy(dst + (size_t)(oy + y * scale + k) * dw + ox, drow, (size_t)ow * 4);
@@ -237,9 +327,11 @@ static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh)
             int srow_y = (int)((long long)y * sh / dh2);
             const uint32_t *srow = src + (size_t)srow_y * sw;
             uint32_t *drow = dst + (size_t)(oy + y) * dw + ox;
+            int sx = 0, err = 0;
             for (int x = 0; x < dw2; x++) {
-                int sx = (int)((long long)x * sw / dw2);
                 drow[x] = srow[sx] | 0xFF000000u;
+                err += sw;
+                while (err >= dw2) { err -= dw2; sx++; }
             }
         }
     }
@@ -269,10 +361,14 @@ static void emu_present_rgb565(emu_win_t *g, const uint16_t *src, int sw, int sh
         for (int y = 0; y < sh; y++) {
             const uint16_t *srow = src + (size_t)y * stride;
             uint32_t *drow = dst + (size_t)(oy + y * scale) * dw + ox;
-            for (int x = 0; x < sw; x++) {
-                uint32_t c = emu_rgb565_to_argb(srow[x]);
-                uint32_t *p = drow + (size_t)x * scale;
-                for (int k = 0; k < scale; k++) p[k] = c;
+            if (scale == 1) {
+                for (int x = 0; x < sw; x++) drow[x] = emu_rgb565_to_argb(srow[x]);
+            } else {
+                for (int x = 0; x < sw; x++) {
+                    uint32_t c = emu_rgb565_to_argb(srow[x]);
+                    uint32_t *p = drow + (size_t)x * scale;
+                    for (int k = 0; k < scale; k++) p[k] = c;
+                }
             }
             for (int k = 1; k < scale; k++)
                 memcpy(dst + (size_t)(oy + y * scale + k) * dw + ox, drow, (size_t)ow * 4);
@@ -289,9 +385,11 @@ static void emu_present_rgb565(emu_win_t *g, const uint16_t *src, int sw, int sh
             int srow_y = (int)((long long)y * sh / dh2);
             const uint16_t *srow = src + (size_t)srow_y * stride;
             uint32_t *drow = dst + (size_t)(oy + y) * dw + ox;
+            int sx = 0, err = 0;
             for (int x = 0; x < dw2; x++) {
-                int sx = (int)((long long)x * sw / dw2);
                 drow[x] = emu_rgb565_to_argb(srow[sx]);
+                err += sw;
+                while (err >= dw2) { err -= dw2; sx++; }
             }
         }
     }

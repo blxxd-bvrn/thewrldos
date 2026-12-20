@@ -15,6 +15,7 @@
 #define EMU_LR_MAX_OPTIONS 192
 #define EMU_LR_KEYMAX      256
 
+
 typedef struct emu_lr emu_lr_t;
 typedef int (*emu_lr_input_fn)(emu_lr_t *lr, int port, int device, int index, int id);
 typedef void (*emu_lr_setup_fn)(emu_lr_t *lr);
@@ -36,6 +37,8 @@ struct emu_lr {
     emu_lr_input_fn input;
     void *frame_buf;
     size_t frame_cap;
+    int16_t abuf[2048];
+    int abuf_n;
 };
 
 static emu_lr_t *emu_lr_current;
@@ -287,19 +290,27 @@ static void emu_lr_video(const void *data, unsigned width, unsigned height, size
     emu_present(&lr->win);
 }
 
-static void emu_lr_audio_sample(int16_t left, int16_t right) {
-    emu_lr_t *lr = emu_lr_current;
-    if (!lr || lr->audio_fd < 0) return;
-    int16_t frame[2] = { left, right };
-    if (emu_lr_write_all(lr->audio_fd, (const uint8_t *)frame, sizeof frame) != 0) {
+static void emu_lr_audio_flush(emu_lr_t *lr) {
+    if (!lr || lr->abuf_n <= 0) return;
+    int n = lr->abuf_n;
+    lr->abuf_n = 0;
+    if (lr->audio_fd >= 0 &&
+        emu_lr_write_all(lr->audio_fd, (const uint8_t *)lr->abuf, (size_t)n * 2 * sizeof(int16_t)) != 0) {
         close(lr->audio_fd);
         lr->audio_fd = -1;
     }
 }
-
+static void emu_lr_audio_sample(int16_t left, int16_t right) {
+    emu_lr_t *lr = emu_lr_current;
+    if (!lr) return;
+    if (lr->abuf_n >= (int)(sizeof lr->abuf / sizeof lr->abuf[0])) emu_lr_audio_flush(lr);
+    lr->abuf[lr->abuf_n++] = left;
+    lr->abuf[lr->abuf_n++] = right;
+}
 static size_t emu_lr_audio_batch(const int16_t *data, size_t frames) {
     emu_lr_t *lr = emu_lr_current;
     if (!lr || lr->audio_fd < 0 || !data || !frames) return frames;
+    emu_lr_audio_flush(lr);
     if (emu_lr_write_all(lr->audio_fd, (const uint8_t *)data, frames * 2 * sizeof(int16_t)) != 0) {
         close(lr->audio_fd);
         lr->audio_fd = -1;
@@ -400,6 +411,7 @@ static int emu_lr_run(const char *rom_path, const char *title, int scale,
             retro_reset();
         }
         retro_run();
+        emu_lr_audio_flush(&lr);
     }
 
     emu_win_close(&lr.win);

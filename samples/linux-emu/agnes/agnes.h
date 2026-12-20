@@ -79,6 +79,10 @@ bool agnes_next_frame(agnes_t *agnes);
 
 agnes_color_t agnes_get_screen_pixel(const agnes_t *agnes, int x, int y);
 
+/* NES APU output: interleaved stereo 16-bit PCM frames at 44.1 kHz.  Returns
+ * the number of frames copied (they are removed from the ring). */
+int agnes_audio_read(agnes_t *agnes, int16_t *out, int max_frames);
+
 #ifdef __cplusplus
 }
 #endif

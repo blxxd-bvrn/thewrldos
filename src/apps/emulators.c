@@ -9,14 +9,16 @@
 
 #define EMU_NES    "C:\\Linux\\usr\\local\\bin\\wrldnes"
 #define EMU_MGBA   "C:\\Linux\\usr\\local\\bin\\wrldmgba"
+#define EMU_SNES   "C:\\Linux\\usr\\local\\bin\\wrldsnes"
 #define EMU_ATARI  "C:\\Linux\\usr\\local\\bin\\wrldatari"
 #define EMU_COLECO "C:\\Linux\\usr\\local\\bin\\wrldcoleco"
 #define COLECO_BIOS "C:\\WRLD\\BIOS\\coleco.rom"
 
-enum { EMU_KIND_NES, EMU_KIND_MGBA, EMU_KIND_ATARI, EMU_KIND_COLECO };
+enum { EMU_KIND_NES, EMU_KIND_MGBA, EMU_KIND_SNES, EMU_KIND_ATARI, EMU_KIND_COLECO };
 
 static void emu_pick_nes(void *ctx, const char *path);
 static void emu_pick_mgba(void *ctx, const char *path);
+static void emu_pick_snes(void *ctx, const char *path);
 static void emu_pick_atari(void *ctx, const char *path);
 static void emu_pick_coleco(void *ctx, const char *path);
 
@@ -56,6 +58,7 @@ static void emu_open(int kind, const char *path) {
     switch (kind) {
     case EMU_KIND_NES:    exe = EMU_NES;    label = "WRLD NES";    prog = "wrldnes"; break;
     case EMU_KIND_MGBA:   exe = EMU_MGBA;   label = "WRLD mGBA";   prog = "wrldmgba"; break;
+    case EMU_KIND_SNES:   exe = EMU_SNES;   label = "WRLD Snes9x"; prog = "wrldsnes"; break;
     case EMU_KIND_ATARI:  exe = EMU_ATARI;  label = "WRLD Atari";  prog = "wrldatari"; break;
     default:              exe = EMU_COLECO; label = "WRLD ColecoVision"; prog = "wrldcoleco"; break;
     }
@@ -64,6 +67,8 @@ static void emu_open(int kind, const char *path) {
             file_dialog("Open NES ROM", USER_DOCS, false, ".nes", emu_pick_nes, NULL);
         else if (kind == EMU_KIND_MGBA)
             file_dialog("Open Game Boy or GBA ROM", USER_DOCS, false, NULL, emu_pick_mgba, NULL);
+        else if (kind == EMU_KIND_SNES)
+            file_dialog("Open Super Nintendo ROM", USER_DOCS, false, NULL, emu_pick_snes, NULL);
         else if (kind == EMU_KIND_ATARI) {
             file_dialog("Open Atari ROM", USER_DOCS, false, NULL, emu_pick_atari, NULL);
         } else {
@@ -98,6 +103,10 @@ static void emu_open(int kind, const char *path) {
         ext_ok = emu_ext_is(e, "gb", "gbc", "gba", NULL);
         ask = "Choose a Game Boy, Game Boy Color or Game Boy Advance ROM (.gb, .gbc or .gba).";
         min_size = 0xC0;
+    } else if (kind == EMU_KIND_SNES) {
+        ext_ok = emu_ext_is(e, "smc", "sfc", "fig", "swc");
+        ask = "Choose a Super Nintendo ROM (.smc or .sfc).";
+        min_size = 1024;
     } else if (kind == EMU_KIND_ATARI) {
         ext_ok = emu_ext_is(e, "a26", "a52", "a78", "atr") ||
                  emu_ext_is(e, "xex", "xfd", "cas", "atx") ||
@@ -168,10 +177,12 @@ static void emu_open(int kind, const char *path) {
 
 static void emu_pick_nes(void *ctx, const char *path) { (void)ctx; emu_open(EMU_KIND_NES, path); }
 static void emu_pick_mgba(void *ctx, const char *path) { (void)ctx; emu_open(EMU_KIND_MGBA, path); }
+static void emu_pick_snes(void *ctx, const char *path) { (void)ctx; emu_open(EMU_KIND_SNES, path); }
 static void emu_pick_atari(void *ctx, const char *path) { (void)ctx; emu_open(EMU_KIND_ATARI, path); }
 static void emu_pick_coleco(void *ctx, const char *path) { (void)ctx; emu_open(EMU_KIND_COLECO, path); }
 
 void emulator_nes_open(const char *path) { emu_open(EMU_KIND_NES, path); }
 void emulator_mgba_open(const char *path) { emu_open(EMU_KIND_MGBA, path); }
+void emulator_snes_open(const char *path) { emu_open(EMU_KIND_SNES, path); }
 void emulator_atari_open(const char *path) { emu_open(EMU_KIND_ATARI, path); }
 void emulator_coleco_open(const char *path) { emu_open(EMU_KIND_COLECO, path); }

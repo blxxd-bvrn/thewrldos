@@ -80,6 +80,12 @@ def make_nes(path):
     # rendering on: background
     a.imm(0xA9, 0x00); a.ab(0x8D, 0x2000)
     a.imm(0xA9, 0x0A); a.ab(0x8D, 0x2001)
+    # APU: pulse 1, constant volume 15, 50% duty, length halted -> a steady tone
+    a.imm(0xA9, 0x01); a.ab(0x8D, 0x4015)   # enable pulse 1
+    a.imm(0xA9, 0xBF); a.ab(0x8D, 0x4000)   # duty 2, halt length, constant volume 15
+    a.imm(0xA9, 0x00); a.ab(0x8D, 0x4001)   # sweep off
+    a.imm(0xA9, 0xFD); a.ab(0x8D, 0x4002)   # timer low (~440 Hz)
+    a.imm(0xA9, 0x08); a.ab(0x8D, 0x4003)   # timer high 0, length load
     a.label("main")
     a.label("w2")
     a.ab(0x2C, 0x2002)
@@ -93,12 +99,14 @@ def make_nes(path):
     a.imm(0xA9, 0x3F); a.ab(0x8D, 0x2006)
     a.imm(0xA9, 0x00); a.ab(0x8D, 0x2006)
     a.imm(0xA9, 0x16); a.ab(0x8D, 0x2007)   # red backdrop
+    a.imm(0xA9, 0x7F); a.ab(0x8D, 0x4002)   # higher tone while A is held
     a.ab(0x4C, 0)                           # JMP main (patched)
     jmp_a = len(a.code) - 2
     a.label("noA")
     a.imm(0xA9, 0x3F); a.ab(0x8D, 0x2006)
     a.imm(0xA9, 0x00); a.ab(0x8D, 0x2006)
     a.imm(0xA9, 0x11); a.ab(0x8D, 0x2007)   # blue backdrop
+    a.imm(0xA9, 0xFD); a.ab(0x8D, 0x4002)   # back to the lower tone
     a.ab(0x4C, 0)                           # JMP main
     jmp_b = len(a.code) - 2
     a.label("rti")
@@ -443,9 +451,47 @@ def make_coleco(path, bios_path):
         f.write(rom)
 
 
+def make_snes(path):
+    """Minimal public-domain LoROM test: green backdrop (CGRAM[0] = 0x03E0)."""
+    code = bytearray()
+    # SEI; LDA #$8F; STA $2100 (force blank); LDA #$E0; STA $2122; LDA #$03; STA $2122;
+    # LDA #$0F; STA $2100 (display on, brightness 15); JMP self; RTI
+    code += bytes([0x78])
+    code += bytes([0xA9, 0x8F, 0x8D, 0x00, 0x21])
+    code += bytes([0xA9, 0xE0, 0x8D, 0x22, 0x21])
+    code += bytes([0xA9, 0x03, 0x8D, 0x22, 0x21])
+    code += bytes([0xA9, 0x0F, 0x8D, 0x00, 0x21])
+    loop = 0x8000 + len(code)
+    code += bytes([0x4C, loop & 0xFF, loop >> 8])
+    rti = 0x8000 + len(code)
+    code += bytes([0x40])
+    rom = bytearray(0x8000)
+    rom[:len(code)] = code
+    rom[0x7FC0:0x7FC0 + 21] = b"WRLD TEST SNES".ljust(21, b" ")
+    rom[0x7FD5] = 0x20          # LoROM
+    rom[0x7FD6] = 0x00          # ROM only
+    rom[0x7FD7] = 0x05          # 32 KB
+    rom[0x7FD8] = 0x00
+    rom[0x7FD9] = 0x01          # NTSC
+    rom[0x7FDA] = 0x00
+    rom[0x7FDB] = 0x00
+    reset = 0x8000
+    struct.pack_into("<H", rom, 0x7FF4, rti)    # COP
+    struct.pack_into("<H", rom, 0x7FF6, rti)    # BRK
+    struct.pack_into("<H", rom, 0x7FF8, rti)    # ABORT
+    struct.pack_into("<H", rom, 0x7FFA, rti)    # NMI
+    struct.pack_into("<H", rom, 0x7FFC, reset)  # RESET
+    struct.pack_into("<H", rom, 0x7FFE, rti)    # IRQ/BRK
+    chk = sum(rom) & 0xFFFF
+    struct.pack_into("<HH", rom, 0x7FDC, chk ^ 0xFFFF, chk)
+    with open(path, "wb") as f:
+        f.write(rom)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     make_nes(os.path.join(OUT, "WRLD Test (NES).nes"))
+    make_snes(os.path.join(OUT, "WRLD Test (SNES).sfc"))
     make_gb(os.path.join(OUT, "WRLD Test (GB).gb"))
     make_gba(os.path.join(OUT, "WRLD Test (GBA).gba"))
     make_atari2600(os.path.join(OUT, "WRLD Test (Atari 2600).a26"))
@@ -460,7 +506,8 @@ def main():
                 "public-domain homebrew test images.  They contain no commercial\n"
                 "game data.  (The Game Boy image carries the standard header logo\n"
                 "bytes required by Game Boy emulators and cartridges.)\n\n"
-                "WRLD Test (NES).nes  - blue backdrop; hold Z (A) for red.\n"
+                "WRLD Test (NES).nes  - blue backdrop with a pulse tone; hold Z (A) for red and a higher tone.\n"
+                "WRLD Test (SNES).sfc - green backdrop.\n"
                 "WRLD Test (GB).gb    - patterned brick; hold Z (A) to invert shades.\n"
                 "WRLD Test (GBA).gba  - blue screen; hold Z (A) for red.\n"
                 "WRLD Test (Atari 2600).a26 - blue screen; hold Z (fire) for red.\n"

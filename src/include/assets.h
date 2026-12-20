@@ -115,6 +115,8 @@ enum {
     ICON_WRLD_ATARI = 88,
     ICON_WRLD_COLECO = 89,
     ICON_DOWNLOADS = 90,
-    ICON_COUNT = 91
+    ICON_WRLD_SNES = 91,
+    ICON_WRLD_PSP = 92,
+    ICON_COUNT = 93
 };
 #endif

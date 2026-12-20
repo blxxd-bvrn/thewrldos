@@ -6,8 +6,9 @@
  * Controls: arrows or W/A/S/D, Z or J = A, X or K = B, Enter = Start,
  * Right Shift or Backspace = Select, F2 = reset, Esc = quit.  The window is
  * resizable; the 256x240 picture is centred with pixel-perfect integer
- * scaling whenever it fits.  Agnes does not implement the NES APU, so this
- * frontend is silent. */
+ * scaling whenever it fits.  The NES APU (two pulse channels, triangle, noise
+ * and DMC) plays through /dev/dsp as 44.1 kHz stereo when the OS has an audio
+ * device. */
 #include "emu_common.h"
 #include "agnes/agnes.c"
 
@@ -81,7 +82,11 @@ int main(int argc, char **argv) {
     }
     emu_keys_t keys;
     memset(&keys, 0, sizeof keys);
-    uint32_t frame[NES_W * NES_H];
+    uint32_t palette[64];
+    for (int i = 0; i < 64; i++)
+        palette[i] = 0xFF000000u | ((uint32_t)g_colors[i].r << 16) | ((uint32_t)g_colors[i].g << 8) | g_colors[i].b;
+    int audio_fd = emu_audio_open(44100);
+    int16_t audio_buf[1024 * 2];
     double next = 0.0;
     int rc = 0;
 
@@ -100,18 +105,22 @@ int main(int argc, char **argv) {
             rc = 1;
             break;
         }
-        for (int y = 0; y < NES_H; y++) {
-            int row = y * NES_W;
-            for (int x = 0; x < NES_W; x++) {
-                agnes_color_t c = agnes_get_screen_pixel(app.agnes, x, y);
-                frame[row + x] = 0xFF000000u | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
+        int got;
+        while ((got = agnes_audio_read(app.agnes, audio_buf, 1024)) > 0) {
+            if (audio_fd >= 0 && emu_write_all(audio_fd, audio_buf, (size_t)got * 4) != 0) {
+                close(audio_fd);
+                audio_fd = -1;
             }
         }
-        emu_present_rgb32(&win, frame, NES_W, NES_H);
+        emu_present_lut8(&win, app.agnes->ppu.screen_buffer, palette, NES_W, NES_H, 0x3F);
         emu_present(&win);
     }
 
     emu_win_close(&win);
+    if (audio_fd >= 0) {
+        ioctl(audio_fd, EMU_OSS_SNDCTL_DSP_SYNC, 0);
+        close(audio_fd);
+    }
     agnes_destroy(app.agnes);
     free(app.rom);
     return rc;

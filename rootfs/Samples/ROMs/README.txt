@@ -6,7 +6,8 @@ public-domain homebrew test images.  They contain no commercial
 game data.  (The Game Boy image carries the standard header logo
 bytes required by Game Boy emulators and cartridges.)
 
-WRLD Test (NES).nes  - blue backdrop; hold Z (A) for red.
+WRLD Test (NES).nes  - blue backdrop with a pulse tone; hold Z (A) for red and a higher tone.
+WRLD Test (SNES).sfc - green backdrop.
 WRLD Test (GB).gb    - patterned brick; hold Z (A) to invert shades.
 WRLD Test (GBA).gba  - blue screen; hold Z (A) for red.
 WRLD Test (Atari 2600).a26 - blue screen; hold Z (fire) for red.

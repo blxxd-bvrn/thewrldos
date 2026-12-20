@@ -26,6 +26,7 @@ const app_info_t app_table[] = {
     { "sentinel", "WRLD Sentinel", "Aegis Ridge 3D FPS: five weapons, three sectors", ICON_FPS },
     { "wrldnes", "WRLD NES", "Play NES games with Agnes (64-bit edition)", ICON_WRLD_NES },
     { "wrldmgba", "WRLD mGBA", "Play Game Boy, Game Boy Color and GBA games (64-bit edition)", ICON_WRLD_GBA },
+    { "wrldsnes", "WRLD Snes9x", "Play Super Nintendo games (64-bit edition)", ICON_WRLD_SNES },
     { "wrldatari", "WRLD Atari", "Play Atari 2600, 5200/800 and 7800 games (64-bit edition)", ICON_WRLD_ATARI },
     { "wrldcoleco", "WRLD ColecoVision", "Play ColecoVision games with JollyCV (64-bit edition)", ICON_WRLD_COLECO },
     { "wmplayer", "THE WRLD Media Player", "Play music and sounds", ICON_MEDIA_PLAYER },
@@ -60,7 +61,7 @@ static const struct { const char *alias, *id; } app_aliases[] = {
     { "cleanup", "cleanmgr" }, { "diskpart", "diskmgmt" }, { "policy", "gpedit" },
     { "tts", "speech" }, { "narrator", "speech" }, { "say", "speech" },
     { "smartpilotgpt", "smartpilot" }, { "gpt", "smartpilot" },
-    { "nes", "wrldnes" }, { "mgba", "wrldmgba" },
+    { "nes", "wrldnes" }, { "mgba", "wrldmgba" }, { "snes", "wrldsnes" }, { "snes9x", "wrldsnes" }, { "supernintendo", "wrldsnes" },
     { "atari", "wrldatari" }, { "atari2600", "wrldatari" }, { "atari5200", "wrldatari" }, { "atari7800", "wrldatari" },
     { "coleco", "wrldcoleco" }, { "colecovision", "wrldcoleco" }, { "jollycv", "wrldcoleco" }, { "jcv", "wrldcoleco" },
 };
@@ -107,6 +108,7 @@ void app_launch(const char *name, const char *arg) {
     else if (!strcasecmp(name, "sentinel")) sentinel_open();
     else if (!strcasecmp(name, "wrldnes") || !strcasecmp(name, "nes")) emulator_nes_open(arg);
     else if (!strcasecmp(name, "wrldmgba") || !strcasecmp(name, "mgba")) emulator_mgba_open(arg);
+    else if (!strcasecmp(name, "wrldsnes") || !strcasecmp(name, "snes") || !strcasecmp(name, "snes9x")) emulator_snes_open(arg);
     else if (!strcasecmp(name, "wrldatari") || !strcasecmp(name, "atari")) emulator_atari_open(arg);
     else if (!strcasecmp(name, "wrldcoleco") || !strcasecmp(name, "coleco") || !strcasecmp(name, "colecovision") || !strcasecmp(name, "jollycv")) emulator_coleco_open(arg);
     else if (!strcasecmp(name, "wmplayer") || !strcasecmp(name, "mediaplayer") || !strcasecmp(name, "wmplayer.exe")) mediaplayer_open(arg);
@@ -149,6 +151,7 @@ int file_icon(vnode_t *n) {
     if (!strcasecmp(e, "wmm")) return ICON_MEDIA_PLAYER;
     if (!strcasecmp(e, "nes")) return ICON_WRLD_NES;
     if (!strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) return ICON_WRLD_GBA;
+    if (!strcasecmp(e, "smc") || !strcasecmp(e, "sfc") || !strcasecmp(e, "fig") || !strcasecmp(e, "swc")) return ICON_WRLD_SNES;
     if (!strcasecmp(e, "a26") || !strcasecmp(e, "a52") || !strcasecmp(e, "a78") ||
         !strcasecmp(e, "atr") || !strcasecmp(e, "xex") || !strcasecmp(e, "xfd") ||
         !strcasecmp(e, "cas") || !strcasecmp(e, "atx") || !strcasecmp(e, "car") ||
@@ -212,6 +215,7 @@ const char *file_type_name(vnode_t *n) {
     if (!strcasecmp(e, "gb")) return "Game Boy ROM";
     if (!strcasecmp(e, "gbc")) return "Game Boy Color ROM";
     if (!strcasecmp(e, "gba")) return "Game Boy Advance ROM";
+    if (!strcasecmp(e, "smc") || !strcasecmp(e, "sfc") || !strcasecmp(e, "fig") || !strcasecmp(e, "swc")) return "Super Nintendo ROM Image";
     if (!strcasecmp(e, "a26")) return "Atari 2600 ROM Image";
     if (!strcasecmp(e, "a52")) return "Atari 5200 ROM Image";
     if (!strcasecmp(e, "a78")) return "Atari 7800 ROM Image";
@@ -309,6 +313,8 @@ bool shell_open(const char *path, const char *cwd) {
         emulator_nes_open(full);
     } else if (!strcasecmp(e, "gb") || !strcasecmp(e, "gbc") || !strcasecmp(e, "gba")) {
         emulator_mgba_open(full);
+    } else if (!strcasecmp(e, "smc") || !strcasecmp(e, "sfc") || !strcasecmp(e, "fig") || !strcasecmp(e, "swc")) {
+        emulator_snes_open(full);
     } else if (!strcasecmp(e, "a26") || !strcasecmp(e, "a52") || !strcasecmp(e, "a78") ||
                !strcasecmp(e, "atr") || !strcasecmp(e, "xex") || !strcasecmp(e, "xfd") ||
                !strcasecmp(e, "cas") || !strcasecmp(e, "atx") || !strcasecmp(e, "car") ||

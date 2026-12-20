@@ -239,10 +239,98 @@ typedef struct controller {
     uint8_t shift;
 } controller_t;
 
+/************************************ APU ************************************/
+#define AGNES_APU_SAMPLE_RATE 44100
+#define AGNES_APU_CPU_CLOCK  1789773
+#define AGNES_APU_RING_FRAMES 32768
+#define AGNES_APU_RING_MASK  (AGNES_APU_RING_FRAMES - 1)
+
+typedef struct apu_envelope {
+    uint8_t loop;
+    uint8_t const_vol;
+    uint8_t volume;
+    uint8_t period;
+    uint8_t div;
+    uint8_t decay;
+    uint8_t start;
+} apu_envelope_t;
+
+typedef struct apu_pulse {
+    apu_envelope_t env;
+    uint8_t duty;
+    uint8_t seq;
+    uint8_t sweep_enable, sweep_negate, sweep_shift, sweep_period, sweep_reload;
+    uint8_t sweep_div;
+    uint16_t timer_reload;
+    int timer;
+    int length;
+    int enabled;
+    int out;
+} apu_pulse_t;
+
+typedef struct apu_triangle {
+    uint8_t control;
+    uint8_t linear_reload;
+    uint8_t reload_flag;
+    uint8_t seq;
+    int linear;
+    int length;
+    uint16_t timer_reload;
+    int timer;
+    int out;
+} apu_triangle_t;
+
+typedef struct apu_noise {
+    apu_envelope_t env;
+    uint8_t mode;
+    uint8_t period_ix;
+    int timer;
+    int length;
+    uint16_t lfsr;
+    int out;
+} apu_noise_t;
+
+typedef struct apu_dmc {
+    uint8_t irq_enable;
+    uint8_t loop;
+    uint8_t rate_ix;
+    uint8_t shift;
+    uint8_t irq_flag;
+    uint8_t enabled;
+    uint8_t addr_reg;
+    uint8_t len_reg;
+    int timer;
+    int bits_left;
+    int bytes_left;
+    int cur_addr;
+    int out;
+} apu_dmc_t;
+
+typedef struct apu {
+    struct agnes *agnes;
+    apu_pulse_t pulse[2];
+    apu_triangle_t tri;
+    apu_noise_t noise;
+    apu_dmc_t dmc;
+    uint8_t enable;
+    uint8_t frame_mode;
+    uint8_t frame_inhibit;
+    uint8_t frame_irq;
+    int frame_cycle;
+    int parity;
+    int32_t phase;
+    int32_t sample_count;
+    uint32_t pulse1_acc, pulse2_acc, tri_acc, noise_acc, dmc_acc;
+    float hp_prev_in, hp_prev_out;
+    int16_t ring[AGNES_APU_RING_FRAMES * 2];
+    uint32_t ring_w, ring_r;
+} apu_t;
+
 /*********************************** AGNES ***********************************/
 typedef struct agnes {
     cpu_t cpu;
     ppu_t ppu;
+    apu_t apu;
     uint8_t ram[2 * 1024];
     gamepack_t gamepack;
     controller_t controllers[2];
@@ -504,6 +592,351 @@ static agnes_color_t g_colors[64] = {
     {0x00, 0xfc, 0xfc, 0xff}, {0xf8, 0xd8, 0xf8, 0xff}, {0x00, 0x00, 0x00, 0xff}, {0x00, 0x00, 0x00, 0xff},
 };
 
+//FILE_START:apu.c
+/* NES APU: two pulse channels, triangle, noise and DMC, the frame sequencer and
+ * the nonlinear mixer.  The frontend drains the stereo ring at 44.1 kHz. */
+static const uint8_t apu_length_table[32] = {
+    10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+    12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30
+};
+static const uint8_t apu_duty_table[4][8] = {
+    {0, 1, 0, 0, 0, 0, 0, 0}, {0, 1, 1, 0, 0, 0, 0, 0},
+    {0, 1, 1, 1, 1, 0, 0, 0}, {1, 0, 0, 1, 1, 1, 1, 1}
+};
+static const uint8_t apu_triangle_table[32] = {
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+};
+static const uint16_t apu_noise_periods[16] = {
+    4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068
+};
+static const uint16_t apu_dmc_rates[16] = {
+    428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54
+};
+
+static int apu_env_volume(const apu_envelope_t *e) { return e->const_vol ? e->volume : e->decay; }
+
+static int apu_pulse_sweep_target(const apu_pulse_t *p, int ch) {
+    int change = p->timer_reload >> p->sweep_shift;
+    if (p->sweep_negate) return (int)p->timer_reload - change - (ch == 0 ? 1 : 0);
+    return (int)p->timer_reload + change;
+}
+static int apu_pulse_muted(const apu_pulse_t *p, int ch) {
+    if (p->timer_reload < 8) return 1;
+    if (p->sweep_shift) {
+        int t = apu_pulse_sweep_target(p, ch);
+        if (t > 0x7FF || t < 0) return 1;
+    }
+    return 0;
+}
+static void apu_update_pulse(agnes_t *agnes, int ch) {
+    apu_pulse_t *p = &agnes->apu.pulse[ch];
+    if (!p->enabled || p->length <= 0 || apu_pulse_muted(p, ch) || !apu_duty_table[p->duty][p->seq]) { p->out = 0; return; }
+    p->out = apu_env_volume(&p->env);
+}
+static void apu_update_triangle(agnes_t *agnes) {
+    apu_triangle_t *t = &agnes->apu.tri;
+    if (t->length > 0 && t->linear > 0) t->out = apu_triangle_table[t->seq];
+}
+static void apu_update_noise(agnes_t *agnes) {
+    apu_noise_t *n = &agnes->apu.noise;
+    if (n->length > 0 && !(n->lfsr & 1)) n->out = apu_env_volume(&n->env);
+    else n->out = 0;
+}
+static void apu_clock_envelope(apu_envelope_t *e) {
+    if (e->start) { e->start = 0; e->decay = 15; e->div = e->period; }
+    else if (e->div == 0) {
+        e->div = e->period;
+        if (e->loop) e->decay = 15;
+        else if (e->decay > 0) e->decay--;
+    } else e->div--;
+}
+static void apu_quarter_frame(agnes_t *agnes) {
+    apu_t *a = &agnes->apu;
+    for (int ch = 0; ch < 2; ch++) { apu_clock_envelope(&a->pulse[ch].env); apu_update_pulse(agnes, ch); }
+    apu_clock_envelope(&a->noise.env);
+    apu_update_noise(agnes);
+    if (a->tri.reload_flag) a->tri.linear = a->tri.linear_reload;
+    else if (a->tri.linear > 0) a->tri.linear--;
+    if (!a->tri.control) a->tri.reload_flag = 0;
+}
+static void apu_half_frame(agnes_t *agnes) {
+    apu_t *a = &agnes->apu;
+    for (int ch = 0; ch < 2; ch++) {
+        apu_pulse_t *p = &a->pulse[ch];
+        if (!p->env.loop && p->length > 0) p->length--;
+        if (p->sweep_div == 0 && p->sweep_enable && p->sweep_shift > 0 && !apu_pulse_muted(p, ch)) {
+            int target = apu_pulse_sweep_target(p, ch);
+            if (target >= 0 && target <= 0x7FF) { p->timer_reload = (uint16_t)target; p->timer = target; }
+        }
+        if (p->sweep_div == 0 || p->sweep_reload) { p->sweep_div = p->sweep_period; p->sweep_reload = 0; }
+        else p->sweep_div--;
+        apu_update_pulse(agnes, ch);
+    }
+    if (!a->tri.control && a->tri.length > 0) a->tri.length--;
+    if (!a->noise.env.loop && a->noise.length > 0) a->noise.length--;
+    apu_update_triangle(agnes);
+    apu_update_noise(agnes);
+}
+static void apu_init(apu_t *a, agnes_t *agnes) {
+    memset(a, 0, sizeof(*a));
+    a->agnes = agnes;
+    a->noise.lfsr = 1;
+}
+static void apu_write(agnes_t *agnes, uint16_t addr, uint8_t val) {
+    apu_t *a = &agnes->apu;
+    switch (addr) {
+    case 0x4000: case 0x4004: {
+        int ch = addr == 0x4004;
+        apu_pulse_t *p = &a->pulse[ch];
+        p->duty = (val >> 6) & 3;
+        p->env.loop = (val >> 5) & 1;
+        p->env.const_vol = (val >> 4) & 1;
+        p->env.volume = val & 15;
+        p->env.period = val & 15;
+        apu_update_pulse(agnes, ch);
+        break;
+    }
+    case 0x4001: case 0x4005: {
+        int ch = addr == 0x4005;
+        apu_pulse_t *p = &a->pulse[ch];
+        p->sweep_enable = (val >> 7) & 1;
+        p->sweep_period = (val >> 4) & 7;
+        p->sweep_negate = (val >> 3) & 1;
+        p->sweep_shift = val & 7;
+        p->sweep_reload = 1;
+        apu_update_pulse(agnes, ch);
+        break;
+    }
+    case 0x4002: case 0x4006: {
+        int ch = addr == 0x4006;
+        apu_pulse_t *p = &a->pulse[ch];
+        p->timer_reload = (p->timer_reload & 0x700) | val;
+        apu_update_pulse(agnes, ch);
+        break;
+    }
+    case 0x4003: case 0x4007: {
+        int ch = addr == 0x4007;
+        apu_pulse_t *p = &a->pulse[ch];
+        p->timer_reload = (p->timer_reload & 0xFF) | ((uint16_t)(val & 7) << 8);
+        if (p->enabled) p->length = apu_length_table[val >> 3];
+        p->seq = 0;
+        p->env.start = 1;
+        apu_update_pulse(agnes, ch);
+        break;
+    }
+    case 0x4008:
+        a->tri.control = (val >> 7) & 1;
+        a->tri.linear_reload = val & 0x7F;
+        break;
+    case 0x400A:
+        a->tri.timer_reload = (a->tri.timer_reload & 0x700) | val;
+        break;
+    case 0x400B:
+        a->tri.timer_reload = (a->tri.timer_reload & 0xFF) | ((uint16_t)(val & 7) << 8);
+        if (a->enable & 0x04) a->tri.length = apu_length_table[val >> 3];
+        a->tri.reload_flag = 1;
+        apu_update_triangle(agnes);
+        break;
+    case 0x400C:
+        a->noise.env.loop = (val >> 5) & 1;
+        a->noise.env.const_vol = (val >> 4) & 1;
+        a->noise.env.volume = val & 15;
+        a->noise.env.period = val & 15;
+        apu_update_noise(agnes);
+        break;
+    case 0x400E:
+        a->noise.mode = (val >> 7) & 1;
+        a->noise.period_ix = val & 15;
+        apu_update_noise(agnes);
+        break;
+    case 0x400F:
+        if (a->enable & 0x08) a->noise.length = apu_length_table[val >> 3];
+        a->noise.env.start = 1;
+        apu_update_noise(agnes);
+        break;
+    case 0x4010:
+        a->dmc.irq_enable = (val >> 7) & 1;
+        a->dmc.loop = (val >> 6) & 1;
+        a->dmc.rate_ix = val & 15;
+        if (!a->dmc.irq_enable) a->dmc.irq_flag = 0;
+        break;
+    case 0x4011: a->dmc.out = val & 0x7F; break;
+    case 0x4012: a->dmc.addr_reg = val; break;
+    case 0x4013: a->dmc.len_reg = val; break;
+    case 0x4015: {
+        a->enable = val;
+        for (int ch = 0; ch < 2; ch++) {
+            a->pulse[ch].enabled = (val >> ch) & 1;
+            if (!a->pulse[ch].enabled) a->pulse[ch].length = 0;
+        }
+        if (!(val & 0x04)) a->tri.length = 0;
+        if (!(val & 0x08)) a->noise.length = 0;
+        a->dmc.enabled = (val >> 4) & 1;
+        if (!a->dmc.enabled) a->dmc.bytes_left = 0;
+        else if (a->dmc.bytes_left == 0) {
+            a->dmc.cur_addr = 0xC000 + ((int)a->dmc.addr_reg << 6);
+            a->dmc.bytes_left = (int)a->dmc.len_reg * 16 + 1;
+        }
+        apu_update_pulse(agnes, 0); apu_update_pulse(agnes, 1);
+        apu_update_triangle(agnes); apu_update_noise(agnes);
+        break;
+    }
+    case 0x4017: {
+        a->frame_mode = (val >> 7) & 1;
+        a->frame_inhibit = (val >> 6) & 1;
+        if (a->frame_inhibit) a->frame_irq = 0;
+        a->frame_cycle = 0;
+        if (a->frame_mode) { apu_quarter_frame(agnes); apu_half_frame(agnes); }
+        break;
+    }
+    default: break;
+    }
+}
+static uint8_t apu_read(agnes_t *agnes, uint16_t addr) {
+    if (addr != 0x4015) return 0;
+    apu_t *a = &agnes->apu;
+    uint8_t res = 0;
+    if (a->pulse[0].length > 0) res |= 0x01;
+    if (a->pulse[1].length > 0) res |= 0x02;
+    if (a->tri.length > 0) res |= 0x04;
+    if (a->noise.length > 0) res |= 0x08;
+    if (a->dmc.bytes_left > 0) res |= 0x10;
+    if (a->dmc.irq_flag) res |= 0x20;
+    if (a->frame_irq) res |= 0x40;
+    a->frame_irq = 0;
+    a->dmc.irq_flag = 0;
+    return res;
+}
+static void apu_tick(agnes_t *agnes, int cpu_cycles) {
+    apu_t *a = &agnes->apu;
+    for (int i = 0; i < cpu_cycles; i++) {
+        a->frame_cycle++;
+        if (!a->frame_mode) {
+            if (a->frame_cycle == 7457) apu_quarter_frame(agnes);
+            else if (a->frame_cycle == 14913) { apu_quarter_frame(agnes); apu_half_frame(agnes); }
+            else if (a->frame_cycle == 22371) apu_quarter_frame(agnes);
+            else if (a->frame_cycle == 29829) {
+                apu_quarter_frame(agnes); apu_half_frame(agnes);
+                if (!a->frame_inhibit) {
+                    a->frame_irq = 1;
+                    if (agnes->cpu.interrupt == INTERRPUT_NONE) cpu_trigger_irq(&agnes->cpu);
+                }
+            } else if (a->frame_cycle >= 29830) a->frame_cycle = 0;
+        } else {
+            if (a->frame_cycle == 7457) apu_quarter_frame(agnes);
+            else if (a->frame_cycle == 14913) apu_half_frame(agnes);
+            else if (a->frame_cycle == 22371) apu_quarter_frame(agnes);
+            else if (a->frame_cycle == 37281) { apu_quarter_frame(agnes); apu_half_frame(agnes); }
+            else if (a->frame_cycle >= 37282) a->frame_cycle = 0;
+        }
+        if (a->tri.timer > 0) a->tri.timer--;
+        else {
+            a->tri.timer = a->tri.timer_reload;
+            a->tri.seq = (a->tri.seq + 1) & 31;
+            if (a->tri.length > 0 && a->tri.linear > 0) a->tri.out = apu_triangle_table[a->tri.seq];
+        }
+        if (a->noise.timer > 0) a->noise.timer--;
+        else {
+            a->noise.timer = apu_noise_periods[a->noise.period_ix];
+            uint16_t lfsr = a->noise.lfsr;
+            int fb = (lfsr & 1) ^ ((lfsr >> (a->noise.mode ? 6 : 1)) & 1);
+            a->noise.lfsr = (uint16_t)((lfsr >> 1) | (fb << 14));
+            apu_update_noise(agnes);
+        }
+        if (a->dmc.bits_left > 0 || (a->dmc.enabled && a->dmc.bytes_left > 0)) {
+            if (a->dmc.timer > 0) a->dmc.timer--;
+            else {
+                a->dmc.timer = apu_dmc_rates[a->dmc.rate_ix];
+                if (a->dmc.bits_left <= 0 && a->dmc.bytes_left > 0) {
+                    a->dmc.shift = cpu_read8(&agnes->cpu, (uint16_t)a->dmc.cur_addr);
+                    a->dmc.bits_left = 8;
+                    a->dmc.cur_addr++;
+                    if (a->dmc.cur_addr > 0xFFFF) a->dmc.cur_addr = 0x8000;
+                    a->dmc.bytes_left--;
+                    if (a->dmc.bytes_left <= 0) {
+                        if (a->dmc.loop) {
+                            a->dmc.cur_addr = 0xC000 + ((int)a->dmc.addr_reg << 6);
+                            a->dmc.bytes_left = (int)a->dmc.len_reg * 16 + 1;
+                        } else if (a->dmc.irq_enable) {
+                            a->dmc.irq_flag = 1;
+                            if (agnes->cpu.interrupt == INTERRPUT_NONE) cpu_trigger_irq(&agnes->cpu);
+                        }
+                    }
+                }
+                if (a->dmc.bits_left > 0) {
+                    if (a->dmc.shift & 1) { if (a->dmc.out <= 125) a->dmc.out += 2; }
+                    else { if (a->dmc.out >= 2) a->dmc.out -= 2; }
+                    a->dmc.shift >>= 1;
+                    a->dmc.bits_left--;
+                }
+            }
+        }
+        a->parity ^= 1;
+        if (a->parity) {
+            for (int ch = 0; ch < 2; ch++) {
+                apu_pulse_t *p = &a->pulse[ch];
+                if (p->timer > 0) p->timer--;
+                else { p->timer = p->timer_reload; p->seq = (p->seq + 1) & 7; apu_update_pulse(agnes, ch); }
+            }
+        }
+        a->pulse1_acc += (uint32_t)a->pulse[0].out;
+        a->pulse2_acc += (uint32_t)a->pulse[1].out;
+        a->tri_acc += (uint32_t)a->tri.out;
+        a->noise_acc += (uint32_t)a->noise.out;
+        a->dmc_acc += (uint32_t)a->dmc.out;
+        a->sample_count++;
+        a->phase += AGNES_APU_SAMPLE_RATE;
+        if (a->phase >= AGNES_APU_CPU_CLOCK) {
+            a->phase -= AGNES_APU_CPU_CLOCK;
+            int count = a->sample_count > 0 ? a->sample_count : 1;
+            int p1 = (int)(a->pulse1_acc / (uint32_t)count);
+            int p2 = (int)(a->pulse2_acc / (uint32_t)count);
+            int tri = (int)(a->tri_acc / (uint32_t)count);
+            int noi = (int)(a->noise_acc / (uint32_t)count);
+            int dmc = (int)(a->dmc_acc / (uint32_t)count);
+            a->pulse1_acc = a->pulse2_acc = a->tri_acc = a->noise_acc = a->dmc_acc = 0;
+            a->sample_count = 0;
+            float pulse_out = 0.0f;
+            if (p1 + p2 > 0) pulse_out = 95.88f / (8128.0f / (float)(p1 + p2) + 100.0f);
+            float tnd = 0.0f;
+            if (tri || noi || dmc) {
+                float s = (float)tri / 8227.0f + (float)noi / 12241.0f + (float)dmc / 22638.0f;
+                tnd = 159.79f / (1.0f / s + 100.0f);
+            }
+            float x = (pulse_out + tnd) * 32767.0f * 0.85f;
+            /* one-pole DC blocker (about 35 Hz) removes the pulse/triangle DAC offset */
+            float v = x - a->hp_prev_in + 0.995f * a->hp_prev_out;
+            a->hp_prev_in = x;
+            a->hp_prev_out = v;
+            if (v > 32767.0f) v = 32767.0f;
+            if (v < -32768.0f) v = -32768.0f;
+            int16_t smp = (int16_t)v;
+            if (a->ring_w - a->ring_r < AGNES_APU_RING_FRAMES) {
+                uint32_t slot = (a->ring_w & AGNES_APU_RING_MASK) * 2;
+                a->ring[slot] = smp;
+                a->ring[slot + 1] = smp;
+                a->ring_w++;
+            }
+        }
+    }
+}
+int agnes_audio_read(agnes_t *agnes, int16_t *out, int max_frames) {
+    if (!agnes || !out || max_frames <= 0) return 0;
+    apu_t *a = &agnes->apu;
+    int n = 0;
+    while (n < max_frames && a->ring_r != a->ring_w) {
+        uint32_t slot = (a->ring_r & AGNES_APU_RING_MASK) * 2;
+        out[n * 2] = a->ring[slot];
+        out[n * 2 + 1] = a->ring[slot + 1];
+        a->ring_r++;
+        n++;
+    }
+    return n;
+}
+//FILE_END
+//FILE_START:agnes.c
+
 agnes_t* agnes_make(void) {
     agnes_t *agnes = (agnes_t*)malloc(sizeof(*agnes));
     if (!agnes) {
@@ -556,6 +989,7 @@ bool agnes_load_ines_data(agnes_t *agnes, void *data, size_t data_size) {
 
     cpu_init(&agnes->cpu, agnes);
     ppu_init(&agnes->ppu, agnes);
+    apu_init(&agnes->apu, agnes);
     
     return true;
 }
@@ -606,6 +1040,8 @@ bool agnes_tick(agnes_t *agnes, bool *out_new_frame) {
     if (cpu_cycles == 0) {
         return false;
     }
+
+    apu_tick(agnes, cpu_cycles);
 
     int ppu_cycles = cpu_cycles * 3;
     for (int i = 0; i < ppu_cycles; i++) {
@@ -794,7 +1230,7 @@ void cpu_write8(cpu_t *cpu, uint16_t addr, uint8_t val) {
             agnes->controllers[1].shift = agnes->controllers[1].state;
         }
     } else if (addr < 0x4018) { // apu and io
-
+        apu_write(agnes, addr, val);
     } else if (addr < 0x4020) { // disabled
 
     } else {
@@ -813,7 +1249,7 @@ uint8_t cpu_read8(cpu_t *cpu, uint16_t addr) {
     } else if (addr < 0x4000) {
         res = ppu_read_register(&agnes->ppu, 0x2000 | (addr & 0x7));
     } else if (addr < 0x4016) {
-        // apu
+        res = apu_read(agnes, addr);
     } else if (addr < 0x4018) {
         int controller = addr & 0x1; // 0: 0x4016, 1: 0x4017
         if (agnes->controllers_latch) {

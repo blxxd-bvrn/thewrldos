@@ -305,6 +305,8 @@ static void open_with(const char *path) {
         if (str_ends_with_ci(path, ".nes") && !strcasecmp(app_table[i].id, "wrldnes")) o->sel = i;
         if ((str_ends_with_ci(path, ".gb") || str_ends_with_ci(path, ".gbc") || str_ends_with_ci(path, ".gba")) &&
             !strcasecmp(app_table[i].id, "wrldmgba")) o->sel = i;
+        if ((str_ends_with_ci(path, ".smc") || str_ends_with_ci(path, ".sfc") || str_ends_with_ci(path, ".fig") ||
+             str_ends_with_ci(path, ".swc")) && !strcasecmp(app_table[i].id, "wrldsnes")) o->sel = i;
         if ((str_ends_with_ci(path, ".a26") || str_ends_with_ci(path, ".a52") || str_ends_with_ci(path, ".a78") ||
              str_ends_with_ci(path, ".atr") || str_ends_with_ci(path, ".xex") || str_ends_with_ci(path, ".xfd") ||
              str_ends_with_ci(path, ".cas") || str_ends_with_ci(path, ".atx") || str_ends_with_ci(path, ".car") ||

@@ -1568,6 +1568,7 @@ static const struct { const char *file, *target; } sm_seed[] = {
     { "Programs\\Games\\WRLD Sentinel.lnk", "sentinel" },
     { "Programs\\Games\\WRLD NES.lnk", "wrldnes" },
     { "Programs\\Games\\WRLD mGBA.lnk", "wrldmgba" },
+    { "Programs\\Games\\WRLD Snes9x.lnk", "wrldsnes" },
     { "Programs\\Games\\WRLD Atari.lnk", "wrldatari" },
     { "Programs\\Games\\WRLD ColecoVision.lnk", "wrldcoleco" },
     { "Programs\\Administrative Tools\\Registry Editor.lnk", "regedit\nView and change the registry" },

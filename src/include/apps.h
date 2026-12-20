@@ -44,6 +44,7 @@ void pinball_open(void);
 void sentinel_open(void);
 void emulator_nes_open(const char *path);     /* WRLD NES (Agnes, 64-bit edition) */
 void emulator_mgba_open(const char *path);    /* WRLD mGBA (GB/GBC/GBA, 64-bit edition) */
+void emulator_snes_open(const char *path);    /* WRLD Snes9x (Super Nintendo, 64-bit edition) */
 void emulator_atari_open(const char *path);   /* WRLD Atari (2600/5200/800/7800, 64-bit edition) */
 void emulator_coleco_open(const char *path);  /* WRLD ColecoVision (JollyCV, 64-bit edition) */
 void security_open(void);

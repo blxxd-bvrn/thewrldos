@@ -263,8 +263,8 @@ static const area_t areas[] = {
       { "app:wmplayer", "dir:" USER_DOCS "\\My Music", "cp:sound" } },
     { "Accessories", ICON_NOTEPAD, "app:notepad", { "write in wordpad", "draw in paint", "calculator" },
       { "app:wordpad", "app:paint", "app:calc" } },
-    { "Games", ICON_GAME, "app:wrldatari", { "wrld atari (2600/5200/800/7800)", "wrld colecovision (jollycv)", "wrld mGBA (gb/gba)" },
-      { "app:wrldatari", "app:wrldcoleco", "app:wrldmgba" } },
+    { "Games", ICON_GAME, "app:wrldatari", { "wrld atari (2600/5200/800/7800)", "wrld colecovision (jollycv)", "wrld mGBA (gb/gba)", "wrld snes9x (snes)" },
+      { "app:wrldatari", "app:wrldcoleco", "app:wrldmgba", "app:wrldsnes" } },
     { "Help", ICON_HELP, "app:help", { "help and support", "about the wrld os", "security center" },
       { "app:help", "app:about", "app:security" } },
 };
