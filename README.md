@@ -203,7 +203,7 @@ You can also choose the emulated hardware:
 
 - `make run SOUND=ac97` (or `ich9`, `es1370`, `sb16`) picks another emulated sound card
   instead of HD Audio.
-- `make run VGA=vmware` uses the VMware SVGA II display adapter.
+- `make run VGA=vmware` uses the VMware SVGA II display adapter; `VGA=virtio` uses virtio-vga, where the VirtIO GPU 2D accelerator takes over scanout with the host GPU.
 - `make run AUDIO=alsa` (or `sdl`, or `none`) picks QEMU's host sound output.
 
 ### In VirtualBox, VMware or on a real PC
@@ -976,9 +976,18 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         xHCI use UEFI-assigned USB-controller registers above 4 GiB. Other native
         drivers retain their existing limits until ported; this is not universal
         Windows/Linux driver compatibility.
+    - **VirtIO GPU 2D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`): QEMU/KVM's
+      **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
+      framebuffer is attached as a 2D resource and scanned out by the host GPU; changed
+      regions are uploaded with `TRANSFER_TO_HOST_2D` and presented with `RESOURCE_FLUSH`
+      over the virtio control queue. Runtime mode changes recreate the resource and scanout;
+      control-queue or allocation failure falls back to the firmware framebuffer/basic
+      display path. This is an actual host-GPU display accelerator for VMs; geometry and
+      shaders still render on the CPU unless a VMware SVGA3D backend below is used (the
+      VirtIO virgl 3D command stream is not implemented).
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
-      A native **legacy VMware SVGA3D** backend offloads eligible D3D10 draws; see
+      A native **legacy VMware SVGA3D** backend offloads eligible D3D10/D3D11 draws; see
       the 3D section below for the tested VM configuration and CPU fallbacks.
     - Resolution changes at runtime from Control Panel > Display, with an XP-style "keep these
       settings?" countdown, and are saved in `wrld.ini`.

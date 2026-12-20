@@ -1,5 +1,7 @@
 /* Display drivers. GRUB starts us in a VESA linear framebuffer; these drivers
  * take over the adapter so the resolution can be changed at runtime:
+ *  - VirtIO GPU 2D (1af4:1050, virtio-gpu / virtio-vga): QEMU/KVM host-GPU
+ *    scanout of a guest-RAM framebuffer with damage transfers and flushes
  *  - Bochs/BGA "DISPI" interface: QEMU standard VGA (1234:1111), Bochs, and
  *    VirtualBox's VBoxVGA (80ee:beef)
  *  - VMware SVGA II (15ad:0405): VMware, and VirtualBox's VMSVGA. Screen
@@ -11,6 +13,7 @@
 #include "gpu3d.h"
 #include "bootinfo.h"
 #include "basicfb.h"
+#include "virtgpu.h"
 
 bool video_boot_framebuffer(void) {
     basicfb_mode_t m = { bootinfo.fb_width, bootinfo.fb_height, bootinfo.fb_pitch, bootinfo.fb_bpp,
@@ -156,7 +159,7 @@ void video_svga_cpu_fallback(void) {
     if (svga_on && (svga_caps & 0x00200000u)) sw(45, 1); /* optional framebuffer dirty tracing */
 }
 
-enum { DRV_NONE, DRV_BGA, DRV_SVGA };
+enum { DRV_NONE, DRV_BGA, DRV_SVGA, DRV_VGPU };
 static int drv;
 static char name[64] = "WRLD Basic Display Driver (firmware framebuffer)";
 static uint32_t lfb, vram = 0, max_w = 0, max_h = 0;
@@ -207,7 +210,23 @@ void video_init(void) {
     for (int i = 0; i < n && drv == DRV_NONE; i++) {
         pci_dev_t *p = &devs[i];
         if (basic || p != boot) continue;
-        if ((p->vendor == 0x1234 && p->device == 0x1111) || (p->vendor == 0x80EE && p->device == 0xBEEF)) {
+        if (virtgpu_match(p)) {
+            uintptr_t vaddr = 0; uint32_t vpitch = 0, vmaxw = 0, vmaxh = 0, vvram = 0;
+            if (!virtgpu_init(p, (int)fb_info.width, (int)fb_info.height, &vaddr, &vpitch, &vmaxw, &vmaxh, &vvram)) {
+                klog("video: VirtIO GPU setup failed; retaining the firmware framebuffer");
+                continue;
+            }
+            drv = DRV_VGPU;
+            max_w = vmaxw; max_h = vmaxh; vram = vvram;
+            snprintf(name, sizeof name, "VirtIO GPU 2D display accelerator");
+            dev_claim(p, &drv_virtgpu, name);
+            fb_info.addr = vaddr; fb_info.physical = vaddr; fb_info.pitch = vpitch;
+            fb_info.bpp = 32; fb_info.red_pos = 16; fb_info.green_pos = 8; fb_info.blue_pos = 0;
+            fb_info.red_bits = fb_info.green_bits = fb_info.blue_bits = 8;
+            fb_info.write_combining = false;
+            gfx_refresh_framebuffer();
+            break;
+        } else if ((p->vendor == 0x1234 && p->device == 0x1111) || (p->vendor == 0x80EE && p->device == 0xBEEF)) {
             uint16_t id = dr(D_ID);
             if (id < 0xB0C0 || id > 0xB0CF) continue;
             lfb = pci_cfg_read(p->bus, p->dev, p->fn, 0x10) & ~0xFu;
@@ -296,13 +315,20 @@ bool video_set_mode(int w, int h) {
         svga_on = true;
         video_svga_info(NULL, NULL, NULL);   /* also refresh after an ordinary 2D mode change */
         fb_info.addr = sr(S_FB_START) + sr(S_FB_OFFSET); fb_info.pitch = sr(S_BPL);
+    } else if (drv == DRV_VGPU) {
+        uintptr_t vaddr = 0; uint32_t vpitch = 0;
+        if (!virtgpu_set_mode(w, h, &vaddr, &vpitch)) return false;
+        fb_info.addr = vaddr; fb_info.physical = vaddr; fb_info.pitch = vpitch;
+        fb_info.write_combining = false;
     } else return false;
-    fb_info.physical = fb_info.addr;
     basicfb_mode_t mode = { w, h, fb_info.pitch, 32, 16, 8, 8, 8, 0, 8 };
     if (!basicfb_mode_valid(&mode, NULL)) return false;
-    bool wc = false; uintptr_t mapped = paging_map_framebuffer(fb_info.physical, mode.pitch * mode.height, &wc);
-    if (!mapped) return false;
-    fb_info.addr = mapped; fb_info.write_combining = wc;
+    if (drv != DRV_VGPU) {
+        fb_info.physical = fb_info.addr;
+        bool wc = false; uintptr_t mapped = paging_map_framebuffer(fb_info.physical, mode.pitch * mode.height, &wc);
+        if (!mapped) return false;
+        fb_info.addr = mapped; fb_info.write_combining = wc;
+    }
     fb_info.width = w; fb_info.height = h; fb_info.bpp = 32;
     fb_info.red_pos = 16; fb_info.green_pos = 8; fb_info.blue_pos = 0;
     fb_info.red_bits = fb_info.green_bits = fb_info.blue_bits = 8;
@@ -311,7 +337,9 @@ bool video_set_mode(int w, int h) {
 }
 /* tell the adapter which part of the framebuffer changed (only SVGA needs this) */
 void video_update(int x, int y, int w, int h) {
-    if (!svga_on || w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0) return;
+    if (drv == DRV_VGPU) { virtgpu_update(x, y, w, h); return; }
+    if (!svga_on) return;
     uint32_t update[] = { 1, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h };
     video_svga_submit(update, 5);
 }

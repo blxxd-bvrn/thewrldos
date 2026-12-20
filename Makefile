@@ -149,7 +149,7 @@ DISK_MB := 512
 # otherwise silent. Override with e.g. "make run AUDIO=alsa" or "AUDIO=sdl".
 AUDIO   ?= $(shell if command -v pactl >/dev/null 2>&1 && pactl info >/dev/null 2>&1; then echo pa; \
              elif [ -n "$$PULSE_SERVER" ] || [ -S "$${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then echo pa; else echo none; fi)
-# Emulated hardware: SOUND=hda (Intel HD Audio), ich9, ac97, es1370 or sb16; VGA=std (Bochs/BGA) or vmware (SVGA II)
+# Emulated hardware: SOUND=hda (Intel HD Audio), ich9, ac97, es1370 or sb16; VGA=std (Bochs/BGA), vmware (SVGA II) or virtio (VirtIO GPU 2D)
 SOUND   ?= hda
 VGA     ?= std
 SOUND_DEV_hda  := -device intel-hda -device hda-output,audiodev=snd0

@@ -91,7 +91,7 @@ void virtio_notify(vdev_t *v, virtq_t *q) {
 void virtio_driver_ok(vdev_t *v) { set_status(v, v->modern ? (1 | 2 | 8 | 4) : (1 | 2 | 4)); }
 
 /* run one descriptor chain and wait for the device to return it */
-static bool vq_run(vdev_t *v, int n, void *const bufs[], const uint32_t lens[], const bool dev_writes[]) {
+bool virtio_vq_run(vdev_t *v, int n, void *const bufs[], const uint32_t lens[], const bool dev_writes[]) {
     virtq_t *q = &v->q;
     for (int i = 0; i < n; i++) {
         q->desc[i].addr = dma_addr(bufs[i]); q->desc[i].len = lens[i];
@@ -164,8 +164,8 @@ static bool vblk_req(blkdev_t *d, uint32_t type, uint64_t blk, uint32_t n, bool 
     void *bufs[3] = { b->hdr, b->buf, status };
     uint32_t lens[3] = { 16, bytes, 1 };
     bool wr_[3] = { false, dev_writes, true };
-    bool ok = bytes ? vq_run(&b->v, 3, bufs, lens, wr_)
-                    : vq_run(&b->v, 2, (void *const[]){ b->hdr, status }, (const uint32_t[]){ 16, 1 }, (const bool[]){ false, true });
+    bool ok = bytes ? virtio_vq_run(&b->v, 3, bufs, lens, wr_)
+                    : virtio_vq_run(&b->v, 2, (void *const[]){ b->hdr, status }, (const uint32_t[]){ 16, 1 }, (const bool[]){ false, true });
     return ok && *status == 0;
 }
 static bool vblk_read(blkdev_t *d, uint64_t blk, uint32_t n, void *buf) {
@@ -230,7 +230,7 @@ static int vscsi_exec(scsi_host_t *h, int target, int lun, const uint8_t *cdb, i
     if (dir == 2 && len) { bufs[n] = s->buf; lens[n] = len; w[n++] = false; }
     bufs[n] = s->resp; lens[n] = resplen; w[n++] = true;
     if (dir == 1 && len) { bufs[n] = s->buf; lens[n] = len; w[n++] = true; }
-    if (!vq_run(&s->v, n, bufs, lens, w)) return -1;
+    if (!virtio_vq_run(&s->v, n, bufs, lens, w)) return -1;
     uint8_t response = s->resp[11], status = s->resp[10];
     if (response != 0) return -1;                             /* bad target, reset, failure... */
     if (dir == 1 && !status) memcpy(buf, s->buf, len);

@@ -239,8 +239,13 @@ Already working, and not on the list below:
   live-USB hardware validation remains necessary. Native GPU engines, runtime GOP-independent
   mode setting, monitor hotplug/multi-monitor, power management and broad vendor coverage remain.
   QEMU/Bochs, VirtualBox and VMware adapters also support runtime mode changes via native drivers.
-  There is no physical NVIDIA/AMD/Intel GPU driver, vsync or display-engine audio; the
-  limited VMware D3D10 offload above is separate from the firmware framebuffer path.
+  **VirtIO GPU 2D acceleration** (`src/kernel/virtgpu.c`, `virtgpu`) attaches a guest-RAM 2D
+  resource to QEMU/KVM's virtio-gpu/virtio-vga, transfers damaged regions and flushes scanouts
+  through the host GPU, and supports runtime mode changes with a fallback to the firmware
+  framebuffer. It accelerates display scanout/presentation only; the virtio virgl 3D command
+  stream and physical NVIDIA/AMD/Intel GPU drivers are still missing. There is no physical
+  NVIDIA/AMD/Intel GPU driver, vsync or display-engine audio; the limited VMware D3D10/D3D11
+  offload above is separate from the firmware framebuffer path.
 - PNG/JPEG/GIF/BMP, the native SVG subset and MP3/WAV audio are present. WebP, video decoding
   and a complete SVG implementation are still missing.
 - Display audio (HDMI/DP) is prepared on the HDA codec side (digital converter,
