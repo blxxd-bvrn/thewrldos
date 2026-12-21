@@ -524,9 +524,20 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
         273 => { (*t).robust_list = a0; 0 }                      /* set_robust_list */
         274 => -ENOSYS,                                          /* get_robust_list */
         202 => sys_futex(p, a0, a1 as c_int, a2 as u32, a3, a4, a5 as u32),
-        203 => 0,                                                /* sched_setaffinity */
+        203 => { if a1 < 8 { return -EINVAL; } 0 }               /* sched_setaffinity: accepted; tasks run on the boot CPU */
         221 => if lx_fd_get(p, a0 as i64).is_null() { -EBADF } else { 0 },   /* fadvise64: a hint */
-        204 => { let m: u64 = 1; if a1 < 8 { return -EINVAL; } if uput(vm, a2, &m) { 8 } else { -EFAULT } }   /* sched_getaffinity: one CPU */
+        204 => {                                                 /* sched_getaffinity: every online processor */
+            let n = smp_cpu_count().max(1) as u32;
+            let need: u64 = if n > 64 { 16 } else { 8 };
+            if a1 < need { return -EINVAL; }
+            let mut m = [0u8; 16];
+            let mut i = 0u32;
+            while i < n && i < 128 {
+                m[(i / 8) as usize] |= 1u8 << (i % 8);
+                i += 1;
+            }
+            if uout(vm, a2, m.as_ptr(), need) { need as i64 } else { -EFAULT }
+        }
         143..=148 => 0,                                          /* sched_* params */
         318 => {                                                 /* getrandom */
             if !uvm_check(vm, a0, a1, true) { return -EFAULT; }

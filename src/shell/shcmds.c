@@ -14,6 +14,7 @@
 #include "audio.h"
 #include "tts.h"
 #include "intelgpu.h"
+#include "smp.h"
 
 typedef struct { console_t *in, *out, *err; } io_t;
 
@@ -565,7 +566,19 @@ static int b_lsusb(const char *cwd, int argc, char **argv, io_t *io) {
     if (!n) out_s(io, "No USB devices are connected.\n");
     return 0;
 }
-static int b_cpuinfo(const char *cwd, int argc, char **argv, io_t *io) { char v[16], b[52]; cpu_get_info(v, b); out_f(io, "vendor: %s\nmodel:  %s\n", v, b); return 0; }
+static int b_cpuinfo(const char *cwd, int argc, char **argv, io_t *io) {
+    char v[16], b[52]; cpu_get_info(v, b);
+    int n = smp_cpu_count();
+    out_f(io, "vendor: %s\nmodel:  %s\nprocessors online: %d (%s)\n", v, b, n, smp_is_x2apic() ? "x2APIC" : "xAPIC");
+    for (int i = 0; i < n; i++) {
+        smp_cpu_info_t ci;
+        if (!smp_cpu_info(i, &ci)) continue;
+        out_f(io, "cpu%d: apic %u, package %u, core %u, %u cores/package, %u threads/core%s\n",
+              i, ci.apic_id, ci.package_id, ci.core_id, ci.cores_per_package, ci.threads_per_core,
+              ci.is_bsp ? " (boot)" : "");
+    }
+    return 0;
+}
 
 /* ---------------- for the Rust shell ---------------- */
 typedef int (*shcmd_fn)(const char *cwd, int argc, char **argv, io_t *io);

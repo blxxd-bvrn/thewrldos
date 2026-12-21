@@ -13,6 +13,7 @@
 #include "usb.h"
 #include "bootinfo.h"
 #include "wm.h"
+#include "smp.h"
 extern const driver_t drv_basic_display, drv_intelgpu;
 const char *intelgpu_device_detail(void);
 
@@ -194,7 +195,28 @@ static void scan_fixed(void) {
         add(DC_DISPLAY, DS_WORKING, &drv_basic_display, "ROOT\\WRLDBASICDISPLAY", "WRLD Basic Display Driver", "Firmware framebuffer",
             "Firmware output is usable. PCI ownership is unknown; no vendor GPU acceleration is claimed.");
     char hw[48]; snprintf(hw, sizeof hw, "CPU\\%s", vendor);
-    add(DC_PROCESSOR, DS_BUILTIN, NULL, hw, brand, "", "The kernel runs on one processor.");
+    int ncpu = smp_cpu_count(), sockets = 0;
+    uint32_t cores = 1, threads = 1;
+    for (int i = 0; i < ncpu; i++) {
+        smp_cpu_info_t ci;
+        if (!smp_cpu_info(i, &ci)) continue;
+        if (ci.cores_per_package > cores) cores = ci.cores_per_package;
+        if (ci.threads_per_core > threads) threads = ci.threads_per_core;
+        bool seen = false;
+        for (int k = 0; k < i; k++) {
+            smp_cpu_info_t ck;
+            if (smp_cpu_info(k, &ck) && ck.package_id == ci.package_id) { seen = true; break; }
+        }
+        if (!seen) sockets++;
+    }
+    char detail[200];
+    if (ncpu > 1)
+        snprintf(detail, sizeof detail, "%d logical processor%s online, %d socket%s, %u core%s per socket, %u thread%s per core (%s). All processors run parallel compute jobs; kernel tasks stay on the boot processor.",
+                 ncpu, ncpu == 1 ? "" : "s", sockets, sockets == 1 ? "" : "s", cores, cores == 1 ? "" : "s",
+                 threads, threads == 1 ? "" : "s", smp_is_x2apic() ? "x2APIC" : "xAPIC");
+    else
+        snprintf(detail, sizeof detail, "The kernel runs on one processor.");
+    add(DC_PROCESSOR, DS_BUILTIN, NULL, hw, brand, "", detail);
     int ps2 = ps2_detected();
     if (ps2 & 1) {
         add(DC_KEYBOARD, DS_WORKING, &drv_i8042kbd, "ACPI\\PNP0303", "Standard PS/2 keyboard", "Keyboard controller (ports 60h/64h), IRQ 1", "This device is working properly.");

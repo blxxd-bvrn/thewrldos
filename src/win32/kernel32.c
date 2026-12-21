@@ -1,5 +1,6 @@
 /* kernel32.dll / advapi32.dll / shell32.dll implementation */
 #include "w32.h"
+#include "smp.h"
 
 #define P w32_cur()
 #define STD_IN_H  0x11
@@ -592,7 +593,7 @@ static BOOL WINAPI GetVersionExA(OSVERSIONINFOA *v) { v->major = 5; v->minor = 1
 static BOOL WINAPI GetComputerNameA(char *b, DWORD *n) { strlcpy(b, computer_name, *n); *n = strlen(b); return 1; }
 static BOOL WINAPI GetUserNameA(char *b, DWORD *n) { strlcpy(b, user_name, *n); *n = strlen(b) + 1; return 1; }
 typedef struct { WORD arch, r; DWORD page; void *minaddr, *maxaddr; uintptr_t mask; DWORD ncpu, type, gran; WORD level, rev; } SYSTEM_INFO;
-static void WINAPI GetSystemInfo(SYSTEM_INFO *s) { memset(s, 0, sizeof *s); s->page = 4096; s->minaddr = (void *)0x10000; s->maxaddr = (void *)(uintptr_t)(ARCH_BITS == 64 ? 0x7FFFFFFEFFFFull : 0x7FFEFFFF); s->mask = 1; s->ncpu = 1;
+static void WINAPI GetSystemInfo(SYSTEM_INFO *s) { memset(s, 0, sizeof *s); s->page = 4096; s->minaddr = (void *)0x10000; s->maxaddr = (void *)(uintptr_t)(ARCH_BITS == 64 ? 0x7FFFFFFEFFFFull : 0x7FFEFFFF); s->mask = (uintptr_t)smp_online_mask64(); s->ncpu = (DWORD)smp_cpu_count();
     s->arch = ARCH_BITS == 64 ? 9 : 0; s->type = ARCH_BITS == 64 ? 8664 : 586; s->gran = 65536; s->level = 6; }
 static void WINAPI GetNativeSystemInfo(SYSTEM_INFO *s) { GetSystemInfo(s); }
 static UINT WINAPI GetACP(void) { return 1252; }

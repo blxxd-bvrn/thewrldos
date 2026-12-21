@@ -5,6 +5,7 @@
  * is rust/src/pe.rs (pe_parse and friends, src/win32/w32.h); this is the process model:
  * address spaces, the module list, DLL search and binding to the built-in APIs, TEB/PEB. */
 #include "w32.h"
+#include "smp.h"
 
 #define WIN_LO 0x00400000u
 #define WIN_HI 0x01000000u
@@ -266,7 +267,6 @@ static void build_args(w32_proc_t *p) {
         "PATH=C:\\WRLD\\System32;C:\\WRLD", "PATHEXT=.COM;.EXE;.BAT;.CMD", "TEMP=C:\\tmp", "TMP=C:\\tmp", "USERPROFILE=" USER_HOME,
         "HOMEDRIVE=C:", "APPDATA=" USER_HOME "\\Application Data", "LOCALAPPDATA=" USER_HOME "\\Local Settings\\Application Data",
         "ProgramFiles=C:\\Program Files", "CommonProgramFiles=C:\\Program Files\\Common Files", "ALLUSERSPROFILE=C:\\Documents and Settings\\All Users",
-        "NUMBER_OF_PROCESSORS=1",
 #ifdef __x86_64__
         "PROCESSOR_ARCHITECTURE=AMD64",
 #else
@@ -274,16 +274,17 @@ static void build_args(w32_proc_t *p) {
 #endif
     };
     int nf = ARRAY_LEN(fixed);
-    p->envp = kzalloc((nf + 6) * sizeof(char *));
+    p->envp = kzalloc((nf + 7) * sizeof(char *));
     for (int i = 0; i < nf; i++) p->envp[i] = (char *)fixed[i];
     char e[300];
     snprintf(e, sizeof e, "HOMEPATH=%s", USER_HOME + 2); p->envp[nf] = strdup(e);
     snprintf(e, sizeof e, "USERNAME=%s", user_name); p->envp[nf + 1] = strdup(e);
     snprintf(e, sizeof e, "COMPUTERNAME=%s", computer_name); p->envp[nf + 2] = strdup(e);
     snprintf(e, sizeof e, "USERDOMAIN=%s", computer_name); p->envp[nf + 3] = strdup(e);
+    snprintf(e, sizeof e, "NUMBER_OF_PROCESSORS=%d", smp_cpu_count()); p->envp[nf + 4] = strdup(e);
     if (p->wow) {                                        /* WoW64: what 32-bit programs see on 64-bit Windows */
         for (int i = 0; i < nf; i++) if (!strncmp(p->envp[i], "PROCESSOR_ARCHITECTURE=", 23)) p->envp[i] = (char *)"PROCESSOR_ARCHITECTURE=x86";
-        p->envp[nf + 4] = (char *)"PROCESSOR_ARCHITEW6432=AMD64";
+        p->envp[nf + 5] = (char *)"PROCESSOR_ARCHITEW6432=AMD64";
     }
     p->acmdln = strdup(p->cmdline);
 }

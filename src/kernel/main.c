@@ -12,6 +12,7 @@
 #include "net.h"
 #include "audio.h"
 #include "usb.h"
+#include "apic.h"
 
 extern void (*panic_hook)(const char *msg);
 extern void (*fault_hook)(task_t *t, const char *msg);
@@ -129,8 +130,10 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     gdt_init();
     idt_init();
     mm_init();
+    mm_init_pat();                                   /* APs copy the final PAT value */
     task_init();
     timer_init();
+    apic_init_bsp();                                 /* select xAPIC/x2APIC before interrupts and timer_check */
     sti();
     timer_check();
     klog("%s %s %s (build %s) starting", OS_NAME, OS_EDITION, OS_VERSION, OS_BUILD);

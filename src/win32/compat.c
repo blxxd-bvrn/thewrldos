@@ -5,6 +5,7 @@
  * by DLL group (w32_compat_find). Names are converted between UTF-16 and the OS's
  * 8-bit file names (characters past ASCII become '?' or UTF-8). */
 #include "w32.h"
+#include "smp.h"
 
 #define P w32_cur()
 #define INVALID_HANDLE ((HANDLE)(intptr_t)-1)
@@ -186,8 +187,9 @@ static DWORD WINAPI WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL al) { return 
 static DWORD WINAPI WaitForMultipleObjectsEx(DWORD n, HANDLE *hs, BOOL all, DWORD ms, BOOL al) { return ((DWORD (WINAPI *)(DWORD, HANDLE *, BOOL, DWORD))K("WaitForMultipleObjects"))(n, hs, all, ms); }
 static DWORD WINAPI ResumeThread(HANDLE h) { return 1; }
 static DWORD WINAPI SuspendThread(HANDLE h) { return 0; }
-static ULONG_PTR WINAPI SetThreadAffinityMask(HANDLE h, ULONG_PTR m) { return 1; }
-static BOOL WINAPI GetProcessAffinityMask(HANDLE h, ULONG_PTR *pm, ULONG_PTR *sm) { if (pm) *pm = 1; if (sm) *sm = 1; return 1; }
+static ULONG_PTR win_cpu_mask(void) { return (ULONG_PTR)smp_online_mask64(); }
+static ULONG_PTR WINAPI SetThreadAffinityMask(HANDLE h, ULONG_PTR m) { return win_cpu_mask(); }
+static BOOL WINAPI GetProcessAffinityMask(HANDLE h, ULONG_PTR *pm, ULONG_PTR *sm) { if (pm) *pm = win_cpu_mask(); if (sm) *sm = win_cpu_mask(); return 1; }
 static BOOL WINAPI SetProcessAffinityMask(HANDLE h, ULONG_PTR m) { return 1; }
 static BOOL WINAPI SetThreadPriority(HANDLE h, int p) { return 1; }
 static int WINAPI GetThreadPriority(HANDLE h) { return 0; }

@@ -33,8 +33,9 @@ None of it has been verified on a physical machine by this project yet: a report
   A normal Live entry must load its root filesystem; an empty-root desktop is not treated as a boot.
 - The fast-start and low-memory entries load a small core-only initrd, so the bootscreen appears
   without waiting for a several-hundred-megabyte USB read. The default first entry is the full
-  Linux/WPE userland. The compatibility entries select `video=basic nosmp verbose`; `nosmp` also
-  avoids firmware that leaves x2APIC enabled.
+  Linux/WPE userland. The compatibility entries select `video=basic nosmp verbose`; `nosmp`
+  keeps the other processors asleep. x2APIC is supported, so firmware that leaves it enabled
+  is handled without disabling SMP.
 
 ## USB keyboards, mice and disks
 
@@ -95,7 +96,10 @@ None of it has been verified on a physical machine by this project yet: a report
 
 ## Known limits
 
-- One CPU core is used.
+- Kernel tasks and device interrupts run on the boot processor. Up to 128 logical processors
+  are discovered from the ACPI MADT (single-socket up to 64 cores, dual-socket up to 2 x 64)
+  and used as parallel compute workers for 3D; x2APIC is used when available. `nosmp` keeps
+  the other processors asleep.
 - 32-bit edition: memory above 4 GB is not used (no PAE), and a framebuffer or device above 4 GB
   cannot be mapped.
 - Recent machines whose firmware hides the legacy timer (8254 PIT) or interrupt controller (8259

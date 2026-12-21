@@ -14,6 +14,7 @@
  * arguments are 4 bytes each on the 32-bit stack. The API calls back into the program (window
  * procedures, threads, the entry point, CRT callbacks) through wow_call. */
 #include "w32.h"
+#include "smp.h"
 
 #ifdef __x86_64__
 /* ---------------------------------------------------------------- basics */
@@ -268,7 +269,9 @@ static uint64_t t_GetSystemInfo(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     bool native = f->aux;                                         /* GetNativeSystemInfo: the machine is x64 */
     memset(s, 0, 36);
     put16(s, 0, native ? 9 : 0); put32(s, 4, 4096); put32(s, 8, 0x10000); put32(s, 12, 0x7FFEFFFF);
-    put32(s, 16, 1); put32(s, 20, 1); put32(s, 24, native ? 8664 : 586); put32(s, 28, 65536); put16(s, 32, 6);
+    uint32_t ncpu = (uint32_t)smp_cpu_count();
+    uint32_t mask = ncpu >= 32 ? 0xFFFFFFFFu : (uint32_t)(smp_online_mask64() & 0xFFFFFFFFu);
+    put32(s, 16, mask); put32(s, 20, ncpu); put32(s, 24, native ? 8664 : 586); put32(s, 28, 65536); put16(s, 32, 6);
     return 0;
 }
 static uint64_t t_GlobalMemoryStatus(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
@@ -1018,7 +1021,7 @@ void wow_process_init(w32_proc_t *p) {
     memset(peb, 0, 4096);
     peb[0x08 / 4] = (uint32_t)p->base;
     peb[0x18 / 4] = 0x00ABC000;                                  /* the process heap's pseudo handle */
-    peb[0x64 / 4] = 1;                                           /* NumberOfProcessors */
+    peb[0x64 / 4] = (uint32_t)smp_cpu_count();                   /* NumberOfProcessors */
     peb[0xA4 / 4] = 6; peb[0xA8 / 4] = 1; peb[0xAC / 4] = 7601; peb[0xB0 / 4] = 2;
 }
 void wow_process_exit(w32_proc_t *p) {

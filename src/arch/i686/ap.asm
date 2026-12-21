@@ -38,6 +38,8 @@ pm32:
     mov cr0, eax
     mov eax, 1
     lock xadd [A(p_count)], eax
+    cmp eax, [A(p_max)]
+    jae .hang                            ; beyond the allocated stacks: never touch memory
     mov esp, [A(p_stacks)]
     lea ecx, [eax + 1]
     imul ecx, [A(p_stacksz)]
@@ -73,4 +75,5 @@ p_stacks: dq 0
 p_stacksz: dd 0
 p_count:  dd 0
 p_entry:  dq 0
+p_max:    dd 0
 ap_tramp_end:

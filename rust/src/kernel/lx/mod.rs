@@ -70,6 +70,21 @@ pub struct Task {
     pub next: *mut Task,
 }
 
+/// smp_cpu_info_t (src/include/smp.h)
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SmpCpuInfo {
+    pub apic_id: u32,
+    pub package_id: u32,
+    pub core_id: u32,
+    pub threads_per_core: u32,
+    pub cores_per_package: u32,
+    pub logical_per_package: u32,
+    pub is_bsp: u8,
+    pub x2apic: u8,
+    pub reserved: u16,
+}
+
 /// console_t (src/include/apps.h)
 #[repr(C)]
 pub struct Console {
@@ -110,6 +125,8 @@ extern "C" {
     pub fn task_find(pid: c_int) -> *mut Task;
     pub fn task_list() -> *mut Task;
     pub fn task_count() -> c_int;
+    pub fn smp_cpu_count() -> c_int;
+    pub fn smp_cpu_info(index: c_int, out: *mut SmpCpuInfo) -> CBool;
     pub fn enter_user(r: *mut Regs) -> !;
     pub fn arch_set_user_fs(base: u64);
     pub static boot_pml4: [u64; 512];

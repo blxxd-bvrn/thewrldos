@@ -11,6 +11,7 @@ static uint32_t page_dir[1024] __attribute__((aligned(4096)));
 #endif
 static uintptr_t heap_start, heap_end;
 static uint64_t heap_used, heap_total; static uint64_t phys_total;
+static uint64_t identity_limit = 0x100000000ull;      /* low 4 GiB are always identity-mapped */
 
 /* ---------- heap: address-ordered block list with coalescing ---------- */
 typedef struct block {
@@ -195,6 +196,7 @@ void kfree_aligned(void *p) { if (p) kfree((void *)((uintptr_t *)p)[-1]); }
 uint64_t mm_total(void) { return heap_total; }
 uint64_t mm_used(void) { return heap_used; }
 uint64_t mm_phys_total(void) { return phys_total; }
+uint64_t mm_identity_limit(void) { return identity_limit; }
 
 /* ---------- paging ---------- */
 static bool pat_checked, pat_wc;
@@ -211,6 +213,7 @@ static bool framebuffer_pat(void) {
     __asm__ volatile("wbinvd; wrmsr" :: "c"(0x277), "a"(lo), "d"(hi) : "memory");
     pat_wc = true; irq_restore(flags); return true;
 }
+void mm_init_pat(void) { (void)framebuffer_pat(); }
 #ifdef __x86_64__
 extern uint64_t boot_pml4[512], boot_pdpt[512], boot_pd[2048];
 uintptr_t paging_kernel_root(void) { return (uintptr_t)boot_pml4; }
@@ -668,6 +671,7 @@ void mm_init(void) {
             flush_tlb();
             top = hi;
             map_top = hi;
+            identity_limit = hi;
             high = true;
         }
     }

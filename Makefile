@@ -169,12 +169,12 @@ QEMU_BIN := $(if $(filter x86_64,$(ARCH)),qemu-system-x86_64,qemu-system-i386)
 QEMU    := $(QEMU_BIN) -m 256 -vga $(VGA) -serial stdio -nic user,model=e1000 \
            -audiodev $(AUDIO),id=snd0 $(SOUND_DEV_$(SOUND)) -machine pcspk-audiodev=snd0
 
-.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-hda check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
+.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-hda check-acpi check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
 
 # ---- toolchain check: fail early with a useful message ----
 UNAME := $(shell uname -s 2>/dev/null)
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
-ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-hda check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
+ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-hda check-acpi check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
 ifneq ($(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))$(findstring CYGWIN,$(UNAME)),)
 $(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the ELF kernels THE WRLD OS needs. Build inside WSL instead - see README.md, section "Building on Windows")
 endif
@@ -968,6 +968,13 @@ check-audio:
 check-hda: build64/hdatest
 	./build64/hdatest
 
+# ACPI MADT/SRAT processor topology parsing (64/128 processors, x2APIC, SRAT)
+build64/acpitest: tools/acpitest.c src/kernel/acpi_tables.c src/include/acpi_tables.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/acpitest.c src/kernel/acpi_tables.c
+check-acpi: build64/acpitest
+	./build64/acpitest
+
 # Timing/easing code is shared by all shell effects and has no hardware access.
 check-animations:
 	@mkdir -p build64
@@ -1027,12 +1034,13 @@ build64/parttest: tools/parttest.c src/kernel/part.c src/include/part.h src/incl
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/parttest.c src/kernel/part.c
 check-disk: build64/parttest
 	./build64/parttest
-check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/hdatest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest
+check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/hdatest build64/acpitest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest
 	./build64/shadertest
 	./build64/d3d10test
 	./build64/shadergputest
 	./build64/svgatest
 	./build64/hdatest
+	./build64/acpitest
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest

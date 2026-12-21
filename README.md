@@ -1780,9 +1780,13 @@ device manager's job is to say what the computer has and which driver runs it.
       modes. Shaders run as machine code (below); a scene that shades over a million pixels a
       frame is still slow on the processor, so 3D games run at a few frames a second at best.
       Not there yet: geometry shaders, shadow comparisons, derivatives, cube maps.
-    - **Several processors** (`src/kernel/smp.c`): the other processors of the machine start
-      at boot as 3D workers (16 at most; `nosmp` on the kernel command line leaves them
-      asleep). The kernel still schedules tasks on the first processor. A GLSL draw is split
+    - **Several processors** (`src/kernel/smp.c`, `src/kernel/apic.c`, `src/kernel/acpi_tables.c`):
+      up to 128 logical processors (for example two 64-core sockets) are discovered from the
+      ACPI MADT and started at boot as compute workers; x2APIC MSRs are used when the processor
+      supports them, so hardware APIC IDs above 255 and dual-socket systems are addressed
+      without truncation. `nosmp` on the kernel command line leaves the other processors
+      asleep. The kernel still schedules tasks and device interrupts on the first processor;
+      all online processors run the 3D raster/shader jobs. A GLSL draw is split
       three ways: every processor runs the vertex shader on a share of the vertices, clips and
       sets up a share of the triangles into its own list, then rasterises and shades its own
       bands of 8 rows from all the lists in draw order. A 4-processor virtual machine draws
@@ -2446,7 +2450,11 @@ used to test every screen above, including a full install from a blank disk.
   - Sound is playback only (no recording).
   - Resolution can only be changed on the display adapters listed above; otherwise it stays at
     the boot loader's 1024×768. The minimum is 1024×768.
-  - Single CPU. Both editions use memory below 4 GiB only (about 3.75 GB at most); the desktop
+  - Kernel tasks and device interrupts run on the boot processor. Up to 128 logical processors
+    are started from the ACPI MADT and used as parallel compute workers for 3D (dual-socket
+    64+64 included; `nosmp` disables them), and the online topology is reported to Linux
+    (`/proc/cpuinfo`, `sched_getaffinity`) and Win32 (`GetSystemInfo`, `NUMBER_OF_PROCESSORS`).
+    Both editions use memory below 4 GiB only (about 3.75 GB at most); the desktop
     itself needs about 16 MB.
   - Cooperative (not preemptive) scheduling, and programs run in ring 0.
 - **Names and artwork:** "Luna", "Olive Green", "Silver", "Classic", "Aero" and "Plex" name the

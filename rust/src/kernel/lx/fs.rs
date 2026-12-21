@@ -204,9 +204,22 @@ unsafe fn proc_text(p: *mut LxProc, kind: c_int, out: &mut u32) -> *mut u8 {
             let (eax, _, _, _) = cpuid1();
             let vd: &[u8] = if vendor[0] != 0 { &vendor } else { b"GenuineIntel" };
             let bd: &[u8] = if brand[0] != 0 { &brand } else { b"Unknown" };
-            b.add(format_args!("processor\t: 0\nvendor_id\t: {}\ncpu family\t: {}\nmodel\t\t: {}\nmodel name\t: {}\nstepping\t: {}\n",
-                  B(vd), (eax >> 8) & 0xF, (eax >> 4) & 0xF, B(bd), eax & 0xF));
-            b.add(format_args!("physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss syscall nx lm\n"));
+            let ncpu = smp_cpu_count().max(1);
+            let mut i = 0;
+            while i < ncpu {
+                let mut ci = SmpCpuInfo::default();
+                let ok = smp_cpu_info(i, &mut ci) != 0;
+                b.add(format_args!("processor\t: {}\nvendor_id\t: {}\ncpu family\t: {}\nmodel\t\t: {}\nmodel name\t: {}\nstepping\t: {}\n",
+                      i, B(vd), (eax >> 8) & 0xF, (eax >> 4) & 0xF, B(bd), eax & 0xF));
+                if ok {
+                    b.add(format_args!("physical id\t: {}\nsiblings\t: {}\ncore id\t\t: {}\ncpu cores\t: {}\napicid\t\t: {}\n",
+                          ci.package_id, ci.logical_per_package, ci.core_id, ci.cores_per_package, ci.apic_id));
+                } else {
+                    b.add(format_args!("physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\n"));
+                }
+                b.add(format_args!("flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss syscall nx lm\n\n"));
+                i += 1;
+            }
         }
         K::PROC_UPTIME => {
             let ms = timer_ticks();
@@ -214,7 +227,10 @@ unsafe fn proc_text(p: *mut LxProc, kind: c_int, out: &mut u32) -> *mut u8 {
             b.add(format_args!("{}.{:02} {}.{:02}\n", ms / 1000, (ms % 1000) / 10, idle / 100, idle % 100));
         }
         K::PROC_VERSION => b.add(format_args!("Linux version 6.0.0-wrld (wrld@wrld) (gcc version 13.2.0) #1 SMP THE WRLD OS\n")),
-        K::SYS_CPU_ONLINE | K::SYS_CPU_POSSIBLE | K::SYS_CPU_PRESENT => b.add(format_args!("0\n")),
+        K::SYS_CPU_ONLINE | K::SYS_CPU_POSSIBLE | K::SYS_CPU_PRESENT => {
+            let n = smp_cpu_count().max(1);
+            if n > 1 { b.add(format_args!("0-{}\n", n - 1)); } else { b.add(format_args!("0\n")); }
+        }
         K::SYS_OSRELEASE => b.add(format_args!("6.0.0-wrld\n")),
         K::SYS_OSTYPE => b.add(format_args!("Linux\n")),
         K::SYS_VERSION => b.add(format_args!("#1 SMP THE WRLD OS\n")),

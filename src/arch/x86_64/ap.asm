@@ -48,6 +48,8 @@ lm64:
     mov gs, ax
     mov eax, 1
     lock xadd [A(p_count)], eax          ; eax = this processor's index
+    cmp eax, [A(p_max)]
+    jae .hang                            ; beyond the allocated stacks: never touch memory
     mov rsp, [A(p_stacks)]
     mov edx, [A(p_stacksz)]
     lea ecx, [rax + 1]
@@ -81,4 +83,5 @@ p_stacks: dq 0
 p_stacksz: dd 0
 p_count:  dd 0
 p_entry:  dq 0
+p_max:    dd 0
 ap_tramp_end:

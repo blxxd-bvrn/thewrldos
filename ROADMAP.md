@@ -121,7 +121,9 @@ Already working, and not on the list below:
 
 - The kernel is cooperative, so one long system call (a disk poll, a TLS handshake, populating a
   large mapping) stalls every thread. Only ring 3 is preemptive.
-- One CPU: `sched_setaffinity` is a no-op and the affinity mask reports a single CPU.
+- Kernel tasks run on one CPU: `sched_setaffinity` is a no-op and tasks do not migrate.
+  Up to 128 logical processors (ACPI MADT, x2APIC) are used as parallel compute workers for
+  3D, and `sched_getaffinity` / `/proc/cpuinfo` report the online processors.
 - `fcntl` record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW` and the OFD ones) and `flock` are real:
   conflicting locks are refused or waited for, and they go on close and exit as on Linux.
   `fsync` writes a file on C: through to the system disk. Deadlocks between two waiting

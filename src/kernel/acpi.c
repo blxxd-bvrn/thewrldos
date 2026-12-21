@@ -8,12 +8,15 @@
  * GRUB's Multiboot 2 tags carry it instead. Both sources are tried. */
 #include "kernel.h"
 #include "bootinfo.h"
+#include "acpi_tables.h"
 
 typedef struct PACKED { char sig[8]; uint8_t sum; char oem[6]; uint8_t rev; uint32_t rsdt; uint32_t len; uint64_t xsdt; uint8_t xsum; uint8_t r[3]; } rsdp_t;
 typedef struct PACKED { char sig[4]; uint32_t len; uint8_t rev, sum; char oem[6], oemtab[8]; uint32_t oemrev, creator, crev; } sdt_t;
 typedef struct PACKED { uint8_t space, width, offset, size; uint64_t addr; } gas_t;
 
 static bool acpi_ok;
+static acpi_topology_t acpi_topo;
+static bool acpi_topo_valid;
 static uint32_t smi_cmd, pm1a_cnt, pm1b_cnt;
 static uint8_t acpi_enable_val, s5a, s5b;
 static bool have_s5, have_reset;
@@ -42,7 +45,19 @@ static rsdp_t *find_rsdp(void) {
     }
     return NULL;
 }
-static bool table_ok(uint32_t a) { return a && a < 0xFFFF0000u && ((sdt_t *)(uintptr_t)a)->len >= sizeof(sdt_t) && ((sdt_t *)(uintptr_t)a)->len < 0x1000000; }
+/* ACPI tables live in the identity map (low 4 GiB, and on x64 the high RAM
+ * window mm.c installs).  XSDT entries are 64-bit; never truncate them. */
+static bool acpi_addr_ok(uint64_t a, uint32_t n) {
+    uint64_t limit = mm_identity_limit();
+    if (!a || a + n < a) return false;
+    return a + n <= limit;
+}
+static sdt_t *table_ptr(uint64_t a) { return (sdt_t *)(uintptr_t)a; }
+static bool table_ok(uint64_t a) {
+    if (!acpi_addr_ok(a, sizeof(sdt_t))) return false;
+    uint32_t len = table_ptr(a)->len;
+    return len >= sizeof(sdt_t) && len < 0x1000000 && acpi_addr_ok(a, len);
+}
 
 /* Find "_S5_" Name(Package{SLP_TYPa, SLP_TYPb, ...}) in AML */
 static bool parse_s5(const uint8_t *aml, uint32_t len) {
@@ -70,19 +85,46 @@ void acpi_init(void) {
     rsdp_t *rsdp = find_rsdp();
     if (!rsdp) { klog("acpi: no RSDP found (no ACPI)"); return; }
     memcpy(acpi_oem, rsdp->oem, 6); acpi_oem[6] = 0;
-    bool x = rsdp->rev >= 2 && rsdp->xsdt && rsdp->xsdt < 0xFFFFFFFFull;
+    bool x = rsdp->rev >= 2 && rsdp->xsdt && acpi_addr_ok(rsdp->xsdt, sizeof(sdt_t));
     uint64_t root64 = x ? rsdp->xsdt : rsdp->rsdt;
-    if (root64 >= 0xFFFFFFFFull) { klog("acpi: root table at %llx is above the 4 GiB identity map", (unsigned long long)root64); return; }
-    uint32_t root = (uint32_t)root64;
-    if (!table_ok(root)) { klog("acpi: bad root table"); return; }
-    sdt_t *rt = (sdt_t *)(uintptr_t)root;
+    if (!table_ok(root64)) { klog("acpi: bad or unmapped root table at %llx", (unsigned long long)root64); return; }
+    sdt_t *rt = table_ptr(root64);
     int n = (rt->len - sizeof(sdt_t)) / (x ? 8 : 4);
-    uint8_t *fadt = NULL;
+    uint64_t fadt_a = 0, madt_a = 0, srat_a = 0;
     for (int i = 0; i < n; i++) {
-        uint32_t a = x ? (uint32_t)((uint64_t *)(rt + 1))[i] : ((uint32_t *)(rt + 1))[i];
-        if (table_ok(a) && !memcmp(((sdt_t *)(uintptr_t)a)->sig, "FACP", 4)) { fadt = (uint8_t *)(uintptr_t)a; break; }
+        uint64_t a = x ? ((uint64_t *)(rt + 1))[i] : (uint64_t)((uint32_t *)(rt + 1))[i];
+        if (!table_ok(a)) continue;
+        sdt_t *t = table_ptr(a);
+        if (!fadt_a && !memcmp(t->sig, "FACP", 4)) fadt_a = a;
+        else if (!madt_a && !memcmp(t->sig, "APIC", 4)) madt_a = a;
+        else if (!srat_a && !memcmp(t->sig, "SRAT", 4)) srat_a = a;
     }
-    if (!fadt) { klog("acpi: no FADT"); return; }
+    if (madt_a) {
+        sdt_t *madt = table_ptr(madt_a);
+        if (acpi_parse_madt(madt, madt->len, &acpi_topo)) {
+            if (srat_a) {
+                sdt_t *srat = table_ptr(srat_a);
+                if (!acpi_parse_srat(srat, srat->len, &acpi_topo))
+                    klog("acpi: SRAT at %llx is malformed; topology domains unavailable", (unsigned long long)srat_a);
+            }
+            acpi_topo_valid = true;
+            klog("acpi: MADT %d logical processor%s (%d enabled)%s, LAPIC %llx%s, %d IOAPIC%s, %d override%s, %d NMI%s%s",
+                 acpi_topo.cpu_count, acpi_topo.cpu_count == 1 ? "" : "s", acpi_topo.enabled_count,
+                 acpi_topo.truncated ? " (truncated)" : "",
+                 (unsigned long long)(acpi_topo.have_lapic_override ? acpi_topo.lapic_addr_override : acpi_topo.lapic_addr),
+                 acpi_topo.have_lapic_override ? " (overridden)" : "",
+                 acpi_topo.ioapic_count, acpi_topo.ioapic_count == 1 ? "" : "s",
+                 acpi_topo.iso_count, acpi_topo.iso_count == 1 ? "" : "s",
+                 acpi_topo.nmi_count, acpi_topo.nmi_count == 1 ? "" : "s",
+                 acpi_topo.have_srat ? " with SRAT" : "");
+        } else {
+            klog("acpi: MADT at %llx is malformed; processor list unavailable", (unsigned long long)madt_a);
+        }
+    } else {
+        klog("acpi: no MADT (APIC) table; processor list unavailable");
+    }
+    if (!fadt_a) { klog("acpi: no FADT"); return; }
+    uint8_t *fadt = (uint8_t *)table_ptr(fadt_a);
     uint32_t flen = ((sdt_t *)fadt)->len;
     uint32_t dsdt = *(uint32_t *)(fadt + 40);
     if (flen >= 148 && *(uint64_t *)(fadt + 140) && *(uint64_t *)(fadt + 140) < 0xFFFFFFFFull) dsdt = (uint32_t)*(uint64_t *)(fadt + 140);
@@ -94,12 +136,13 @@ void acpi_init(void) {
         memcpy(&reset_reg, fadt + 116, sizeof reset_reg); reset_val = fadt[128];
         have_reset = reset_reg.addr && (reset_reg.space == 0 || reset_reg.space == 1);
     }
-    if (table_ok(dsdt) && !memcmp(((sdt_t *)(uintptr_t)dsdt)->sig, "DSDT", 4))
-        have_s5 = parse_s5((uint8_t *)(uintptr_t)dsdt + sizeof(sdt_t), ((sdt_t *)(uintptr_t)dsdt)->len - sizeof(sdt_t));
+    if (table_ok(dsdt) && !memcmp(table_ptr(dsdt)->sig, "DSDT", 4))
+        have_s5 = parse_s5((uint8_t *)table_ptr(dsdt) + sizeof(sdt_t), table_ptr(dsdt)->len - sizeof(sdt_t));
     acpi_ok = pm1a_cnt != 0;
     klog("acpi: %s rev %d, PM1a_CNT=%x PM1b_CNT=%x SMI_CMD=%x, S5 %s (%d/%d), reset reg %s",
          acpi_oem, rsdp->rev, pm1a_cnt, pm1b_cnt, smi_cmd, have_s5 ? "found" : "missing", s5a, s5b, have_reset ? "yes" : "no");
 }
+const acpi_topology_t *acpi_topology(void) { return acpi_topo_valid ? &acpi_topo : NULL; }
 const char *acpi_describe(void) {
     static char b[96];
     if (!acpi_ok) return "Not available";

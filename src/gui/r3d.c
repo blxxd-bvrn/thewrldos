@@ -728,8 +728,12 @@ void r3d_triangles(r3d_t *r, const r3d_vertex_t *v, int count) {
                 if (list[i].y1 > maxy) maxy = list[i].y1;
             }
             J.ystart = miny; J.yend = maxy + 1;
-            if (smp_workers_n > 1 && work >= 32768) smp_run(raster_job, &J);
-            else raster_job(&J, 0, 1);
+            if (smp_workers_n > 1 && work >= 32768) {
+                int want = (int)(work / 32768);            /* one worker per ~32k pixel-ops */
+                if (want < 2) want = 2;
+                if (want > smp_workers_n) want = smp_workers_n;
+                smp_run_n(raster_job, &J, want);
+            } else raster_job(&J, 0, 1);
             for (int k = 0; k < SMP_MAX; k++) r->pixels += J.pixels[k];
         }
     }

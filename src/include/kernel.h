@@ -82,6 +82,7 @@ struct regs;
 extern void (*watchdog_hook)(struct regs *r, uint32_t ticks);   /* timer interrupt, every 64 ms */
 void timer_init(void);
 void timer_check(void);               /* after sti(): falls back to the local APIC if IRQ0 is silent */
+bool timer_pit_wait_us(uint32_t us);  /* PIT channel 2 polled delay, works with interrupts off */
 void timer_eoi(void);                 /* acknowledge a local APIC timer interrupt */
 bool timer_using_lapic(void);         /* true when IRQ0 no longer comes from the 8259 */
 uint32_t timer_ticks(void);           /* milliseconds since boot */
@@ -136,6 +137,8 @@ void kfree_aligned(void *p);
 uint64_t mm_total(void);
 uint64_t mm_used(void);
 uint64_t mm_phys_total(void);
+uint64_t mm_identity_limit(void);                     /* highest physical address the identity map covers */
+void mm_init_pat(void);                               /* set the final PAT before APs copy it */
 uintptr_t paging_kernel_root(void);                   /* CR3 of the kernel address space */
 #ifdef __x86_64__
 uintptr_t vm_space_new(void);                          /* a private address space sharing the kernel's 0..4 GiB */
