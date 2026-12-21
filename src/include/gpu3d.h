@@ -52,7 +52,7 @@ typedef struct gpu3d_backend {
     uint32_t (*completed_draws)(void);
     bool (*draw)(const gpu3d_draw_t *draw);
 } gpu3d_backend_t;
-extern const gpu3d_backend_t gpu3d_svga_backend, gpu3d_virgl_backend;
+extern const gpu3d_backend_t gpu3d_svga_backend, gpu3d_virgl_backend, gpu3d_intel_backend;
 void gpu3d_init(void);
 bool gpu3d_available(void);
 bool gpu3d_float_depth(void);

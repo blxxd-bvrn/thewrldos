@@ -67,6 +67,17 @@
 #define RESET_PREP_MS        20u
 #define WAIT_MAX_POLLS       4000000u
 
+/* Persistent batch executor: a 128 KiB GGTT batch object whose last page is
+ * reserved for the completion fence (page aligned => 8-byte aligned and bit 5
+ * clear). The remaining 31 pages hold caller words plus the appended fence. */
+#define EXEC_BATCH_BYTES     (128u * 1024u)
+#define EXEC_FENCE_OFF       (EXEC_BATCH_BYTES - 4096u)
+#define EXEC_BATCH_CMD_BYTES EXEC_FENCE_OFF
+#define EXEC_APPEND_DWORDS   16u   /* 6 fence PC + 2 END + 8 NOOP padding */
+#define EXEC_MAX_BATCH_WORDS ((EXEC_BATCH_CMD_BYTES / 4u) - EXEC_APPEND_DWORDS)
+#define EXEC_TIMEOUT_MAX_MS  5000u
+#define EXEC_WAIT_MAX_POLLS  WAIT_MAX_POLLS
+
 typedef struct {
     bool probed, ok, wedged;
     char status[256];
@@ -81,6 +92,28 @@ typedef struct {
 } cmd_state_t;
 
 static cmd_state_t C;
+
+/* Persistent executor objects, allocated lazily on the first submit_batch. */
+typedef struct {
+    bool initialized, pinned, pooled;
+    intelgpu_gtt_obj_t ctx, ring, wabb, hwsp, pd, batch;
+    uint32_t ccid, rpcs;
+    uint32_t next_fence, last_fence;
+    uint32_t submissions, resets, retries;
+    uint32_t last_wait_ms, last_polls;
+    uint32_t csb_events, csb_done, csb_lo, csb_hi;
+    uint32_t elsp_writes;
+    uint32_t batch_capacity;
+    char status[160];
+} cmd_exec_t;
+
+static cmd_exec_t E;
+
+static void cmd_exec_set_status(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(E.status, sizeof E.status, fmt, ap);
+    va_end(ap);
+}
 
 static void cmd_set_status(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -380,7 +413,216 @@ static bool cmd_run_attempt(intelgpu_gtt_obj_t *ctx, intelgpu_gtt_obj_t *ring, i
     return done;
 }
 
+static bool cmd_exec_addr_ok(const intelgpu_gtt_obj_t *o) {
+    return o && o->mapped && o->backing && o->ggtt_va < 0x20000000u &&
+           (o->ggtt_va & 0xFFFu) == 0;
+}
+
+static void cmd_exec_free_objects(void) {
+    intelgpu_gtt_free(&E.batch);
+    intelgpu_gtt_free(&E.pd);
+    intelgpu_gtt_free(&E.hwsp);
+    intelgpu_gtt_free(&E.wabb);
+    intelgpu_gtt_free(&E.ring);
+    intelgpu_gtt_free(&E.ctx);
+}
+
+/* A fresh probe (or re-probe) starts with no executor; release any old
+ * lazily allocated objects before the new probe decides readiness. */
+static void cmd_exec_reset_on_probe(void) {
+    if (E.initialized) cmd_exec_free_objects();
+    memset(&E, 0, sizeof E);
+}
+
+static bool cmd_exec_init(void) {
+    if (E.initialized) return true;
+    if (!intelgpu_cmd_ready() || C.wedged || !intelgpu_available()) return false;
+    if (!intelgpu_gtt_selftest_passed()) return false;
+
+    memset(&E, 0, sizeof E);
+    if (!intelgpu_gtt_alloc(&E.ctx, CTX_BYTES, 4096) ||
+        !intelgpu_gtt_alloc(&E.ring, RING_BYTES, 4096) ||
+        !intelgpu_gtt_alloc(&E.wabb, 4096, 4096) ||
+        !intelgpu_gtt_alloc(&E.hwsp, 4096, 4096) ||
+        !intelgpu_gtt_alloc(&E.pd, 4096, 4096) ||
+        !intelgpu_gtt_alloc(&E.batch, EXEC_BATCH_BYTES, 4096)) {
+        cmd_exec_free_objects();
+        memset(&E, 0, sizeof E);
+        cmd_exec_set_status("submit: GGTT allocation failed (need 61 pages)");
+        return false;
+    }
+    if (!cmd_exec_addr_ok(&E.ctx) || !cmd_exec_addr_ok(&E.ring) ||
+        !cmd_exec_addr_ok(&E.wabb) || !cmd_exec_addr_ok(&E.hwsp) ||
+        !cmd_exec_addr_ok(&E.pd) || !cmd_exec_addr_ok(&E.batch)) {
+        cmd_exec_free_objects();
+        memset(&E, 0, sizeof E);
+        cmd_exec_set_status("submit: GGTT allocations are not below 512 MiB/4K aligned");
+        return false;
+    }
+    E.ccid = C.ccid ? C.ccid : (0x200u | (intelgpu_device_id() & 0xFFu));
+    E.rpcs = C.rpcs;
+    E.pooled = intelgpu_is_lp() && C.subslices == 3u;
+    E.batch_capacity = EXEC_MAX_BATCH_WORDS;
+    E.initialized = true;
+    return true;
+}
+
+static bool cmd_exec_attempt(const uint32_t *batch_words, uint32_t nwords,
+                             uint32_t marker, uint32_t wait_ms) {
+    intelgpu_gtt_obj_t *ctx = &E.ctx, *ring = &E.ring, *wabb = &E.wabb;
+    intelgpu_gtt_obj_t *hwsp = &E.hwsp, *pd = &E.pd, *batch = &E.batch;
+
+    /* Rebuild every GPU page from scratch on each attempt (including retry). */
+    memset(wabb->backing, 0, 4096);
+    memset(hwsp->backing, 0, 4096);
+    memset(pd->backing, 0, 4096);
+    cmd_fill_wabb((uint32_t *)wabb->backing, wabb->ggtt_va + WABB_SCRATCH_OFF, E.pooled);
+    cmd_build_context(ctx, ring, wabb, pd, E.rpcs);
+
+    memset(batch->backing, 0, batch->bytes);
+    uint8_t *bb = (uint8_t *)batch->backing;
+    uint32_t *w = (uint32_t *)bb;
+    if (nwords) memcpy(w, batch_words, (size_t)nwords * 4u);
+    uint32_t fence_ggtt = batch->ggtt_va + EXEC_FENCE_OFF;
+    uint32_t o = nwords;
+    w[o + 0] = 0x7A000004u;                   /* PIPE_CONTROL post-sync QW write */
+    w[o + 1] = 0x01104080u;                   /* CS stall, GGTT, QW write */
+    w[o + 2] = fence_ggtt;                    /* 8-byte aligned, bit 5 clear */
+    w[o + 3] = 0;
+    w[o + 4] = marker;
+    w[o + 5] = 0;
+    w[o + 6] = 0x05000000u;                   /* MI_BATCH_BUFFER_END */
+    w[o + 7] = 0;
+    for (uint32_t i = 8; i < EXEC_APPEND_DWORDS; i++) w[o + i] = 0;  /* NOOP padding */
+    volatile uint32_t *fence_ptr = (volatile uint32_t *)(bb + EXEC_FENCE_OFF);
+    *fence_ptr = 0;
+    uint32_t *rr = (uint32_t *)ring->backing; /* cmd_build_context zeroed ring */
+    rr[2] = batch->ggtt_va;
+    rr[3] = 0;
+
+    E.csb_events = 0; E.csb_done = 0; E.csb_lo = 0; E.csb_hi = 0;
+
+    cmd_cpu_flush();
+    intelgpu_mmio_write(RCS_RING_MODE_GEN7, 0x80008000u);
+    intelgpu_mmio_write(RCS_RING_MI_MODE, 0x01000000u);
+    intelgpu_mmio_write(RCS_RING_HWS_PGA, hwsp->ggtt_va);
+    (void)intelgpu_mmio_read(RCS_RING_HWS_PGA);
+    intelgpu_mmio_write(RCS_RING_EIR, 0xFFFFFFFFu);
+    intelgpu_mmio_write(RCS_RING_EMR, 0xFFFFFFFFu);
+    (void)intelgpu_mmio_read(RCS_RING_ESR);
+    intelgpu_mmio_write(RCS_RING_IMR, 0xFFFFFFFFu);
+    intelgpu_mmio_write(RCS_CSB_PTR, 0xFFFF0505u);
+    (void)intelgpu_mmio_read(RCS_CSB_PTR);
+    /* ELSP order: Element1 high, Element1 low, Element0 high, Element0 low. */
+    uint32_t desc_lo = ctx->ggtt_va | CTX_DESC_FLAGS;
+    intelgpu_mmio_write(RCS_RING_ELSP, 0);
+    intelgpu_mmio_write(RCS_RING_ELSP, 0);
+    intelgpu_mmio_write(RCS_RING_ELSP, E.ccid);
+    intelgpu_mmio_write(RCS_RING_ELSP, desc_lo);
+    E.elsp_writes += 4;
+    (void)intelgpu_mmio_read(RCS_RING_EXEC_LO);
+
+    uint32_t sw_head = 5, start = timer_ticks(), polls = 0;
+    bool done = false;
+    for (;;) {
+        cmd_invalidate((void *)fence_ptr);
+        uint32_t fence = *fence_ptr;
+        bool mmio_dead = false;
+        uint32_t ptr = intelgpu_mmio_read(RCS_CSB_PTR);
+        if (ptr == 0xFFFFFFFFu) {
+            mmio_dead = true;
+        } else {
+            for (int k = 0; k < 6; k++) {
+                uint32_t tail = ptr & 7u;
+                if (tail == sw_head) break;
+                sw_head = (sw_head + 1u) % 6u;
+                uint32_t lo = intelgpu_mmio_read(RCS_CSB_BASE + sw_head * 8u);
+                uint32_t hi = intelgpu_mmio_read(RCS_CSB_BASE + sw_head * 8u + 4u);
+                if (lo == 0xFFFFFFFFu || hi == 0xFFFFFFFFu) break;
+                E.csb_events++;
+                if (hi == E.ccid) {
+                    E.csb_lo = lo; E.csb_hi = hi;
+                    if ((lo & ((1u << 4) | (1u << 3))) == ((1u << 4) | (1u << 3))) E.csb_done = 1;
+                }
+            }
+        }
+        if (fence == marker) { done = true; break; }
+        if (mmio_dead) break;
+        if ((uint32_t)(timer_ticks() - start) >= wait_ms || ++polls >= EXEC_WAIT_MAX_POLLS) break;
+        __asm__ volatile("pause" ::: "memory");
+    }
+    E.last_wait_ms = (uint32_t)(timer_ticks() - start);
+    E.last_polls = polls;
+    if (!done) cmd_capture_error_regs();
+    return done;
+}
+
+bool intelgpu_cmd_submit_batch(const uint32_t *batch_words, uint32_t nwords, uint32_t timeout_ms) {
+    if (!batch_words || !nwords || nwords > EXEC_MAX_BATCH_WORDS) {
+        cmd_exec_set_status("submit: invalid batch pointer/length (%u words)", nwords);
+        return false;
+    }
+    if (!intelgpu_cmd_ready() || C.wedged || !intelgpu_available()) {
+        cmd_exec_set_status("submit: RCS not ready or engine wedged");
+        return false;
+    }
+    if (!intelgpu_gtt_selftest_passed()) {
+        cmd_exec_set_status("submit: GTT self-test has not passed");
+        return false;
+    }
+    if (!cmd_exec_init()) return false;
+    if (!intelgpu_forcewake_get()) {
+        cmd_exec_set_status("submit: render forcewake failed");
+        return false;
+    }
+
+    uint32_t wait_ms = timeout_ms ? timeout_ms : 1u;
+    if (wait_ms > EXEC_TIMEOUT_MAX_MS) wait_ms = EXEC_TIMEOUT_MAX_MS;
+    uint32_t marker = E.next_fence + 1u;
+    if (!marker) marker = 1u;
+    E.next_fence = marker;
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (cmd_exec_attempt(batch_words, nwords, marker, wait_ms)) {
+            E.last_fence = marker;
+            E.submissions++;
+            cmd_exec_set_status("batch OK fence=%08x (%u ms, %u polls)",
+                                marker, E.last_wait_ms, E.last_polls);
+            (void)intelgpu_forcewake_put();
+            return true;
+        }
+        cmd_set_reason("submit attempt %d timed out/failed (completion=%08x data=%08x exec=%08x esr=%08x)",
+                       attempt + 1, C.completion, C.data, C.exec_lo, C.esr);
+        if (attempt == 0) {
+            E.resets++;
+            C.reset_attempts++;
+            if (!cmd_reset_rcs(E.hwsp.ggtt_va)) {
+                C.wedged = true;
+                E.pinned = true;
+                cmd_exec_set_status("submit FAILED: %s; RCS reset handshake failed; engine wedged", C.reason);
+                klog("intelgpu: %s", E.status);
+                (void)intelgpu_forcewake_put();
+                return false;
+            }
+            C.reset_ok = 1;
+            E.retries++;
+            continue;
+        }
+        C.wedged = true;
+        E.pinned = true;
+        cmd_exec_set_status("submit FAILED after reset/retry: %s; engine wedged", C.reason);
+        klog("intelgpu: %s", E.status);
+        (void)intelgpu_forcewake_put();
+        return false;
+    }
+    (void)intelgpu_forcewake_put();
+    return false;
+}
+
+uint32_t intelgpu_cmd_last_fence(void) { return E.last_fence; }
+
 bool intelgpu_cmd_probe(void) {
+    cmd_exec_reset_on_probe();
     memset(&C, 0, sizeof C);
     C.probed = true;
     intelgpu_gtt_obj_t ctx = {0}, ring = {0}, wabb = {0}, hwsp = {0}, pd = {0}, batch = {0};
@@ -484,10 +726,30 @@ uint32_t intelgpu_cmd_rpcs(void) { return C.rpcs; }
 
 void intelgpu_cmd_diagnostics(char *out, size_t cap) {
     if (!out || !cap) return;
-    if (!C.probed) { snprintf(out, cap, "Intel RCS: not probed\n"); return; }
-    snprintf(out, cap,
+    if (!C.probed) {
+        snprintf(out, cap,
+            "Intel RCS: not probed\n"
+            "Intel RCS exec: initialized=%u last_fence=%08x batch_bytes=%u wedged=%u\n",
+            E.initialized ? 1u : 0u, E.last_fence, (uint32_t)EXEC_BATCH_BYTES, C.wedged ? 1u : 0u);
+        return;
+    }
+    int n = snprintf(out, cap,
         "Intel RCS: %s\n"
-        "Intel RCS state: ccid=%04x rpcs=%08x fuse2=%08x slices=%u subslices=%u elsp_writes=%u csb_events=%u csb_done=%u completion=%08x data=%08x resets=%u ok=%u\n",
-        C.status, C.ccid, C.rpcs, C.fuse2, C.slices, C.subslices, C.elsp_writes, C.csb_events, C.csb_done,
-        C.completion, C.data, C.reset_attempts, C.reset_ok);
+        "Intel RCS exec: initialized=%u last_fence=%08x batch_bytes=%u wedged=%u\n",
+        C.status, E.initialized ? 1u : 0u, E.last_fence, (uint32_t)EXEC_BATCH_BYTES,
+        C.wedged ? 1u : 0u);
+    if (n < 0 || (size_t)n >= cap) return;
+    if (cap >= 380u) {
+        snprintf(out + n, cap - (size_t)n,
+            "Intel RCS state: ccid=%04x rpcs=%08x fuse2=%08x slices=%u subslices=%u elsp_writes=%u csb_events=%u csb_done=%u completion=%08x data=%08x resets=%u ok=%u\n",
+            C.ccid, C.rpcs, C.fuse2, C.slices, C.subslices, C.elsp_writes,
+            C.csb_events, C.csb_done, C.completion, C.data, C.reset_attempts, C.reset_ok);
+    } else {
+        /* Keep the aggregate intelgpu_diagnostics() line buffer (320 bytes)
+         * from truncating the dynamic state/fence fields in tight callers. */
+        snprintf(out + n, cap - (size_t)n,
+            "Intel RCS state: ccid=%04x rpcs=%08x elsp_writes=%u csb_events=%u csb_done=%u completion=%08x data=%08x resets=%u ok=%u\n",
+            C.ccid, C.rpcs, C.elsp_writes, C.csb_events, C.csb_done,
+            C.completion, C.data, C.reset_attempts, C.reset_ok);
+    }
 }

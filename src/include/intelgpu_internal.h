@@ -33,6 +33,7 @@ bool intelgpu_is_lp(void);                 /* Apollo/Gemini Lake (Gen9 LP) */
 uint64_t intelgpu_bar0_physical(void);
 uintptr_t intelgpu_bar0_mapped(void);
 const pci_dev_t *intelgpu_pci(void);
+bool intelgpu_option_3d(void);             /* intelgpu=3d or all was requested */
 
 /* ---- Global GTT (intelgpu_gtt.c) -------------------------------------- */
 typedef struct {
@@ -69,6 +70,14 @@ bool intelgpu_cmd_ready(void);            /* probe completed and engine verified
 bool intelgpu_cmd_wedged(void);           /* reset/retry failed; do not submit again */
 const char *intelgpu_cmd_status(void);
 uint32_t intelgpu_cmd_rpcs(void);         /* last computed RPCS (diagnostics/tests) */
+
+/* Persistent batch executor (intelgpu_cmd.c). Appends a GGTT completion
+ * fence and MI_BATCH_BUFFER_END to the caller's batch words, runs it on the
+ * persistent Gen9 RCS context and returns true only after the fence word is
+ * observed. On timeout it resets/retries once; failure wedges the engine.
+ * Callers must leave their authoritative buffers untouched on false. */
+bool intelgpu_cmd_submit_batch(const uint32_t *batch_words, uint32_t nwords, uint32_t timeout_ms);
+uint32_t intelgpu_cmd_last_fence(void);
 
 /* Per-stage diagnostics appended by intelgpu_diagnostics(). */
 void intelgpu_gtt_diagnostics(char *out, size_t cap);

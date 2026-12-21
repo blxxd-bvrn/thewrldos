@@ -13,7 +13,7 @@ opt-ins because none of them has been validated on physical Intel hardware yet.
 | 2. Global GTT | `intelgpu=gtt` | GGTT geometry, BAR2 sizing/mapping, display-safe reservation, zero-PTE allocation, PTE+GMADR self-test |
 | 3. RCS execlist | `intelgpu=submit` | Minimal Gen9 LRC + WABB + ring + batch submission with completion fence, timeout diagnostics, bounded reset and one retry |
 | 4. Display | `intelgpu=display` | Read-only display guard probe + same-mode linear primary-plane flip to a WRLD-owned GGTT framebuffer, with rollback |
-| 5. 3D | `intelgpu=3d` | **Not enabled yet**: Gen9 EU SIMD8 encoder and SM3-subset compiler exist and are host-tested (`intelgpu_3d_eu.c`), but the RCS 3D state/submission backend is not wired; GPU draws stay on the CPU fallback |
+| 5. 3D | `intelgpu=3d` | Opt-in minimal non-textured VS/PS Gen9 3D backend (`intelgpu_3d_backend.c` + `intelgpu_3d_eu.c`) selected by `gpu3d.c` when RCS is ready; unsupported draws use CPU fallback |
 
 Options can be combined (`intelgpu=gtt,display` or `intelgpu=all`; later stages
 imply GTT); `intelgpu=off` declines the adapter. `video=basic`/`basicdisplay`
@@ -121,9 +121,44 @@ Opt-in flip (`intelgpu=display`, requires GTT self-test passed):
 panel power, hotplug, HDMI audio) is not implemented.** Resolution changes
 remain unavailable on this adapter.
 
+## Stage 5 — minimal Gen9 3D backend (`intelgpu_3d*.c`)
+
+Selected only with `intelgpu=3d` or `intelgpu=all` and only after the stage-3 RCS
+probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
+`init`; Gen9 LP and wedged engines are refused).
+
+- **EU/SM3 compiler (`intelgpu_3d_eu.c`)**: parses the non-textured SM3 subset
+  (MOV/ADD/SUB/MUL/MAD lowered to MUL+ADD/DP3/DP4/RCP/RSQ/EXP/LOG/FRC + DCL/DEF,
+  up to 3 VS varying slots) into uncompacted Align1 Gen9 SIMD8 instructions with
+  VS URB-write and PS render-target-write SEND payloads in g112+, half-pixel
+  undo and a PLN varying prolog. Textures, flow control, malformed tokens and
+  budget overflows return false without touching output.
+- **State encoder (`intelgpu_3d_backend.c`)**: RENDER_SURFACE_STATE (BGRA8/RGBA8
+  and D32_FLOAT linear), binding tables, sampler/blend/CC/viewport/scissor
+  memory states, and Gen9 `PIPE_CONTROL`, `PIPELINE_SELECT`, `STATE_BASE_ADDRESS`,
+  URB/VF/vertex/index/VS/PS/WM/SF/CLIP/SBE/SBE_SWIZ/RASTER/MULTISAMPLE/depth/
+  stencil/drawing-rectangle/pointer/constant/`3DPRIMITIVE` packets. Draw
+  validation enforces dimensions, pitches, input slots, triangle list/strip,
+  uint16 indices, no textures, BGRA8/RGBA8 linear target, optional D32 depth,
+  cull/color-mask/blend mappings.
+- **Draw path**: allocates per-draw GTT staging for colour (padded pitch),
+  optional depth, VBO/IBO, shader code, state/dynamic memory and batch; copies
+  inputs; compiles shaders before any GTT allocation; fills state; submits via
+  `intelgpu_cmd_submit_batch` (persistent 22-page LRC + executor, appended
+  `PIPE_CONTROL` fence) and copies staged colour/depth back only after the fence
+  is observed. On allocation/build failure objects are freed and caller buffers
+  remain untouched; on unconfirmed submit staging objects stay pinned and the
+  backend faults until re-init to avoid GPU use-after-free.
+- **Known limitations**: RCS MOCS table initialization (index 4 WB) is documented
+  but not yet programmed in the context; textures/mipmaps/samplers beyond a
+  disabled entry, SM3 flow control, multiple render targets, stencil, MSAA,
+  scissored/sub-viewport optimisations and any real-hardware pixel validation
+  remain; per-draw staging/readback is synchronous. Unsupported draws keep the
+  existing CPU fallback.
+
 ## Validation
 
-- `make check-intel`: **109 host checks** against the real driver sources with
+- `make check-intel`: **118 host checks** against the real driver sources with
   mocked PCI/MMIO/GGTT/GMADR/time/allocators, including:
   - 93-ID matching/family names, 64-bit BARs, forcewake timeouts, dead MMIO,
     `intelgpu=off`, safe fallback;
@@ -141,7 +176,12 @@ remain unavailable on this adapter.
   EU encoder/SM3-subset compiler (exact MOV/ADD/MUL/PLN/SEND encodings, VS pass-through
   and half-pixel undo, URB-write and PS RT-write payloads, ALU/DP3/DP4/MAD lowering,
   PLN varying prolog, unsupported flow-control/TEX rejection and capacity/malformed-input
-  failures).
+  failures), and `tools/intelgpu_3dtest.c`: **223 checks** for the 3D state/backend
+  encoder (command headers/lengths, state-base addresses, surface/binding/sampler/blend/
+  depth/viewport/scissor/packet layouts, shader alignment, staged draw validation,
+  unsupported-draw rejection with untouched caller buffers, capacity/failure paths).
+  The driver suite also covers the persistent executor's batch fence, incrementing
+  markers, reset/retry and wedged paths (118 checks).
 - `build64/svgatest` (in `make check-shaders`): **45 checks** including the
   `video.c` claim/fallback/safe-mode/`video=basic` integration.
 - All changed kernel files compile warning-free with kernel flags for x86_64
@@ -157,19 +197,16 @@ dmesg), then one opt-in stage at a time.
 
 ## Remaining work
 
-1. **Gen9 3D backend** — the SM3-subset → Gen9 EU SIMD8 compiler and
-   VS/PS SEND payload encoders exist in `intelgpu_3d_eu.c` (host-tested,
-   non-textured subset; TEX/flow control rejected). Next: emit
-   `RENDER_SURFACE_STATE`/binding tables/samplers/blend/depth/VF/URB/3DSTATE
-   packets, add a persistent submission/fence path (reusing the stage-3
-   execlist/reset machinery), and register `gpu3d_intel_backend` only after a
-   real GPU-rendered triangle self-test passes. Draws outside the supported
-   subset continue to return false and use the CPU fallback.
+1. **3D hardware validation and expansion** — program/validate the RCS MOCS
+   table and run a real GPU-rendered triangle/depth/blend self-test on Gen9
+   hardware; add a resident/batched resource path instead of per-draw staging
+   and readback, plus textures/samplers, SM3 flow control, scissor/sub-viewport
+   GPU draws and broader state coverage. Unsupported draws stay on the CPU.
 2. **Runtime modeset** — CDCLK/PLL/DDI/transcoder/plane/watermark programming,
    sink/EDID/VBT handling and panel power, with firmware rollback.
 3. **Physical hardware validation** — confirm forcewake, GGTT/self-test, RCS
-   probe/reset and display flip on actual Skylake/Kaby Lake/Coffee Lake/Comet
-   Lake machines, then tune platform quirks (e.g. display pipe/transcoder
-   variants).
+   probe/reset, persistent executor, 3D draws and display flip on actual
+   Skylake/Kaby Lake/Coffee Lake/Comet Lake machines, then tune platform quirks
+   (e.g. display pipe/transcoder variants).
 4. **AMD/NVIDIA** remain without bare-metal drivers; WRLD Basic Display is
    still the universal firmware-framebuffer fallback.

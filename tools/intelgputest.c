@@ -41,7 +41,8 @@ static int gfx_refresh_calls, cmd_flush_calls, cmd_invalidate_calls;
 static bool display_auto_flip;
 static int gmadr_read_calls, gmadr_write_calls, gmadr_bad;
 static bool cmd_sim_auto, cmd_sim_fail_once, cmd_reset_fail, cmd_gdrst_fail;
-static bool cmd_sim_ctx_ok, cmd_sim_wabb_ok, cmd_sim_csb_ok;
+static bool cmd_sim_ctx_ok, cmd_sim_wabb_ok, cmd_sim_csb_ok, cmd_sim_exec_ok;
+static uint32_t cmd_sim_exec_marker, cmd_sim_exec_first;
 static int sim_elsp_writes, sim_elsp_count, sim_submissions;
 static uint32_t sim_elsp[4];
 static uint32_t max_read_off, max_write_off;
@@ -78,7 +79,8 @@ static void reset(void) {
     gmadr_read_calls = gmadr_write_calls = gmadr_bad = 0;
     cmd_flush_calls = cmd_invalidate_calls = 0;
     cmd_sim_auto = true; cmd_sim_fail_once = false; cmd_reset_fail = false; cmd_gdrst_fail = false;
-    cmd_sim_ctx_ok = cmd_sim_wabb_ok = cmd_sim_csb_ok = false;
+    cmd_sim_ctx_ok = cmd_sim_wabb_ok = cmd_sim_csb_ok = cmd_sim_exec_ok = false;
+    cmd_sim_exec_marker = cmd_sim_exec_first = 0;
     sim_elsp_writes = sim_elsp_count = sim_submissions = 0;
     memset(sim_elsp, 0, sizeof sim_elsp);
     regs[0x9120 / 4] = 0x02800000u;   /* typical SKL GT2: 1 slice, 3 subslices, 8 EU/ss */
@@ -200,6 +202,8 @@ void *kmalloc_aligned_low(size_t n, size_t align) {
     return p;
 }
 void kfree_aligned(void *p) { (void)p; }
+void *kmalloc(size_t n) { return malloc(n); }
+void kfree(void *p) { free(p); }
 
 uint32_t intelgpu_test_mmio_read(uint32_t off) {
     reads_total++;
@@ -261,17 +265,44 @@ static void sim_elsp_submit(uint32_t ccid) {
     if (bok) {
         uint8_t *bp = (uint8_t *)(uintptr_t)(bpte & ~0xFFFull);
         uint32_t *bw = (uint32_t *)bp;
-        if (bw[0] != 0x10400002u || bw[1] != batch_ggtt + 0x100u || bw[3] != 0x1234ABCDu) bok = false;
-        if (bw[4] != 0x7A000004u || bw[5] != 0x00141021u) bok = false;
-        if (bw[10] != 0x7A000004u || bw[11] != 0x01104080u || bw[12] != batch_ggtt + 0x108u || bw[14] != 0xC0FFEE01u) bok = false;
-        if (bw[16] != 0x05000000u) bok = false;
-        if (cmd_sim_auto && bok && !(cmd_sim_fail_once && sim_submissions == 0)) {
-            *(uint32_t *)(bp + 0x100) = 0x1234ABCDu;
-            *(uint32_t *)(bp + 0x108) = 0xC0FFEE01u;
-            regs[0x2370 / 4] = (1u << 4) | (1u << 3);
-            regs[0x2374 / 4] = ccid;
-            regs[0x23A0 / 4] = (0xFFFFu << 16) | (5u << 8);
-            cmd_sim_csb_ok = true;
+        bool is_probe = bw[0] == 0x10400002u && bw[1] == batch_ggtt + 0x100u;
+        if (is_probe) {
+            if (bw[3] != 0x1234ABCDu) bok = false;
+            if (bw[4] != 0x7A000004u || bw[5] != 0x00141021u) bok = false;
+            if (bw[10] != 0x7A000004u || bw[11] != 0x01104080u || bw[12] != batch_ggtt + 0x108u || bw[14] != 0xC0FFEE01u) bok = false;
+            if (bw[16] != 0x05000000u) bok = false;
+            if (cmd_sim_auto && bok && !(cmd_sim_fail_once && sim_submissions == 0)) {
+                *(uint32_t *)(bp + 0x100) = 0x1234ABCDu;
+                *(uint32_t *)(bp + 0x108) = 0xC0FFEE01u;
+                regs[0x2370 / 4] = (1u << 4) | (1u << 3);
+                regs[0x2374 / 4] = ccid;
+                regs[0x23A0 / 4] = (0xFFFFu << 16) | (5u << 8);
+                cmd_sim_csb_ok = true;
+            }
+        } else {
+            /* Persistent executor batch: caller words + PIPE_CONTROL fence + END. */
+            bool eok = false; uint32_t marker = 0;
+            uint32_t fence_va = batch_ggtt + 0x1F000u;
+            uint32_t limit = 0x1F000u / 4u;
+            for (uint32_t i = 0; i + 7u < limit; i++) {
+                if (bw[i] == 0x7A000004u && bw[i + 1] == 0x01104080u &&
+                    bw[i + 2] == fence_va && bw[i + 3] == 0 && bw[i + 6] == 0x05000000u) {
+                    eok = true; marker = bw[i + 4]; break;
+                }
+            }
+            bok = eok;
+            if (eok) {
+                cmd_sim_exec_ok = true; cmd_sim_exec_marker = marker; cmd_sim_exec_first = bw[0];
+                if (cmd_sim_auto && !(cmd_sim_fail_once && sim_submissions == 0)) {
+                    *(uint32_t *)(bp + 0x1F000) = marker;
+                    regs[0x2370 / 4] = (1u << 4) | (1u << 3);
+                    regs[0x2374 / 4] = ccid;
+                    regs[0x23A0 / 4] = (0xFFFFu << 16) | (5u << 8);
+                    cmd_sim_csb_ok = true;
+                }
+            } else {
+                cmd_sim_exec_ok = false;
+            }
         }
     }
     cmd_sim_ctx_ok = ok && wok && rok && bok;
@@ -753,13 +784,45 @@ static void cmd_tests(void) {
           intelgpu_probe(&p) && intelgpu_cmd_ready() && intelgpu_display_flip_active() &&
           cmd_sim_ctx_ok && gfx_refresh_calls == 1 && display_surf_writes == 1 &&
           display_other_writes == 0 && regs[TEST_FW_RENDER / 4] == 0 &&
-          log_calls >= 6 && strstr(logs[5], "3D backend is not enabled"));
+          log_calls >= 6 && strstr(logs[5], "Gen9 3D backend requested"));
     check("stage summary and device detail reflect combined stages",
           strstr(intelgpu_stage_summary(), "GTT self-test") &&
           strstr(intelgpu_stage_summary(), "RCS execlist probe") &&
           strstr(intelgpu_stage_summary(), "WRLD GGTT scanout") &&
           strstr(intelgpu_device_detail(), "RCS execlist probe passed") &&
           strstr(intelgpu_device_detail(), "CPU fallback"));
+
+    /* Persistent executor: caller batch + appended fence, fences increment. */
+    reset(); prime(&p); set_active_plane();
+    check("exec setup gtt", intelgpu_gtt_probe(&p) && intelgpu_gtt_selftest());
+    check("exec setup probe", intelgpu_cmd_probe() && intelgpu_cmd_ready());
+    sim_submissions = 0; sim_elsp_writes = 0; sim_elsp_count = 0;
+    cmd_sim_exec_ok = false; cmd_sim_csb_ok = false; cmd_sim_fail_once = false;
+    uint32_t ebatch[4] = { 0x04000001u, 0x00000000u, 0x04000000u, 0x00000000u };
+    check("persistent executor submits caller batch and observes fence",
+          intelgpu_cmd_submit_batch(ebatch, 4, 100) && intelgpu_cmd_last_fence() != 0 &&
+          sim_submissions == 1 && sim_elsp_writes == 4 && cmd_sim_exec_ok && cmd_sim_csb_ok &&
+          cmd_sim_exec_marker == intelgpu_cmd_last_fence() && cmd_sim_exec_first == ebatch[0]);
+    uint32_t ef1 = intelgpu_cmd_last_fence();
+    check("persistent executor increments fence per batch",
+          intelgpu_cmd_submit_batch(ebatch, 4, 100) && intelgpu_cmd_last_fence() > ef1);
+    check("executor rejects null/empty/oversized batches",
+          !intelgpu_cmd_submit_batch(NULL, 1, 100) && !intelgpu_cmd_submit_batch(ebatch, 0, 100) &&
+          !intelgpu_cmd_submit_batch(ebatch, 40000, 100));
+    sim_submissions = 0; cmd_sim_fail_once = true; ef1 = intelgpu_cmd_last_fence();
+    check("executor resets once and retries a timed-out batch",
+          intelgpu_cmd_submit_batch(ebatch, 4, 100) && intelgpu_cmd_last_fence() > ef1 &&
+          sim_submissions == 2);
+
+    reset(); prime(&p); set_active_plane();
+    check("exec wedge setup", intelgpu_gtt_probe(&p) && intelgpu_gtt_selftest() && intelgpu_cmd_probe());
+    sim_submissions = 0; sim_elsp_writes = 0; sim_elsp_count = 0;
+    cmd_sim_auto = false; cmd_reset_fail = true;
+    check("executor failure after reset wedges the engine",
+          !intelgpu_cmd_submit_batch(ebatch, 4, 50) && intelgpu_cmd_wedged() && !intelgpu_cmd_ready());
+    intelgpu_cmd_diagnostics(diag, sizeof diag);
+    check("executor diagnostics report wedged state",
+          strstr(diag, "Intel RCS exec:") && strstr(diag, "wedged=1"));
 }
 
 int main(void) {

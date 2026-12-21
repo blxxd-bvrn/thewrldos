@@ -19,6 +19,7 @@
 #include "kernel.h"
 #include "bootinfo.h"
 #include "intelgpu_internal.h"
+#include "intelgpu_3d_backend.h"
 
 #define INTEL_VENDOR               0x8086u
 #define INTEL_DISPLAY_CLASS        0x03u
@@ -140,6 +141,8 @@ static uint32_t reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail, reg_
 /* Boot options: intelgpu=off|probe|gtt|submit|display|3d|all (comma-separated
  * values after '=' are accepted; default is the read-only stage-1 probe). */
 typedef struct { bool off, gtt, submit, display, d3d; } intelgpu_options_t;
+static intelgpu_options_t active_options;
+bool intelgpu_option_3d(void) { return active_options.d3d; }
 static intelgpu_options_t intelgpu_options(void) {
     intelgpu_options_t o = { false, false, false, false, false };
     const char *p = bootinfo.cmdline;
@@ -200,29 +203,31 @@ const pci_dev_t *intelgpu_pci(void) { return detected ? &probed_pci : NULL; }
 bool intelgpu_stage_gtt_passed(void) { return ready && intelgpu_gtt_selftest_passed(); }
 bool intelgpu_stage_cmd_ready(void) { return ready && intelgpu_cmd_ready(); }
 bool intelgpu_stage_display_active(void) { return ready && intelgpu_display_flip_active(); }
+bool intelgpu_stage_3d_ready(void) { return ready && intelgpu_3d_available_internal(); }
 const char *intelgpu_stage_summary(void) {
-    static char summary[160];
+    static char summary[192];
     if (!ready) return "not active";
     bool gtt = intelgpu_stage_gtt_passed(), cmd = intelgpu_stage_cmd_ready();
-    bool disp = intelgpu_stage_display_active();
-    if (!gtt && !cmd && !disp) return "MMIO/forcewake probe only";
-    snprintf(summary, sizeof summary, "MMIO/forcewake%s%s%s",
+    bool disp = intelgpu_stage_display_active(), g3d = intelgpu_stage_3d_ready();
+    if (!gtt && !cmd && !disp && !g3d) return "MMIO/forcewake probe only";
+    snprintf(summary, sizeof summary, "MMIO/forcewake%s%s%s%s",
              gtt ? " + GTT self-test" : "", cmd ? " + RCS execlist probe" : "",
-             disp ? " + WRLD GGTT scanout" : "");
+             disp ? " + WRLD GGTT scanout" : "", g3d ? " + Gen9 3D non-textured backend" : "");
     return summary;
 }
 const char *intelgpu_device_detail(void) {
-    static char detail[240];
+    static char detail[280];
     if (!ready) return "Intel Gen9 bring-up driver is not active. Firmware scanout and CPU rendering are used.";
     bool gtt = intelgpu_stage_gtt_passed(), cmd = intelgpu_stage_cmd_ready();
-    bool disp = intelgpu_stage_display_active();
-    if (!gtt && !cmd && !disp)
+    bool disp = intelgpu_stage_display_active(), g3d = intelgpu_stage_3d_ready();
+    if (!gtt && !cmd && !disp && !g3d)
         return "Intel Gen9 bring-up driver mapped the GPU and passed the render forcewake handshake. Firmware framebuffer scanout and CPU rendering remain active; GTT, rings and 3D commands are not submitted by default.";
     snprintf(detail, sizeof detail,
-             "Intel Gen9 bring-up driver: %s%s%s. 3D rendering still uses the multi-core CPU fallback; full runtime modeset is not implemented.",
+             "Intel Gen9 bring-up driver: %s%s%s%s. Unsupported 3D draws and all non-3D rendering use the multi-core CPU fallback; full runtime modeset is not implemented.",
              gtt ? "GTT allocation/self-test passed" : "forcewake probe only",
              cmd ? ", RCS execlist probe passed" : "",
-             disp ? ", scanout moved to a WRLD GGTT framebuffer" : "");
+             disp ? ", scanout moved to a WRLD GGTT framebuffer" : "",
+             g3d ? ", Gen9 non-textured 3D backend active" : "");
     return detail;
 }
 
@@ -286,6 +291,7 @@ bool intelgpu_probe(const pci_dev_t *p) {
     mapped_base = 0; bar0_physical = 0; detected = NULL; ready = false;
     status[0] = 0;
     intelgpu_options_t opts = intelgpu_options();
+    active_options = opts;
     if (opts.off) { set_status("disabled by intelgpu=off"); return false; }
     reg_fw_ack_get = reg_fw_ack_put = 0;
     fw_get_polls = fw_put_polls = fw_get_ms = fw_put_ms = 0;
@@ -367,7 +373,12 @@ bool intelgpu_probe(const pci_dev_t *p) {
                 }
                 klog("intelgpu: %s", intelgpu_display_status());
             }
-            if (opts.d3d) klog("intelgpu: Gen9 3D backend is not enabled; GPU draws keep the CPU fallback");
+            if (opts.d3d) {
+                if (intelgpu_cmd_ready())
+                    klog("intelgpu: Gen9 3D backend requested (non-textured VS/PS subset; MOCS init pending hw validation; unsupported draws use CPU fallback)");
+                else
+                    klog("intelgpu: Gen9 3D backend unavailable (RCS submission not ready); GPU draws keep the CPU fallback");
+            }
         } else {
             klog("intelgpu: %s", intelgpu_gtt_status());
         }

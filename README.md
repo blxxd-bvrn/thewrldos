@@ -1008,18 +1008,24 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         framebuffer, copy the current image, write only `PLANE_SURF`, wait for
         `PLANE_SURFLIVE`, redirect `fb_info` and roll back on timeout. No CDCLK/PLL/DDI/
         transcoder/watermark/power writes and no runtime modeset yet.
+      - **3D (`intelgpu=3d` or `all`):** `intelgpu_3d_eu.c` compiles the non-textured
+        SM3 subset (MOV/ADD/SUB/MUL/MAD-lowered/DP3/DP4/RCP/RSQ/EXP/LOG/FRC, VS URB-write
+        and PS render-target-write SEND payloads, half-pixel undo, PLN varying prolog) to
+        uncompacted Gen9 SIMD8 EU code; `intelgpu_3d_backend.c` builds the Gen9 state
+        (`RENDER_SURFACE_STATE`, binding tables, blend/depth/viewport/scissor/VF/URB and
+        `3DSTATE_*` packets, `3DPRIMITIVE`) and registers `gpu3d_intel_backend` in
+        `gpu3d.c` only when RCS is ready and `3d`/`all` was requested. It stages colour,
+        optional D32 depth, VBO/IBO and state in GTT memory, submits through the persistent
+        execlist executor and copies results back only after a confirmed fence; unsupported
+        textures, flow control, formats/states and Gen9 LP return false for per-draw CPU
+        fallback. The RCS MOCS table initialization and real hardware pixel validation are
+        still pending, and per-draw staging/readback is synchronous.
       Safe mode, `video=basic` and `intelgpu=off` skip everything; failed stages leave
-      Basic Display and CPU rendering in charge. The **3D foundation** (`intelgpu_3d_eu.c`,
-      `intelgpu_3d_eu.h`) now has a host-tested uncompacted Gen9 EU SIMD8 encoder and an
-      SM3-subset compiler (MOV/ADD/SUB/MUL/MAD-lowered/DP3/DP4/RCP/RSQ/EXP/LOG/FRC, VS
-      URB-write and PS render-target-write SEND payloads, half-pixel undo, PLN varying
-      prolog); unsupported SM3/TEX/flow control is rejected for CPU fallback. The RCS 3D
-      state packet encoder / persistent draw submission / `gpu3d_backend_t` registration
-      are still pending, so WRLD 3D/OpenGL/Direct3D stay on the CPU. No physical Intel
-      hardware validation has been performed yet, which is why mutating/submitting stages
-      are opt-in. `make check-intel` runs 109 driver-mock checks plus 65 EU/SM3 compiler
-      checks; `display` prints stage, BAR, forcewake, GTT, display and RCS diagnostics.
-      See [Intel GPU bring-up](docs/INTEL_GPU.md).
+      Basic Display and CPU rendering in charge. No physical Intel hardware validation has
+      been performed yet, which is why mutating/submitting stages are opt-in.
+      `make check-intel` runs 118 driver-mock checks, 65 EU/SM3 compiler checks and 223
+      Gen9 3D state/backend checks; `display` prints stage, BAR, forcewake, GTT, display,
+      RCS and 3D diagnostics. See [Intel GPU bring-up](docs/INTEL_GPU.md).
     - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
       `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
@@ -1856,10 +1862,12 @@ device manager's job is to say what the computer has and which driver runs it.
         batched SVGA3D resources that avoid per-draw transfers, broader virgl shader/state
         coverage, scissored/sub-viewport GPU draws, broader real-device validation, and native
         physical GPU drivers. The **Intel Gen9 bring-up driver** now has opt-in
-        display-safe GTT allocation/self-test, an RCS execlist submission/reset probe and a
-        same-mode WRLD GGTT scanout flip in addition to the default forcewake probe. Still
-        ahead: the Gen9 EU/SM3 shader compiler and 3D state backend behind `gpu3d_backend_t`,
-        full runtime modeset (CDCLK/PLL/DDI/transcoder/watermarks), and physical-hardware
+        display-safe GTT allocation/self-test, an RCS execlist submission/reset probe and
+        persistent batch executor, a same-mode WRLD GGTT scanout flip, and a Gen9 EU/SM3
+        compiler plus non-textured 3D state/backend behind `gpu3d_backend_t` in addition
+        to the default forcewake probe. Still ahead: RCS MOCS-table initialization and
+        hardware validation/performance tuning for the 3D path, full runtime modeset
+        (CDCLK/PLL/DDI/transcoder/watermarks/panel power), and physical-hardware
         validation of every stage. AMD and NVIDIA still need their own PCI/MMIO/DMA/IOMMU/
         firmware/modeset and command-submission drivers; the backend table in `gpu3d.c` is
         the integration point.

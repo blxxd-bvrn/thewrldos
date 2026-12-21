@@ -1,10 +1,11 @@
-/* Intel Gen9 3D backend integration point. The RCS/GTT/display stages do not
- * yet provide the Gen9 EU shader compiler and 3D state encoder, so eligible
- * draws stay on the CPU fallback and no gpu3d_backend_t is registered. */
+/* Intel Gen9 3D backend integration point. The state encoder and minimal
+ * gpu3d_backend_t live in intelgpu_3d_backend.c; gpu3d.c selects it only when
+ * intelgpu=3d/all was requested and the RCS probe succeeded. Unsupported
+ * draws return false and stay on the CPU renderer. */
 #include "kernel.h"
 #include "intelgpu_internal.h"
+#include "intelgpu_3d_backend.h"
 
 void intelgpu_3d_diagnostics(char *out, size_t cap) {
-    if (!out || !cap) return;
-    snprintf(out, cap, "Intel 3D: not enabled (CPU fallback; Gen9 EU/SM3 shader encoder present, 3D state/submission backend pending)\n");
+    intelgpu_3d_diagnostics_internal(out, cap);
 }

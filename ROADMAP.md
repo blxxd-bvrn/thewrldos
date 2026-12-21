@@ -204,14 +204,15 @@ Already working, and not on the list below:
   polling, bounded RCS reset and one retry before wedging. `intelgpu=display` adds a
   read-only display guard probe and an opt-in same-mode linear primary-plane flip to a
   WRLD-owned GGTT framebuffer with `PLANE_SURFLIVE` confirmation and rollback. All stages
-  have host mocks (`make check-intel`, 109 checks) but **no physical Intel validation**;
-  firmware scanout, WRLD Basic Display and the CPU renderers remain authoritative by
-  default and on any failure. The Gen9 EU SIMD8 encoder and SM3-subset compiler
-  (`intelgpu_3d_eu.c`) are implemented and host-tested (65 checks) for non-textured
-  VS/PS subsets, but the RCS 3D state packet encoder, persistent submission path and
-  `gpu3d_backend_t` registration are still ahead, along with full runtime modeset
-  (CDCLK/PLL/DDI/transcoder/watermarks/panel power), physical-hardware validation and
-  AMD/NVIDIA bare-metal drivers.
+  have host mocks (`make check-intel`, 118 driver checks) but **no physical Intel
+  validation**; firmware scanout, WRLD Basic Display and the CPU renderers remain
+  authoritative by default and on any failure. `intelgpu=3d`/`all` also selects a
+  Gen9 EU SIMD8 encoder + SM3-subset compiler (`intelgpu_3d_eu.c`, 65 checks), a Gen9
+  state encoder + minimal non-textured `gpu3d_backend_t` (`intelgpu_3d_backend.c`,
+  223 checks) and a persistent batch/fence executor. Textures/flow control/unsupported
+  states reject per draw to the CPU; RCS MOCS initialization, physical-hardware pixel
+  validation, softer/resident 3D resources, full runtime modeset (CDCLK/PLL/DDI/
+  transcoder/watermarks/panel power) and AMD/NVIDIA bare-metal drivers remain.
   - Verified on Workstation 15.0.0 build-10134415 with 3D enabled, virtual hardware **7**,
     `svga.vgpu10 = "FALSE"`, and its DX11 renderer on an RTX 3050. The modern guest-backed
     interface (tested hardware 16) is **not implemented** and falls back. This is not a
@@ -279,12 +280,14 @@ Already working, and not on the list below:
   GTTMMADR, runs the render forcewake handshake and reports read-only RCS ring diagnostics
   by default. Opt-in stages add display-safe GGTT allocation/self-test, a minimal execlist
   submission/reset probe and a same-mode WRLD GGTT primary-plane scanout flip with rollback;
-  all remain behind `intelgpu=gtt|submit|display|all` until validated on physical hardware.
-  The Gen9 SM3/EU shader compiler and 3D state backend behind `gpu3d_backend_t`, full
-  runtime modeset (CDCLK/PLL/DDI/transcoder/watermarks/panel power), hotplug and physical
-  validation remain, and NVIDIA/AMD have no bare-metal driver. There is no vsync or
-  display-engine audio; the limited VMware D3D10/D3D11 offload above is separate from the
-  firmware framebuffer path.
+  all remain behind `intelgpu=gtt|submit|display|3d|all` until validated on physical
+  hardware. `intelgpu=3d`/`all` adds a Gen9 EU/SM3 shader compiler and minimal
+  non-textured 3D state backend behind `gpu3d_backend_t` (persistent executor, fence
+  confirmed readback; unsupported draws use CPU fallback). MOCS-table initialization,
+  hardware pixel validation, full runtime modeset (CDCLK/PLL/DDI/transcoder/watermarks/
+  panel power), hotplug and physical validation remain, and NVIDIA/AMD have no bare-metal
+  driver. There is no vsync or display-engine audio; the limited VMware D3D10/D3D11
+  offload above is separate from the firmware framebuffer path.
 - PNG/JPEG/GIF/BMP, the native SVG subset and MP3/WAV audio are present. WebP, video decoding
   and a complete SVG implementation are still missing.
 - Display audio (HDMI/DP) is prepared on the HDA codec side (digital converter,
