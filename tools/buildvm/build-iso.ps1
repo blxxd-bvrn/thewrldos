@@ -59,7 +59,7 @@ if ($Mode -eq 'download') {
     Say "Downloading the ISOs GitHub built for $Repo"
     Fetch "$base/built-from.txt" (Join-Path $tmp 'built-from.txt')
     Get-Content (Join-Path $tmp 'built-from.txt') | ForEach-Object { Write-Host "    $_" }
-    foreach ($f in 'wrldos.iso', 'wrldos64.iso') {
+    foreach ($f in 'wrldos.iso', 'wrldos32.iso', 'wrldos64.iso') {
         Say $f
         Fetch "$base/$f" (Join-Path $tmp $f)
     }
@@ -68,7 +68,7 @@ if ($Mode -eq 'download') {
         $h, $n = $line -split '\s+\*?', 2
         if ($n -and (Test-Path (Join-Path $tmp $n)) -and (Sha256 (Join-Path $tmp $n)) -ne $h.ToLower()) { Fail "$n did not download correctly (checksum mismatch); try again." }
     }
-    foreach ($f in 'wrldos.iso', 'wrldos64.iso') { Move-Item -Force (Join-Path $tmp $f) (Join-Path $Src $f) }
+    foreach ($f in 'wrldos.iso', 'wrldos32.iso', 'wrldos64.iso') { Move-Item -Force (Join-Path $tmp $f) (Join-Path $Src $f) }
     Remove-Item -Recurse -Force $tmp
     exit 0
 }
@@ -152,7 +152,7 @@ $outImg = Join-Path $kit 'output.img'
 $serialLog = Join-Path $kit 'console.log'
 Say "Packing the sources"
 Remove-Item -Force $srcTar, $outImg, $serialLog -ErrorAction SilentlyContinue
-& $tar -cf $srcTar --exclude ./build --exclude ./build64 --exclude ./.git --exclude ./rust/target --exclude '*.iso' --exclude ./disk.img --exclude ./disk64.img -C $Src .
+& $tar -cf $srcTar --exclude ./build --exclude ./build64 --exclude ./.git --exclude ./rust/target --exclude './.wpe-sdk-before-*' --exclude '*.iso' --exclude ./disk.img --exclude ./disk64.img -C $Src .
 if ($LASTEXITCODE -ne 0) { Fail "could not pack the sources" }
 & $qimg create -q -f raw $outImg 6G
 if ($LASTEXITCODE -ne 0) { Fail "could not create the output disk" }
@@ -223,7 +223,8 @@ $status = (Get-Content (Join-Path $res 'status') | Select-Object -First 1).Trim(
 Remove-Item -Force $srcTar, $outImg -ErrorAction SilentlyContinue
 if ($status -ne '0') { Fail "the build failed in the VM; its log is in build-vm.log next to Build to ISO.bat." }
 foreach ($f in 'wrldos.iso', 'wrldos64.iso') { if (-not (Test-Path (Join-Path $res $f))) { Fail "the build VM returned without $f; its log is in build-vm.log." } Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) }
-# the GRUB and Limine images are extra: an older kit or a partial build may not have them
-foreach ($f in 'wrldos-grub.iso', 'wrldos-limine.iso') { if (Test-Path (Join-Path $res $f)) { Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) } }
+# the 32-bit, GRUB fallback and Limine alias images are extra: an older kit or a
+# partial build may not have them
+foreach ($f in 'wrldos32.iso', 'wrldos-grub.iso', 'wrldos-limine.iso') { if (Test-Path (Join-Path $res $f)) { Move-Item -Force (Join-Path $res $f) (Join-Path $Src $f) } }
 Remove-Item -Recurse -Force $res
 exit 0

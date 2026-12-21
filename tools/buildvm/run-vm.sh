@@ -9,7 +9,7 @@ QEMU="${QEMU:-qemu-system-x86_64}"
 [ -f "$KIT/wrld-build-vm.qcow2" ] && [ -f "$KIT/vmlinuz" ] || { echo "no kit in $KIT"; exit 1; }
 [ -f "$KIT/work.qcow2" ] || qemu-img create -q -f qcow2 -F qcow2 -b "$KIT/wrld-build-vm.qcow2" "$KIT/work.qcow2"
 rm -f "$KIT/sources.tar" "$KIT/output.img"
-tar -cf "$KIT/sources.tar" --exclude=./build --exclude=./build64 --exclude=./.git --exclude=./rust/target --exclude='*.iso' --exclude=./disk.img --exclude=./disk64.img -C "$SRC" .
+tar -cf "$KIT/sources.tar" --exclude=./build --exclude=./build64 --exclude=./.git --exclude=./rust/target --exclude='./.wpe-sdk-before-*' --exclude='*.iso' --exclude=./disk.img --exclude=./disk64.img -C "$SRC" .
 qemu-img create -q -f raw "$KIT/output.img" 3G
 CPUS=$(( $(nproc) < 8 ? $(nproc) : 8 ))
 ACCEL="-accel tcg,thread=multi"; [ -w /dev/kvm ] && ACCEL="-accel kvm $ACCEL"
@@ -22,14 +22,14 @@ rm -rf "$KIT/result"; mkdir -p "$KIT/result"
 tar -xf "$KIT/output.img" -C "$KIT/result"
 cp "$KIT/result/build.log" "$SRC/build-vm.log" 2>/dev/null || true
 [ "$(cat "$KIT/result/status" 2>/dev/null)" = 0 ] || { echo "the build failed in the VM (see build-vm.log)"; exit 1; }
-# the two original images must come back; the GRUB and Limine images are extras,
-# so an older kit that never built them still works here
+# the two original images must come back; the 32-bit, GRUB and Limine images are
+# extras, so an older kit that never built them still works here
 for f in wrldos.iso wrldos64.iso; do
     [ -f "$KIT/result/$f" ] || { echo "the build VM returned without $f"; exit 1; }
     mv -f "$KIT/result/$f" "$SRC/"
 done
 built=""
-for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
+for f in wrldos.iso wrldos32.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
     if [ -f "$KIT/result/$f" ]; then mv -f "$KIT/result/$f" "$SRC/"; fi
     if [ -f "$SRC/$f" ]; then
         [ -z "$built" ] || built="$built, "

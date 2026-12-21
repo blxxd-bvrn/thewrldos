@@ -7,7 +7,7 @@ None of it has been verified on a physical machine by this project yet: a report
 
 ## Which edition
 
-| | `wrldos.iso` (dual, Limine) | `wrldos64.iso` (64-bit, GRUB fallback) |
+| | `wrldos.iso` (dual, Limine) | `wrldos32.iso` / `wrldos64.iso` (single edition, Limine) |
 |---|---|---|
 | CPU | Pentium (i586) or later: Pentium MMX, AMD K6, VIA C3 and newer | any x86-64 CPU (checks for long mode at boot) |
 | RAM | 64 MB minimum, 256 MB for the browser; uses at most 4 GB | 64 MB minimum, 512 MB+ for the Linux layer; WPE WebKit needs about 1.5 GB |
@@ -15,9 +15,11 @@ None of it has been verified on a physical machine by this project yet: a report
 
 ## Booting
 
-- **Main image:** `wrldos.iso` uses Limine for BIOS and UEFI, with a 1024x768x32 Multiboot 2
-  handoff. `wrldos-limine.iso` is an alias of the same image. `wrldos-grub.iso` retains the previous
-  GRUB dual-edition menu as a fallback, and `wrldos64.iso` is the 64-bit-only GRUB image.
+- **Default images:** `wrldos.iso` (dual), `wrldos32.iso` and `wrldos64.iso` all use Limine
+  for BIOS and UEFI, with a 1024x768x32 Multiboot 2 handoff. `wrldos-limine.iso` is an alias of
+  the main image. `wrldos-grub.iso` retains the previous GRUB dual-edition menu as an explicit
+  fallback. Setup installs Limine on FAT32 system partitions (the default); NTFS installations
+  keep GRUB because Limine reads only FAT12/16/32 and ISO9660.
 - **BIOS:** the bootloader asks the graphics card's VBE BIOS for a linear framebuffer (any VBE 2.0
   card, about 1998 onward). The Multiboot framebuffer request is mandatory because the kernel cannot
   start its display without one. The kernel draws in 15, 16, 24 or 32-bit colour with any RGB layout.
@@ -27,12 +29,12 @@ None of it has been verified on a physical machine by this project yet: a report
   X870E/4060 Ti configuration; the same Limine image booted normally there. Secure Boot must be off
   (the loaders are not signed).
 - Without any linear framebuffer the kernel stops with a message: there is no driver for VGA text or
-  planar modes. The GRUB fallback has a forced 1024x768 entry for diagnosing firmware mode selection.
+  planar modes. The optional GRUB fallback has a forced 1024x768 entry for diagnosing firmware mode selection.
   A normal Live entry must load its root filesystem; an empty-root desktop is not treated as a boot.
-- The normal and low-memory entries load a small core-only initrd, so the bootscreen appears without
-  waiting for a several-hundred-megabyte USB read. Choose the separate full Linux/WPE entry for the
-  larger userland. The compatibility entries select `video=basic nosmp verbose`; `nosmp` also avoids
-  firmware that leaves x2APIC enabled.
+- The fast-start and low-memory entries load a small core-only initrd, so the bootscreen appears
+  without waiting for a several-hundred-megabyte USB read. The default first entry is the full
+  Linux/WPE userland. The compatibility entries select `video=basic nosmp verbose`; `nosmp` also
+  avoids firmware that leaves x2APIC enabled.
 
 ## USB keyboards, mice and disks
 

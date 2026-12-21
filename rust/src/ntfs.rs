@@ -1217,7 +1217,7 @@ fn format_into<D: Dev>(v: &mut Vol<D>, sectors: u32, label: &[u8], full: bool, s
     bs[0x24] = 0x80; bs[0x26] = 0x80;
     p64(&mut bs, 0x28, v.total_sectors); p64(&mut bs, 0x30, mft_lcn); p64(&mut bs, 0x38, mirr_lcn);
     bs[0x40] = -10i8 as u8; bs[0x44] = 1; p64(&mut bs, 0x48, v.serial64);
-    let msg = b"This is an NTFS volume of THE WRLD OS; it is started by GRUB.\0";
+    let msg = b"This is an NTFS volume of THE WRLD OS; it is started by Limine or GRUB.\0";
     bs[0x54..0x54 + msg.len()].copy_from_slice(msg);
     bs[510] = 0x55; bs[511] = 0xAA;
     let mut boot = vec![0u8; 8192]; boot[..512].copy_from_slice(&bs);

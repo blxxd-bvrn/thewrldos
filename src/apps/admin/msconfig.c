@@ -1,11 +1,11 @@
 /* System Configuration (msconfig): how the computer starts (normal, diagnostic or selective
- * startup), the installed system's boot menu (C:\boot\grub\grub.cfg: default entry and
+ * startup), the installed system's boot menu (C:\boot\limine\limine.conf: default entry and
  * timeout), the running tasks, the Startup folder's programs, and a list of system tools. */
 #include "admin.h"
 
 #define STARTUP_DIR USER_HOME "\\Start Menu\\Programs\\Startup"
 #define STARTUP_OFF "C:\\WRLD\\Startup Disabled"
-#define GRUB_CFG "C:\\boot\\grub\\grub.cfg"
+#define LIMINE_CFG "C:\\boot\\limine\\limine.conf"
 enum { TAB_GENERAL, TAB_BOOT, TAB_SERVICES, TAB_STARTUP, TAB_TOOLS, TAB_N };
 static const char *tab_names[TAB_N] = { "General", "Boot", "Services", "Startup", "Tools" };
 
@@ -29,22 +29,35 @@ static void mc_load(mc_t *m) {
     /* the boot menu */
     m->nentries = 0; m->def = 0; strcpy(m->timeout, "4"); m->have_boot = false;
     uint32_t len = 0;
-    char *cfg = system_volume ? (char *)vfs_read_file(GRUB_CFG, &len) : NULL;
+    char *cfg = system_volume ? (char *)vfs_read_file(LIMINE_CFG, &len) : NULL;
     if (cfg) {
         m->have_boot = true;
+        int def_idx = -1;
+        char def_path[96] = "";
+        bool in_global = true;
         for (char *p = cfg; p && *p; ) {
             char *e = strchr(p, '\n'); if (e) *e = 0;
-            while (*p == ' ' || *p == '\t') p++;
-            if (!strncmp(p, "set default=", 12)) m->def = atoi(p + 12);
-            else if (!strncmp(p, "set timeout=", 12)) { strlcpy(m->timeout, p + 12, sizeof m->timeout); char *r = strchr(m->timeout, '\r'); if (r) *r = 0; }
-            else if (!strncmp(p, "menuentry ", 10) && m->nentries < 8) {
-                char *q = strchr(p, '"'), *q2 = q ? strchr(q + 1, '"') : NULL;
-                if (q && q2) { *q2 = 0; strlcpy(m->entries[m->nentries++], q + 1, 96); }
+            size_t l = strlen(p); while (l && (p[l - 1] == '\r' || p[l - 1] == ' ' || p[l - 1] == '\t')) p[--l] = 0;
+            char *s = p; while (*s == ' ' || *s == '\t') s++;
+            if (*s == '/') {
+                in_global = false;
+                if (s[1] != '/' && s[1] && m->nentries < 8) strlcpy(m->entries[m->nentries++], s + 1, 96);
+            } else if (in_global && !strncasecmp(s, "timeout:", 8)) {
+                char *v = s + 8; while (*v == ' ' || *v == '\t') v++;
+                strlcpy(m->timeout, v, sizeof m->timeout);
+            } else if (in_global && !strncasecmp(s, "default_entry:", 14)) {
+                char *v = s + 14; while (*v == ' ' || *v == '\t') v++;
+                if (*v >= '0' && *v <= '9') def_idx = atoi(v) - 1;
+                else strlcpy(def_path, v, sizeof def_path);
             }
             p = e ? e + 1 : NULL;
         }
         kfree(cfg);
-        if (m->def < 0 || m->def >= m->nentries) m->def = 0;
+        if (def_path[0]) {
+            for (int i = 0; i < m->nentries; i++) if (!strcmp(m->entries[i], def_path)) { def_idx = i; break; }
+        }
+        if (def_idx >= 0 && def_idx < m->nentries) m->def = def_idx;
+        else if (m->def < 0 || m->def >= m->nentries) m->def = 0;
     }
     m->bsel = m->def;
 }
@@ -86,20 +99,25 @@ static bool mc_apply(mc_t *m) {
     settings_save();
     if (m->boot_changed && m->have_boot) {
         uint32_t len = 0;
-        char *cfg = (char *)vfs_read_file(GRUB_CFG, &len);
+        char *cfg = (char *)vfs_read_file(LIMINE_CFG, &len);
         if (cfg) {
-            char *out = kmalloc(len + 64), *o = out;
+            char *out = kmalloc(len + 256), *o = out;
             int t = CLAMP(atoi(m->timeout), 0, 999);
             if (out) {
+                o += sprintf(o, "timeout: %d\ndefault_entry: %d\n", t, m->def + 1);
+                bool in_global = true;
                 for (char *p = cfg; p && *p; ) {
                     char *e = strchr(p, '\n'); if (e) *e = 0;
                     const char *s = p; while (*s == ' ' || *s == '\t') s++;
-                    if (!strncmp(s, "set default=", 12)) o += sprintf(o, "set default=%d\n", m->def);
-                    else if (!strncmp(s, "set timeout=", 12)) o += sprintf(o, "set timeout=%d\n", t);
-                    else { int l = strlen(p); memcpy(o, p, l); o += l; *o++ = '\n'; }
+                    if (in_global && *s == '/') in_global = false;
+                    if (in_global && (!strncasecmp(s, "timeout:", 8) || !strncasecmp(s, "default_entry:", 14))) {
+                        /* replaced in the two-line header above */
+                    } else {
+                        int l = strlen(p); memcpy(o, p, l); o += l; *o++ = '\n';
+                    }
                     p = e ? e + 1 : NULL;
                 }
-                vfs_write_file(GRUB_CFG, out, o - out);
+                vfs_write_file(LIMINE_CFG, out, o - out);
                 kfree(out);
                 restart = true;
             }
@@ -183,11 +201,11 @@ static void mc_paint(window_t *w) {
     }
     case TAB_BOOT:
         if (!m->have_boot) {
-            draw_text_wrapped(c, FONT_UI, x, y, cw, system_volume ? "The boot menu (C:\\boot\\grub\\grub.cfg) was not found on the system disk."
+            draw_text_wrapped(c, FONT_UI, x, y, cw, system_volume ? "The boot menu (C:\\boot\\limine\\limine.conf) was not found on the system disk."
                                                              : "This is the live session from the CD. Its boot menu is on the CD and cannot be changed. Install " OS_NAME " to a hard disk to choose how it starts.", T.text, 2);
             break;
         }
-        draw_text(c, FONT_UI, x, y, "Boot menu entries (C:\\boot\\grub\\grub.cfg):", T.text);
+        draw_text(c, FONT_UI, x, y, "Boot menu entries (C:\\boot\\limine\\limine.conf):", T.text);
         {
             const char *names[8]; char lab[8][120];
             for (int i = 0; i < m->nentries; i++) { snprintf(lab[i], sizeof lab[i], "%s%s", m->entries[i], i == m->def ? "  (Default)" : ""); names[i] = lab[i]; }

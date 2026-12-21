@@ -685,7 +685,7 @@ static void page_display(window_t *w, cp_t *c, int ox, int oy) {
         }
         y += 36;
     } else {
-        draw_text_wrapped(s, FONT_UI, x, y, s->w - x - 30, "WRLD Basic Display keeps the firmware's current resolution. Choose a supported mode in firmware or GRUB at boot. "
+        draw_text_wrapped(s, FONT_UI, x, y, s->w - x - 30, "WRLD Basic Display keeps the firmware's current resolution. Choose a supported mode in firmware or Limine at boot. "
             "It uses CPU rendering, not vendor GPU acceleration. Native QEMU/VirtualBox/VMware adapters can offer mode changes.", W7_TEXT, 2);
         y += 60;
     }

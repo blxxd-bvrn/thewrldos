@@ -13,7 +13,7 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
 **Apple `.dmg` disk images**. It connects to the network and has its own web browser,
 **The WRLD Browser** (formerly XplorerLite).
 
-- Boots from a GRUB CD image (BIOS or UEFI) into a spinning-globe boot screen, a log-on
+- Boots from a Limine CD image (BIOS or UEFI) into a spinning-globe boot screen, a log-on
   screen and the desktop.
 - **Two editions from the same sources, on one CD:** the 64-bit edition (x86-64 long mode) runs
   64-bit (x64) Win32 programs and has The WRLD Browser on native WPE WebKit; the 32-bit edition (any
@@ -97,8 +97,8 @@ Double-click **`Build to ISO.bat`** in the source folder. It:
 1. builds through **WSL** (Windows Subsystem for Linux), or through **Docker Desktop** if WSL
    is not set up;
 2. installs the Linux build tools on the first run (Ubuntu may ask for your Linux password);
-3. writes **`wrldos.iso`** (the CD with both editions) and **`wrldos64.iso`** (the 64-bit edition alone) next to
-   the .bat file.
+3. writes **`wrldos.iso`** (the CD with both editions), **`wrldos32.iso`** and **`wrldos64.iso`**
+   (the single editions, all booted by Limine) next to the .bat file.
 
 If neither WSL nor Docker is available, it offers three ways out, none of which needs anything
 installed beforehand:
@@ -127,14 +127,19 @@ PC that has WSL. A copy of the sources that is not a git checkout (a downloaded 
 GitHub repository to download from in `tools/buildvm/repo.txt`.
 
 > MSYS2, MinGW and Cygwin cannot build the kernel. Their `gcc` makes Windows PE files, not the
-> ELF kernel that the Multiboot loaders use, and they have no BIOS bootloader tools. `make` stops with an
-> explanation if you try. The .bat file uses WSL for exactly this reason.
+> ELF kernels that the Multiboot loaders use. `make` stops with an explanation if you try. The
+> .bat file uses WSL for exactly this reason.
 
 ### Linux (or a WSL terminal)
 
 ```bash
-sudo apt install build-essential gcc-multilib nasm grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools qemu-system-x86
+sudo apt install build-essential gcc-multilib nasm xorriso mtools python3 curl qemu-system-x86
 ```
+
+The default build downloads the pinned Limine archive (version 12.11.3, SHA-256 checked) and
+builds its host `limine` tool on first use. The optional GRUB fallback image and the NTFS
+installer fallback need `grub-pc-bin grub-efi-amd64-bin grub-common` as well; they are not
+required for the Limine default images.
 
 Part of the kernel is written in Rust (see [Rust in the kernel](#rust-in-the-kernel-rust)), so the
 build also needs Rust from [rustup](https://rustup.rs) with a freestanding target for each
@@ -179,13 +184,14 @@ make run        # boots the CD in QEMU: live session, nothing is saved
 with the hard disk image `disk64.img`; `make ARCH=i686 run` does the same with the 32-bit
 edition and `disk.img`.
 
-The dual-edition `wrldos.iso` boots through **Limine**; `wrldos-grub.iso` preserves the
-previous GRUB menu as a fallback. `wrldos-limine.iso` is an alias of the main image.
-The 64-bit-only `wrldos64.iso` currently retains the GRUB path.
+`wrldos.iso` (dual), `wrldos32.iso` (32-bit edition alone) and `wrldos64.iso` (64-bit
+edition alone) all boot through **Limine**. `wrldos-limine.iso` is an alias of the main image.
+`wrldos-grub.iso` is an optional fallback that preserves the previous GRUB menu.
+Setup installs Limine on FAT32 system partitions (the default format); NTFS installations keep
+GRUB as a fallback because Limine reads FAT12/16/32 and ISO9660 only.
 
-Tested with Ubuntu 22.04 (gcc 11, binutils 2.38, GRUB 2.06) and 24.04 (gcc 13, binutils
-2.42). `make check-tools` lists any missing tool. Fedora's `grub2-*` tool names are detected
-automatically. On WSL, clone the repository inside the Linux file system (for example
+Tested with Ubuntu 22.04 (gcc 11, binutils 2.38) and 24.04 (gcc 13, binutils
+2.42). `make check-tools` lists any missing tool. On WSL, clone the repository inside the Linux file system (for example
 `~/XPLikeTest`, not `/mnt/c/...`). On Windows 11 the QEMU window opens on the normal desktop.
 
 ## Running and installing
@@ -256,10 +262,15 @@ when you report the problem.
 | **Install THE WRLD OS, 64-bit / 32-bit** | Starts Setup; it installs the edition it runs in. |
 | More options | Text-mode Setup, verbose boot (the kernel log on the boot screen), Basic Display recovery and safe mode (WRLD Classic style), for each edition. |
 
-GRUB tells the two kinds of processor apart with `cpuid -l` (`grub/grub-dual.cfg`).
-`wrldos64.iso` and `wrldos32.iso` have the single-edition menu (`grub/grub.cfg`).
+Limine uses `limine/limine.conf` for `wrldos.iso`, and the single-edition configs
+`limine/limine-64.conf` and `limine/limine-32.conf` for `wrldos64.iso` and `wrldos32.iso`.
+The dual menu defaults to the 64-bit full Linux/WebKit entry; the single-edition menus default
+to their full local edition entry. `wrldos-grub.iso` keeps the GRUB dual menu
+(`grub/grub-dual.cfg`) as a fallback.
 
-The installed system has its own boot menu with the same normal, verbose and safe-mode entries.
+The installed system has its own Limine boot menu (`C:\boot\limine\limine.conf`) with the same
+normal, verbose and safe-mode entries. On NTFS installations, which Limine cannot read, Setup
+still writes the GRUB fallback menu (`C:\boot\grub\grub.cfg`).
 
 If the firmware never delivers the 8259's timer interrupt, the kernel notices within the first
 few milliseconds and switches to the local APIC timer by itself, so the clock, the boot
@@ -278,9 +289,11 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
    - create (**New partition**) and delete partitions. Both actions show a confirmation naming
      the disk, partition, drive letter and size; a GPT disk is called out before Setup replaces
      its table with MBR;
-   - **format** as NTFS or FAT32, quick or full, or keep the existing file system. When Setup
-     was started by UEFI firmware the system partition must be FAT32: it becomes the EFI System
-     Partition (type `0xEF`) and receives `\EFI\BOOT\BOOTX64.EFI`;
+   - **format** as FAT32 (the default, and the format Limine boots) or NTFS (kept as a GRUB
+     fallback because Limine cannot read NTFS), quick or full, or keep the existing file system.
+     When Setup was started by UEFI firmware the system partition must be FAT32: it becomes the
+     EFI System Partition (type `0xEF`) and receives `\EFI\BOOT\BOOTX64.EFI` and
+     `\EFI\BOOT\BOOTIA32.EFI` from Limine;
    - a **summary page** repeats the exact disk, partition, letter, size and file system, warns
      that formatting deletes everything on the partition, and requires an "I understand"
      checkbox before **Install** is enabled;
@@ -289,8 +302,10 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
      with the time left and a progress bar, and on the right pages about what THE WRLD OS does,
      changing every 8 seconds. Setup formats the partition and copies the system. It then
      **installs devices**: it matches each device in the computer to its built-in driver and
-     writes the hardware profile to the new system. Last, it writes the boot loader: GRUB's boot
-     code in the MBR and its core image after the MBR (which also keeps the disk BIOS-bootable).
+     writes the hardware profile to the new system. Last, it writes the boot loader: on FAT32,
+     Limine's boot code in the MBR and its stage 2 after the MBR (which also keeps the disk
+     BIOS-bootable), with `boot\limine\limine-bios.sys` and `boot\limine\limine.conf` on the
+     system partition; on NTFS it writes the GRUB fallback instead.
      The work takes about a minute, so Setup then shows the pages it has not shown yet
      (Enter moves on). The pages come from `C:\WRLD\Setup\Slides.txt`, which has a title line,
      its text, and a blank line between pages, so they can be changed without a rebuild;
@@ -470,7 +485,7 @@ Run box (Windows' names work too: `regedit`, `msconfig`, `taskschd.msc`, `diskmg
   restore point is made first.
 - **System Configuration** (`msconfig`): normal, diagnostic or selective startup (the Startup
   folder and the scheduled tasks), the installed system's boot menu (default entry and timeout
-  in `C:\boot\grub\grub.cfg`), the kernel's tasks, the Startup folder's programs (disabled ones
+  in `C:\boot\limine\limine.conf`), the kernel's tasks, the Startup folder's programs (disabled ones
   move to `C:\WRLD\Startup Disabled`) and a list of tools.
 - **Task Scheduler** (`taskschd.msc`): programs or command lines that start once, daily,
   weekly, every N minutes or at log on (`C:\WRLD\Tasks\tasks.txt`). The Start menu's
@@ -517,8 +532,9 @@ fonts by Unicode block; double-click to collect them and Copy to put them on the
   processor that has it, the kernel turns it on at boot (`CR4.OSFXSR`) and interrupts save the
   interrupted code's x87/SSE state with `FXSAVE` (`FNSAVE` on older processors), so SSE-built
   libraries such as SDL2 work.
-- **x86-64:** Limine (the main dual-edition image) or GRUB (fallback images) loads the 64-bit
-  ELF kernel through Multiboot 2; GRUB also offers a Multiboot 1 compatibility entry. A 32-bit
+- **x86-64:** Limine loads the 64-bit ELF kernel through Multiboot 2 on all default images and
+  FAT32 installs; GRUB remains as an optional fallback (also used for NTFS installs) and offers
+  a Multiboot 1 compatibility entry only on the legacy GRUB image. A 32-bit
   stub checks for long mode, selects its own four-level paging context rather than inheriting
   firmware `CR4`, identity-maps the first 4 GiB with 2 MiB pages, enables long mode, the FPU and
   SSE, and calls the same `kmain`. Interrupt stubs save the
@@ -976,8 +992,8 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         afterwards; movement uploads only old/new cursor regions. History is optional
         (at most 64 MiB with a RAM headroom check); allocation failure retains full-copy
         presentation. A failed back-buffer allocation does not change the display mode.
-      - `video=basic` / `basicdisplay` forces firmware-only recovery; the GRUB menu has a
-        Basic Display live entry. PCI association uses read-only BAR bases and is conservative
+      - `video=basic` / `basicdisplay` forces firmware-only recovery; the Limine menus (and the
+        GRUB fallback menu) have a Basic Display live entry. PCI association uses read-only BAR bases and is conservative
         on multi-GPU machines, rather than claiming or resetting an arbitrary adapter.
         `display` reports the driver, masks, physical/mapped address, cache/copy path and
         transfer counters. See [Basic Display and live-USB testing](docs/BASIC_DISPLAY.md).
@@ -1164,8 +1180,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       `$FILE_NAME` (Win32 names), a security descriptor and `$DATA`.
     - Folders are `$I30` B-tree indexes (`$INDEX_ROOT`, `$INDEX_ALLOCATION`, `$BITMAP`),
       rebuilt as a balanced tree when they change.
-    - Create/replace, mkdir, rename/move, recursive delete, read; GRUB boots from it through
-      its `ntfs` module.
+    - Create/replace, mkdir, rename/move, recursive delete, read; the kernel's own driver
+      reads and writes it, while GRUB boots NTFS installs as a fallback (Limine itself reads
+      FAT32 and ISO9660 only).
     - Volumes it creates pass `ntfsfix`, and `ntfs-3g` lists and reads every file.
   - `rust/src/kernel/volk.rs` puts FAT32 and NTFS behind one interface for Setup and persistence.
   - Read-only FAT12/16/32 reader for disk images.
@@ -1678,8 +1695,8 @@ device manager's job is to say what the computer has and which driver runs it.
   sizes and file systems, New/Delete with confirmations, a file-system choice, a review page
   with an "I understand" checkbox, and graphical format/copy progress. It works from the boot
   menu and from the live desktop.
-- **Text mode:** fallback (`setup=text`), with the same partition editor, NTFS/FAT32 format
-  (quick/full), file copy and GRUB install.
+- **Text mode:** fallback (`setup=text`), with the same partition editor, FAT32/NTFS format
+  (quick/full), file copy and Limine install (GRUB fallback on NTFS).
 - **First boot:** the graphical wizard (devices were installed by Setup). It runs before
   the log-on screen, using the normal widgets.
 
@@ -2317,7 +2334,8 @@ device manager's job is to say what the computer has and which driver runs it.
 | `make` | Kernel and `wrldos64.iso`: the 64-bit edition with the native WPE WebKit browser (the main image). |
 | `make classic` (or `make CLASSIC=1`) | The 64-bit edition with the browser's Classic engine instead of WPE: smaller, needs no WPE SDK. |
 | `make ARCH=i686` | Kernel and `wrldos32.iso` (the 32-bit edition alone). |
-| `make both` | Both editions and `wrldos.iso`, the CD with both (`make dual` assembles it from built editions). |
+| `make both` | Both single-edition Limine images and `wrldos.iso`, the CD with both (`make limine-test` assembles it from built editions). |
+| `make wrldos-grub.iso` | Optional GRUB dual-edition fallback image (needs the GRUB build packages). |
 | `make run` / `run-install` / `run-disk` | See [Running and installing](#running-and-installing). |
 | `make check-tools` | Lists missing build tools. |
 | `make samples` | Rebuilds the Win32 samples (needs `gcc-mingw-w64-i686` and `gcc-mingw-w64-x86-64`). |
@@ -2350,11 +2368,13 @@ used to test every screen above, including a full install from a blank disk.
   - Disks with 4 KB sectors (4Kn) can't be installed to: a BIOS can't start from them.
   - At boot the whole partition is loaded into memory and changes are written back, so the
     installed system's size is limited by RAM.
-  - **Boot:** the CD is a hybrid image: PC BIOS and 64-bit UEFI both boot it. Installed systems
-  use an MBR partition table (no GPT). Setup always writes the BIOS boot loader; when Setup
-  itself runs under UEFI the system partition must be FAT32, becomes an EFI System Partition
-  and receives `\EFI\BOOT\BOOTX64.EFI`. An NTFS installation can therefore be started only by
-  BIOS/CSM, and a 32-bit-EFI-only machine cannot boot the images.
+  - **Boot:** the CD is a MBR/EFI hybrid image: PC BIOS, 64-bit UEFI and 32-bit UEFI boot it
+    through Limine. Installed systems use an MBR partition table (no GPT). Setup writes Limine
+    for FAT32 system partitions (the default) and its BIOS stages always keep the disk
+    BIOS-bootable; when Setup itself runs under UEFI the system partition must be FAT32, becomes
+    an EFI System Partition and receives `\EFI\BOOT\BOOTX64.EFI` and `\EFI\BOOT\BOOTIA32.EFI`.
+    Limine reads only FAT12/16/32 and ISO9660, so NTFS installations keep the GRUB fallback and
+    can be started only by BIOS/CSM.
   - NTFS: no compression, encryption, alternate data streams or attribute lists, and the MFT
     has a fixed size (4096 files and folders on partitions under 512 MB, 16384 above), so
     FAT32 is the choice for very many small files. The driver mounts volumes it formatted;
@@ -2395,7 +2415,7 @@ used to test every screen above, including a full install from a blank disk.
     shadows or canvas, and CSS layout covers block and inline boxes, floats, positioning, flexbox, simple grids and tables; no transforms, animations, `position: sticky` behaviour or grid areas.
   - Sound is playback only (no recording).
   - Resolution can only be changed on the display adapters listed above; otherwise it stays at
-    GRUB's 1024×768. The minimum is 1024×768.
+    the boot loader's 1024×768. The minimum is 1024×768.
   - Single CPU. Both editions use memory below 4 GiB only (about 3.75 GB at most); the desktop
     itself needs about 16 MB.
   - Cooperative (not preemptive) scheduling, and programs run in ring 0.
@@ -2458,9 +2478,10 @@ samples/           Win32 sample sources (hello.c, winhello.c, glcube.c, d3dcube.
 dmgroot/           contents of Sample.dmg
 rootfs64/          files that replace rootfs/ ones in the 64-bit edition (x64 samples)
 rootfs/            live C: drive (initrd), including WRLD/Resources/Themes/*.wrldstyle;
-                   the build adds boot/ (kernel and GRUB images)
-grub/grub.cfg      CD boot menu
-grub/efi.cfg       early config embedded in the installed EFI loader
+                   the build adds boot/ (kernel, Limine files and optional GRUB fallback)
+limine/            Limine menus (dual, 32-bit and 64-bit)
+grub/grub.cfg      fallback CD boot menu
+grub/efi.cfg       early config embedded in the fallback installed EFI loader
 tools/             asset/globe/root-certificate generators, DMG builder, build-iso.sh, QEMU harness,
                    buildvm/ (the portable build VM for Windows PCs without WSL or Docker)
 .github/workflows  build-iso.yml (ISOs as the "latest-iso" release), build-vm-kit.yml (the build VM kit)
@@ -2474,9 +2495,11 @@ docs/screenshots/  the screenshots in this README
   `rootfs/WRLD/Fonts`, with the licence alongside them.
 - Arabic: [Noto Naskh Arabic](https://fonts.google.com/noto/specimen/Noto+Naskh+Arabic) (SIL
   Open Font License, `rootfs/WRLD/Fonts/OFL-Noto.txt`), the fallback face that shapes Arabic.
-- Boot loader: [GNU GRUB](https://www.gnu.org/software/grub/) (GPL v3). It is used on the CD,
-  and Setup writes GRUB's boot images to the installed disk. Its source code is available from
-  the GNU project.
+- Boot loader: [Limine](https://github.com/Limine-Bootloader/Limine) (BSD 2-Clause), pinned at
+  12.11.3. It boots the default CDs and is installed by Setup on FAT32 system partitions.
+  [GNU GRUB](https://www.gnu.org/software/grub/) (GPL v3) remains an optional fallback image
+  and the installer fallback for NTFS partitions; its source code is available from the GNU
+  project.
 - TLS: [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 4.1.0 and TF-PSA-Crypto by the Mbed TLS
   contributors (Apache-2.0 licence, `third_party/mbedtls/LICENSE`), from the official 4.1.0
   release, built unmodified (tests, programs, docs and the ML-DSA driver left out).

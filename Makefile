@@ -126,10 +126,14 @@ SAMPLE_EXES := $(patsubst samples/%.c,rootfs/Samples/%.exe,$(SAMPLES))
 MINGW64 := x86_64-w64-mingw32-gcc
 SAMPLE_EXES64 := $(patsubst samples/%.c,rootfs64/Samples/%.exe,$(SAMPLES))
 
+# GRUB is retained only as an optional fallback image (wrldos-grub.iso) and
+# for NTFS installations (Limine reads FAT12/16/32 and ISO9660 only). The
+# default build does not require any GRUB packages.
 GRUBDIR ?= $(firstword $(wildcard /usr/lib/grub/i386-pc /usr/lib/grub2/i386-pc /usr/share/grub/i386-pc) /usr/lib/grub/i386-pc)
 GRUBEFIDIR ?= $(firstword $(wildcard /usr/lib/grub/x86_64-efi /usr/lib/grub2/x86_64-efi /usr/share/grub/x86_64-efi) /usr/lib/grub/x86_64-efi)
 # 32-bit UEFI (Bay Trail tablets and 2-in-1s, early Intel Macs): optional, used when installed
 GRUBIA32DIR ?= $(firstword $(wildcard /usr/lib/grub/i386-efi /usr/lib/grub2/i386-efi /usr/share/grub/i386-efi))
+SYS     := $(BUILD)/sys
 EFI_IA32 = $(if $(wildcard $(GRUBIA32DIR)/kernel.img),$(SYS)/boot/grub/BOOTIA32.EFI)
 GRUB_MKRESCUE ?= $(firstword $(shell command -v grub-mkrescue grub2-mkrescue 2>/dev/null) grub-mkrescue)
 GRUB_MKIMAGE  ?= $(firstword $(shell command -v grub-mkimage grub2-mkimage 2>/dev/null) grub-mkimage)
@@ -141,8 +145,12 @@ GRUB_ISO_MODS := all_video part_msdos part_gpt fat ntfs iso9660 multiboot multib
 # needs, so Setup only has to copy one file to the EFI System Partition.
 GRUB_EFI_MODS := part_msdos part_gpt fat ntfs multiboot2 normal configfile boot \
                  all_video acpi echo test search search_fs_file search_label
-SYS     := $(BUILD)/sys
 CORES   := $(foreach n,1 2 3 4,$(SYS)/boot/grub/core$(n).img)
+# Stage the GRUB fallback files only when the GRUB tools are installed. This
+# keeps `make` (Limine) independent of GRUB while release builds still carry
+# the NTFS fallback.
+GRUB_HAVE := $(if $(and $(wildcard $(GRUBDIR)/boot.img),$(wildcard $(GRUBEFIDIR)/kernel.img),$(shell command -v $(GRUB_MKIMAGE) >/dev/null 2>&1 && echo y)),y,)
+GRUB_STAGE := $(if $(GRUB_HAVE),$(SYS)/boot/grub/boot.img $(SYS)/boot/grub/BOOTX64.EFI $(EFI_IA32) $(CORES),)
 DISK    := $(if $(filter x86_64,$(ARCH)),disk64.img,disk.img)
 DISK_MB := 512
 # Host sound output: PulseAudio/PipeWire when a server is running (desktop Linux, WSLg),
@@ -168,17 +176,11 @@ UNAME := $(shell uname -s 2>/dev/null)
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
 ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
 ifneq ($(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))$(findstring CYGWIN,$(UNAME)),)
-$(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the 32-bit ELF kernel THE WRLD OS needs, and it has no BIOS GRUB tools. Build inside WSL instead - see README.md, section "Building on Windows")
+$(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the ELF kernels THE WRLD OS needs. Build inside WSL instead - see README.md, section "Building on Windows")
 endif
-MISSING := $(strip $(foreach t,$(NASM) $(CC) $(GRUB_MKRESCUE) $(GRUB_MKIMAGE) xorriso,$(if $(shell command -v $(t) 2>/dev/null),,$(t))))
+MISSING := $(strip $(foreach t,$(NASM) $(CC) xorriso python3 curl sha256sum,$(if $(shell command -v $(t) 2>/dev/null),,$(t))))
 ifneq ($(MISSING),)
-$(error Missing build tools: $(MISSING). On Debian/Ubuntu/WSL run: sudo apt install build-essential gcc-multilib nasm grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools qemu-system-x86)
-endif
-ifeq ($(wildcard $(GRUBDIR)/boot.img),)
-$(error GRUB BIOS files not found in $(GRUBDIR). Install grub-pc-bin (Debian/Ubuntu) or grub2-pc-modules (Fedora))
-endif
-ifeq ($(wildcard $(GRUBEFIDIR)/kernel.img),)
-$(error GRUB EFI files not found in $(GRUBEFIDIR). Install grub-efi-amd64-bin (Debian/Ubuntu) or grub2-efi-x64-modules (Fedora))
+$(error Missing build tools: $(MISSING). On Debian/Ubuntu/WSL run: sudo apt install build-essential gcc-multilib nasm xorriso mtools python3 curl qemu-system-x86)
 endif
 endif
 
@@ -188,39 +190,24 @@ all: $(ISO)
 classic:
 	$(MAKE) ARCH=x86_64 CLASSIC=1
 
-# both editions
+# both editions (single-edition Limine images and the dual-edition Limine ISO)
 both:
 	$(MAKE) ARCH=i686
 	$(MAKE) ARCH=x86_64
 	$(MAKE) ARCH=i686 limine-test
 
-# wrldos-grub.iso: GRUB fallback with both editions. The main wrldos.iso built by
-# limine-test uses Limine, whose UEFI handoff also works on firmware where GRUB
-# 2.12 loses GOP scanout. The 32-bit edition is built here; the 64-bit one must
-# already exist (make ARCH=x86_64), so this also works without WebKitGTK.
-DUALDIR := build/dualiso
-dual:
-	$(MAKE) ARCH=i686
-	@test -f build64/wrld-ship.elf -a -f build64/initrd.tar -a -f build64/initrd-core.tar || { echo "make dual: build the 64-bit edition first (make ARCH=x86_64)"; exit 1; }
-	@mkdir -p $(DUALDIR)/boot/grub
-	cp build/wrld-ship.elf $(DUALDIR)/boot/wrld.elf
-	cp build/initrd.tar $(DUALDIR)/boot/initrd.tar
-	cp build64/wrld-ship.elf $(DUALDIR)/boot/wrld64.elf
-	cp build64/initrd.tar $(DUALDIR)/boot/initrd64.tar
-	cp build/initrd-core.tar $(DUALDIR)/boot/initrd-core.tar
-	cp build64/initrd-core.tar $(DUALDIR)/boot/initrd-core64.tar
-	cp grub/grub-dual.cfg $(DUALDIR)/boot/grub/grub.cfg
-	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS) cpuid" -o wrldos-grub.iso $(DUALDIR) -- -volid THE_WRLD_OS
-
-# Main dual-edition image: the same Multiboot 2 kernels through Limine, with
-# wrldos-grub.iso retained as the fallback. Pin the release and verify the
-# official archive so the bootloader download is reproducible.
+# Limine: the default boot loader for both single-edition ISOs, the dual ISO
+# and the installed system. Pin the release and verify the official archive so
+# the bootloader download is reproducible.
 LIMINE_VERSION := 12.11.3
 LIMINE_SHA256 := 1bd3116e73f58024abd4b288e6045aa5b2b74a3be5326820c7b06a0a9a6d30e6
 LIMINE_ARCHIVE := $(BUILD)/limine-binary.tar.gz
 LIMINE_DIR := $(BUILD)/limine-binary
 LIMINE_READY := $(LIMINE_DIR)/.ready
 LIMINE_ISO_DIR := $(BUILD)/limineiso
+LIMINE_ISO_CONF := $(if $(filter x86_64,$(ARCH)),limine/limine-64.conf,limine/limine-32.conf)
+LIMINE_STAGE := $(SYS)/boot/limine/limine-bios.sys $(SYS)/boot/limine/limine-hdd.bin \
+                $(SYS)/boot/limine/BOOTX64.EFI $(SYS)/boot/limine/BOOTIA32.EFI
 $(LIMINE_ARCHIVE):
 	@mkdir -p $(dir $@)
 	rm -f $@.tmp
@@ -232,10 +219,39 @@ $(LIMINE_READY): $(LIMINE_ARCHIVE)
 	gunzip < $< | tar -xf - -C $(BUILD)
 	$(MAKE) -C $(LIMINE_DIR) CC="$(CC)"
 	touch $@
+
+# Build the dual-edition staging folder used by wrldos.iso (Limine) and the
+# optional wrldos-grub.iso fallback. The 32-bit edition is built here; the
+# 64-bit one must already exist (make ARCH=x86_64), so this also works without
+# WebKitGTK.
+DUALDIR := build/dualiso
+dual:
+	$(MAKE) ARCH=i686
+	@test -f build64/wrld-ship.elf -a -f build64/initrd.tar -a -f build64/initrd-core.tar || { echo "make dual: build the 64-bit edition first (make ARCH=x86_64)"; exit 1; }
+	@mkdir -p $(DUALDIR)/boot
+	cp build/wrld-ship.elf $(DUALDIR)/boot/wrld.elf
+	cp build/initrd.tar $(DUALDIR)/boot/initrd.tar
+	cp build64/wrld-ship.elf $(DUALDIR)/boot/wrld64.elf
+	cp build64/initrd.tar $(DUALDIR)/boot/initrd64.tar
+	cp build/initrd-core.tar $(DUALDIR)/boot/initrd-core.tar
+	cp build64/initrd-core.tar $(DUALDIR)/boot/initrd-core64.tar
+
+# Optional GRUB fallback image (kept for firmware that needs it and for the
+# NTFS installed-system fallback files staged into the initrd).
+wrldos-grub.iso: dual
+	@command -v $(GRUB_MKRESCUE) >/dev/null 2>&1 || { echo "wrldos-grub.iso needs grub-mkrescue (Debian/Ubuntu: grub-pc-bin grub-efi-amd64-bin grub-common)"; exit 1; }
+	@mkdir -p $(DUALDIR)/boot/grub
+	cp grub/grub-dual.cfg $(DUALDIR)/boot/grub/grub.cfg
+	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS) cpuid" -o $@ $(DUALDIR) -- -volid THE_WRLD_OS
+
+# Main dual-edition image: the same Multiboot 2 kernels through Limine, with
+# wrldos-grub.iso retained as the explicit fallback.
 limine-test: dual $(LIMINE_READY) limine/limine.conf
 	rm -rf $(LIMINE_ISO_DIR)
 	mkdir -p $(LIMINE_ISO_DIR)/boot/limine $(LIMINE_ISO_DIR)/EFI/BOOT
-	cp -r $(DUALDIR)/boot $(LIMINE_ISO_DIR)/
+	cp $(DUALDIR)/boot/wrld.elf $(DUALDIR)/boot/wrld64.elf \
+		$(DUALDIR)/boot/initrd.tar $(DUALDIR)/boot/initrd64.tar \
+		$(DUALDIR)/boot/initrd-core.tar $(DUALDIR)/boot/initrd-core64.tar $(LIMINE_ISO_DIR)/boot/
 	cp limine/limine.conf $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin \
 		$(LIMINE_DIR)/limine-uefi-cd.bin $(LIMINE_DIR)/LICENSE $(LIMINE_DIR)/3RDPARTY.md $(LIMINE_ISO_DIR)/boot/limine/
 	cp $(LIMINE_DIR)/BOOTX64.EFI $(LIMINE_DIR)/BOOTIA32.EFI $(LIMINE_ISO_DIR)/EFI/BOOT/
@@ -428,8 +444,24 @@ dmg: rootfs/Samples/Sample.dmg
 rootfs/Samples/Sample.dmg: tools/mkdmg.py FORCE
 	python3 tools/mkdmg.py dmgroot $@ "WRLD Sample"
 
-# GRUB boot images that Setup writes to the hard disk (MBR boot code + one
-# core image per possible system partition, each with its own prefix)
+# Limine boot files that Setup installs to the system partition, and which
+# live on the CD/initrd under C:\boot\limine.
+$(SYS)/boot/limine/limine-bios.sys: $(LIMINE_READY)
+	@mkdir -p $(dir $@)
+	cp $(LIMINE_DIR)/limine-bios.sys $@
+$(SYS)/boot/limine/limine-hdd.bin: $(LIMINE_READY) tools/limine_hdd.py
+	@mkdir -p $(dir $@)
+	python3 tools/limine_hdd.py $(LIMINE_DIR)/limine-bios-hdd.h $@
+$(SYS)/boot/limine/BOOTX64.EFI: $(LIMINE_READY)
+	@mkdir -p $(dir $@)
+	cp $(LIMINE_DIR)/BOOTX64.EFI $@
+$(SYS)/boot/limine/BOOTIA32.EFI: $(LIMINE_READY)
+	@mkdir -p $(dir $@)
+	cp $(LIMINE_DIR)/BOOTIA32.EFI $@
+
+# Optional GRUB fallback boot images: Setup uses these only for NTFS system
+# partitions (Limine reads FAT12/16/32 and ISO9660, not NTFS). Builds without
+# the GRUB packages simply omit them.
 $(SYS)/boot/grub/boot.img: $(GRUBDIR)/boot.img
 	@mkdir -p $(dir $@)
 	cp $< $@
@@ -854,21 +886,33 @@ endif
 
 # initrd = rootfs/ plus the boot files Setup copies to the disk. The core archive
 # omits the large Linux userland and gives low-memory/recovery boots a real root.
-$(BUILD)/initrd-core.tar: $(SYS)/boot/wrld.kpt $(SYS)/boot/grub/boot.img $(SYS)/boot/grub/BOOTX64.EFI $(EFI_IA32) $(CORES) FORCE
+$(BUILD)/initrd-core.tar: $(SYS)/boot/wrld.kpt $(LIMINE_STAGE) $(GRUB_STAGE) FORCE
 	@mkdir -p $(BUILD)
+	@if [ -z "$(GRUB_STAGE)" ]; then rm -rf $(SYS)/boot/grub; fi
 	tar --format=ustar -cf $@ -C rootfs . -C $(CURDIR)/$(SYS) boot $(if $(and $(filter x86_64,$(ARCH)),$(wildcard rootfs64)),-C $(CURDIR)/rootfs64 .)
 
-$(BUILD)/initrd.tar: $(SYS)/boot/wrld.kpt $(SYS)/boot/grub/boot.img $(SYS)/boot/grub/BOOTX64.EFI $(EFI_IA32) $(CORES) $(if $(filter x86_64,$(ARCH)),$(LXROOT)/.stamp) FORCE
+$(BUILD)/initrd.tar: $(SYS)/boot/wrld.kpt $(LIMINE_STAGE) $(GRUB_STAGE) $(if $(filter x86_64,$(ARCH)),$(LXROOT)/.stamp) FORCE
 	@mkdir -p $(BUILD)
+	@if [ -z "$(GRUB_STAGE)" ]; then rm -rf $(SYS)/boot/grub; fi
 	tar --format=ustar -cf $@ -C rootfs . -C $(CURDIR)/$(SYS) boot $(if $(and $(filter x86_64,$(ARCH)),$(wildcard rootfs64)),-C $(CURDIR)/rootfs64 .) $(if $(filter x86_64,$(ARCH)),-C $(CURDIR)/$(LXROOT) Linux)
 
-$(ISO): $(KERNEL_SHIP) $(BUILD)/initrd.tar $(BUILD)/initrd-core.tar grub/grub.cfg
-	@mkdir -p $(BUILD)/iso/boot/grub
+# Single-edition ISO (wrldos64.iso or wrldos32.iso), booted by Limine.
+$(ISO): $(KERNEL_SHIP) $(BUILD)/initrd.tar $(BUILD)/initrd-core.tar $(LIMINE_READY) $(LIMINE_ISO_CONF) $(LIMINE_STAGE)
+	rm -rf $(BUILD)/iso
+	mkdir -p $(BUILD)/iso/boot/limine $(BUILD)/iso/EFI/BOOT
 	cp $(KERNEL_SHIP) $(BUILD)/iso/boot/wrld.elf
 	cp $(BUILD)/initrd.tar $(BUILD)/iso/boot/initrd.tar
 	cp $(BUILD)/initrd-core.tar $(BUILD)/iso/boot/initrd-core.tar
-	cp grub/grub.cfg $(BUILD)/iso/boot/grub/grub.cfg
-	$(GRUB_MKRESCUE) --modules="$(GRUB_ISO_MODS)" -o $@ $(BUILD)/iso -- -volid THE_WRLD_OS
+	cp $(LIMINE_ISO_CONF) $(BUILD)/iso/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin $(LIMINE_DIR)/limine-uefi-cd.bin \
+		$(LIMINE_DIR)/LICENSE $(LIMINE_DIR)/3RDPARTY.md $(BUILD)/iso/boot/limine/
+	cp $(LIMINE_DIR)/BOOTX64.EFI $(LIMINE_DIR)/BOOTIA32.EFI $(BUILD)/iso/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J -V THE_WRLD_OS \
+		-b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+		-hfsplus -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
+		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		-o $@ $(BUILD)/iso
+	$(LIMINE_DIR)/limine bios-install $@
 
 # live session from the CD (nothing is saved)
 run: $(ISO)
@@ -892,11 +936,10 @@ run-disk: $(DISK)
 	$(QEMU) -drive file=$(DISK),format=raw,if=ide,index=0 -boot c
 
 check-tools:
-	@for t in $(NASM) $(CC) $(GRUB_MKRESCUE) $(GRUB_MKIMAGE) xorriso qemu-system-i386; do \
+	@for t in $(NASM) $(CC) xorriso python3 curl sha256sum qemu-system-i386; do \
 	  if command -v $$t >/dev/null 2>&1; then echo "  ok       $$t"; else echo "  MISSING  $$t"; fi; done
-	@if [ -f $(GRUBDIR)/boot.img ]; then echo "  ok       GRUB BIOS files ($(GRUBDIR))"; else echo "  MISSING  GRUB BIOS files (grub-pc-bin)"; fi
-	@if [ -f $(GRUBEFIDIR)/kernel.img ]; then echo "  ok       GRUB EFI files ($(GRUBEFIDIR))"; else echo "  MISSING  GRUB EFI files (grub-efi-amd64-bin)"; fi
-	@if [ -n "$(EFI_IA32)" ]; then echo "  ok       GRUB 32-bit EFI files ($(GRUBIA32DIR))"; else echo "  optional GRUB 32-bit EFI files (grub-efi-ia32-bin): for 32-bit UEFI tablets"; fi
+	@echo "  ok       Limine $(LIMINE_VERSION) (downloaded and built on demand)"
+	@if command -v $(GRUB_MKRESCUE) >/dev/null 2>&1; then echo "  ok       optional GRUB fallback ($(GRUB_MKRESCUE))"; else echo "  optional GRUB fallback not installed (grub-mkrescue: wrldos-grub.iso and NTFS fallback)"; fi
 	@if command -v $(CARGO) >/dev/null 2>&1; then echo "  ok       $(CARGO)"; else echo "  MISSING  $(CARGO) (Rust: https://rustup.rs)"; fi
 	@for t in x86_64-unknown-none i586-unknown-linux-gnu; do \
 	  if rustup target list --installed 2>/dev/null | grep -qx $$t; then echo "  ok       Rust target $$t"; else echo "  MISSING  Rust target $$t (rustup target add $$t)"; fi; done

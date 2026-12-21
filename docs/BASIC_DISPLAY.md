@@ -36,7 +36,8 @@ unsupported in Device Manager, not be reported as accelerated because it was det
   legacy below-4-GiB BAR accessor keep that restriction until explicitly ported.
   This does not imply support for every USB controller/device or other PCI driver.
 - `video=basic` (alias `basicdisplay`) forces the fallback even in a supported VM.
-  The normal GRUB configuration also includes a **WRLD Basic Display recovery** live entry.
+  The Limine menus (and the optional GRUB fallback) also include a **WRLD Basic Display
+  recovery** live entry.
 
 ## Presentation and speed
 

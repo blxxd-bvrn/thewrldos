@@ -137,11 +137,11 @@ say "Copying sources to $BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 # keep build/ (object files) for fast rebuilds, replace everything else
 find "$BUILD_DIR" -mindepth 1 -maxdepth 1 ! -name build ! -name build64 -exec rm -rf {} +
-( cd "$SRC" && tar --exclude=./build --exclude=./build64 --exclude=./rust/target --exclude=./.git --exclude='*.iso' --exclude=./disk.img --exclude=./disk64.img -cf - . ) | ( cd "$BUILD_DIR" && tar -xf - )
+( cd "$SRC" && tar --exclude=./build --exclude=./build64 --exclude=./rust/target --exclude=./.git --exclude='./.wpe-sdk-before-*' --exclude='*.iso' --exclude=./disk.img --exclude=./disk64.img -cf - . ) | ( cd "$BUILD_DIR" && tar -xf - )
 
 # Windows checkouts may have CRLF line endings: convert text files back to LF
 find "$BUILD_DIR" \( -path "$BUILD_DIR/build" -o -path "$BUILD_DIR/build64" \) -prune -o -type f \( -name Makefile -o -name '*.c' -o -name '*.h' \
-    -o -name '*.asm' -o -name '*.rs' -o -name '*.toml' -o -name '*.ld' -o -name '*.cfg' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \
+    -o -name '*.asm' -o -name '*.rs' -o -name '*.toml' -o -name '*.ld' -o -name '*.cfg' -o -name '*.conf' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \
     -o -name '*.plist' -o -name '*.lnk' -o -name '.profile' -o -path '*/MacOS/*' \) -print0 | xargs -0 -r sed -i 's/\r$//'
 
 # The default browser uses a pinned relocatable WPE SDK, not WebKitGTK. A local
@@ -179,23 +179,27 @@ case "$NOBLE" in
     chroot) build64_noble_chroot ;;
     *) make -C "$BUILD_DIR" -j"$(nproc 2>/dev/null || echo 2)" $MAKE64 ;;
 esac
-say "Building THE WRLD OS (32-bit edition) and the CD with both editions"
-make -C "$BUILD_DIR" -j"$(nproc 2>/dev/null || echo 2)" ARCH=i686 dual
-say "Building the separate Limine handoff diagnostic image"
+say "Building THE WRLD OS (32-bit edition, Limine)"
+make -C "$BUILD_DIR" -j"$(nproc 2>/dev/null || echo 2)" ARCH=i686
+say "Building the CD with both editions (Limine)"
 make -C "$BUILD_DIR" ARCH=i686 limine-test
+say "Building the optional GRUB fallback image"
+make -C "$BUILD_DIR" ARCH=i686 wrldos-grub.iso
 
 cp "$BUILD_DIR/wrldos.iso" "$SRC/wrldos.iso"
+cp "$BUILD_DIR/wrldos32.iso" "$SRC/wrldos32.iso"
 cp "$BUILD_DIR/wrldos64.iso" "$SRC/wrldos64.iso"
 cp "$BUILD_DIR/wrldos-grub.iso" "$SRC/wrldos-grub.iso"
 cp "$BUILD_DIR/wrldos-limine.iso" "$SRC/wrldos-limine.iso"
 # The portable Windows build VM collects whatever lands in /root/out, and its older
 # images only know the two original images; hand over everything that was built.
 if [ -d /root/out ]; then
-    for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
+    for f in wrldos.iso wrldos32.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
         if [ -f "$SRC/$f" ]; then cp "$SRC/$f" /root/out/; fi
     done
 fi
 say "Done: $SRC/wrldos.iso ($(du -h "$SRC/wrldos.iso" | cut -f1), both editions via Limine: 64-bit with WebKit where the processor can run it, else 32-bit)"
-say "      $SRC/wrldos64.iso ($(du -h "$SRC/wrldos64.iso" | cut -f1), the 64-bit edition alone, GRUB fallback)"
-say "      $SRC/wrldos-grub.iso ($(du -h "$SRC/wrldos-grub.iso" | cut -f1), both editions, GRUB fallback)"
+say "      $SRC/wrldos32.iso ($(du -h "$SRC/wrldos32.iso" | cut -f1), the 32-bit edition alone, Limine)"
+say "      $SRC/wrldos64.iso ($(du -h "$SRC/wrldos64.iso" | cut -f1), the 64-bit edition alone, Limine)"
+say "      $SRC/wrldos-grub.iso ($(du -h "$SRC/wrldos-grub.iso" | cut -f1), optional GRUB fallback with both editions)"
 say "      $SRC/wrldos-limine.iso ($(du -h "$SRC/wrldos-limine.iso" | cut -f1), alias of the main Limine image)"

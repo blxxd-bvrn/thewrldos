@@ -24,7 +24,7 @@ if tar -xf /dev/vdb -C /root/src; then
     # build-iso.sh already drops the images in /root/out; this covers the ones it
     # only leaves in the source folder, whatever number of images it built
     if [ $status -eq 0 ]; then
-        for f in wrldos.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
+        for f in wrldos.iso wrldos32.iso wrldos64.iso wrldos-grub.iso wrldos-limine.iso; do
             [ -f /root/src/$f ] && cp -f /root/src/$f /root/out/$f
         done
         true

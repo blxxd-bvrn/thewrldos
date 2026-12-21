@@ -66,8 +66,9 @@ THE INTERNET
 INSTALLING TO A HARD DISK
   Double-click "Install THE WRLD OS" on the live desktop, or pick "Install
   THE WRLD OS" in the CD boot menu. Setup (keyboard: arrows, ENTER, F8, F3)
-  lets you create/delete partitions, formats NTFS or FAT32, copies the system and
-  installs the GRUB boot loader, then restarts. The first boot from the disk
+  lets you create/delete partitions, formats FAT32 (recommended; installed by the
+  Limine boot loader) or NTFS (GRUB fallback), copies the system, then restarts.
+  The first boot from the disk
   asks for your name, computer name, time zone and visual style. Settings are
   saved in C:\WRLD\wrld.ini; files are written back to the disk within a
   couple of seconds and when you shut down. Works with IDE, SATA (AHCI),
@@ -122,7 +123,8 @@ SOUND AND DISPLAY
   when available, and changed-region/cursor transfers. It does not provide
   universal hardware-accelerated 3D or load Windows/Linux device drivers.
   The firmware's resolution is retained; choose another supported mode in
-  GRUB before boot. video=basic forces this path (also in the recovery menu).
+  Limine (or GRUB on an NTFS install) before boot. video=basic forces this path
+  (also in the recovery menu).
   Command Prompt: display shows masks, cache mode and transfer diagnostics.
   The x64 edition supports framebuffers above 4 GiB; x86 requires them below it.
   Other devices still need their own native WRLD drivers; Device Manager

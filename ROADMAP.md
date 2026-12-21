@@ -254,7 +254,7 @@ Already working, and not on the list below:
   could get OpenGL through Mesa on `/dev/wrld/window`, but that is not implemented. Missing
   from the native 2D raster stack: filters/blurs, box shadows, canvas, arbitrary CSS transforms
   and a full CSS layout engine.
-- The display path starts with the GRUB/UEFI linear framebuffer and a write-combining mapping.
+- The display path starts with the boot loader/firmware linear framebuffer and a write-combining mapping.
   **WRLD Basic Display** now preserves firmware masks/stride, supports direct RGB 15/16/24/32-bit
   layouts and x64 framebuffer apertures above 4 GiB, and correctly pairs PAT PA1 with its page
   selector (including a no-PAT uncached fallback). The shared presenter uses exact RAM damage

@@ -1,8 +1,9 @@
 /* THE WRLD OS Setup.
  *  1. Graphical Setup: pick a disk and partition from a detailed list, confirm the
- *     exact disk/partition/letter/size, format NTFS or FAT32, copy the system
- *     from the live C: drive, install the GRUB boot loader, restart. The older
- *     blue text-mode setup is kept as a fallback ("setup=text").
+ *     exact disk/partition/letter/size, format FAT32 (default) or NTFS, copy the
+ *     system from the live C: drive, install the Limine boot loader, restart.
+ *     NTFS installs keep GRUB as a fallback because Limine cannot read NTFS. The
+ *     older blue text-mode setup is kept as a fallback ("setup=text").
  *  2. First boot from the hard disk: a graphical wizard collects the user's
  *     name, computer name, time zone and look, then finishes the installation. */
 #include "kernel.h"
@@ -257,7 +258,7 @@ static bool delete_partition(item_t *it) {
 typedef struct { vnode_t **v; int n, cap; uint64_t bytes; } flist_t;
 /* The live CD carries the kernel to install as a parts file (C:\boot\wrld.kpt, made by
  * tools/kparts.py): the ELF without its read-only segments, which are taken from this running
- * kernel's memory, where GRUB loaded them. The result must match the original's size and
+ * kernel's memory, where the boot loader loaded them. The result must match the original's size and
  * CRC-32, so a kernel whose code changed in memory is never installed. */
 static uint32_t kpt_crc32(const uint8_t *p, uint32_t n) {
     uint32_t c = 0xFFFFFFFFu;
@@ -265,7 +266,7 @@ static uint32_t kpt_crc32(const uint8_t *p, uint32_t n) {
     return ~c;
 }
 static uint32_t kpt_le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
-/* the kernel file on the CD Setup started from (\boot\wrld.elf, which GRUB loaded), if it is the
+/* the kernel file on the CD Setup started from (\boot\wrld.elf, which the boot loader loaded), if it is the
  * one the parts file describes */
 static const vnode_t *kernel_on_cd(uint32_t total, uint32_t crc) {
     for (char l = 'D'; l <= 'Z'; l++) {
@@ -324,8 +325,8 @@ static uint8_t *kernel_image(vnode_t *kpt, uint32_t *len, char *err, int ecap) {
     if ((uint32_t)(rend - rest) != total - pos) { kfree(out); snprintf(err, ecap, "The kernel parts file C:\\boot\\wrld.kpt is damaged."); return NULL; }
     memcpy(out + pos, rest, total - pos);
     if (kpt_crc32(out, total) != crc) {
-        /* something wrote into the kernel's code or constants after GRUB loaded them: take the
-         * kernel from the CD instead, and log where memory differs from it */
+        /* something wrote into the kernel's code or constants after the boot loader loaded them:
+         * take the kernel from the CD instead, and log where memory differs from it */
         klog("setup: the kernel in memory does not match C:\\boot\\wrld.kpt");
         const vnode_t *cd = kernel_on_cd(total, crc);
         if (!cd) { kfree(out); snprintf(err, ecap, "The kernel in memory does not match the one on the installation media (C:\\boot\\wrld.kpt), and Setup cannot read \\boot\\wrld.elf from the CD. Restart from the CD and run Setup again."); return NULL; }
@@ -390,12 +391,69 @@ static void install_devices(vol_t *v) {
     klog("setup: %d devices installed, %d without a driver", ready, nodrv);
 }
 
+/* Boot loader files read from the live installation media. Limine is the
+ * default and works from FAT32; Setup keeps GRUB as a fallback only for NTFS
+ * partitions, which Limine cannot read. */
+typedef struct {
+    uint8_t *limine_hdd, *grub_boot, *grub_core;
+    uint32_t limine_hdd_len, grub_boot_len, grub_core_len;
+    bool have_limine_sys;
+} bootfiles_t;
+static void bootfiles_free(bootfiles_t *b) {
+    kfree(b->limine_hdd); kfree(b->grub_boot); kfree(b->grub_core);
+    memset(b, 0, sizeof *b);
+}
+static void bootfiles_read(bootfiles_t *b, int slot) {
+    memset(b, 0, sizeof *b);
+    b->limine_hdd = vfs_read_file("C:\\boot\\limine\\limine-hdd.bin", &b->limine_hdd_len);
+    vnode_t *sys = vfs_resolve("C:\\boot\\limine\\limine-bios.sys", NULL);
+    b->have_limine_sys = sys && !sys->dir && sys->data && sys->size > 0;
+    b->grub_boot = vfs_read_file("C:\\boot\\grub\\boot.img", &b->grub_boot_len);
+    char corep[64]; snprintf(corep, sizeof corep, "C:\\boot\\grub\\core%d.img", slot + 1);
+    b->grub_core = vfs_read_file(corep, &b->grub_core_len);
+}
+static uint32_t first_partition_lba(int disk) {
+    uint32_t first = 0xFFFFFFFF;
+    for (int i = 0; i < 4; i++) if (ptab[disk][i].type && ptab[disk][i].lba < first) first = ptab[disk][i].lba;
+    return first;
+}
+/* Write Limine's BIOS stages: stage 2 goes just after the MBR in the gap before
+ * the first partition, stage 1 is the Limine boot sector with its stage-2
+ * location patched in, the partition table and disk timestamp are preserved. */
+static bool limine_bios_install(blkdev_t *dv, int disk, int slot, const uint8_t *hdd, uint32_t hdd_len) {
+    const uint64_t stage2_loc = 4096;
+    uint32_t stage2_len = hdd_len - 512;
+    uint32_t start_lba = (uint32_t)(stage2_loc / 512), nsecs = (stage2_len + 511) / 512;
+    bool ok = true;
+    uint8_t *buf = kzalloc(nsecs * 512);
+    if (!buf) return false;
+    ok = blk_read(dv, start_lba, nsecs, buf);
+    if (ok) {
+        memcpy(buf, hdd + 512, stage2_len);
+        ok = blk_write(dv, start_lba, nsecs, buf);
+    }
+    kfree(buf);
+    if (!ok) return false;
+    uint8_t bootsec[440];
+    memcpy(bootsec, hdd, sizeof bootsec);
+    memcpy(bootsec + 0x1a4, &stage2_loc, sizeof stage2_loc);
+    uint8_t orig_mbr[512], new_mbr[512];
+    bool have_mbr = blk_read(dv, 0, 1, orig_mbr);
+    for (int i = 0; i < 4; i++) ptab[disk][i].boot = i == slot;
+    ok = mbr_write(dv, ptab[disk], bootsec);
+    if (ok && have_mbr && blk_read(dv, 0, 1, new_mbr)) {
+        memcpy(new_mbr + 218, orig_mbr + 218, 6);       /* preserve the MBR disk timestamp */
+        ok = blk_write(dv, 0, 1, new_mbr);
+    }
+    return ok;
+}
+
 /* mode: 0 NTFS quick, 1 NTFS full, 2 FAT32 quick, 3 FAT32 full, 4 keep the file system */
 static bool do_install(int disk, int slot, int mode) {
     blkdev_t *dv = blk_get(disk);
     part_t *p = &ptab[disk][slot];
     char dd[96]; disk_desc(disk, dd, sizeof dd);
-    char err[200];
+    char err[300];
     uint32_t serial = rand_next() ^ (timer_ticks() << 16) ^ 0x57524C44;
     if (bootinfo.is_efi && mode < 2) {
         message_screen("This computer started Setup in UEFI mode, so the system partition must be FAT32 (it becomes the EFI System Partition).\n\nRun Setup again and choose a FAT32 option.\n\nPress ENTER to return.", "ENTER=Continue");
@@ -405,20 +463,8 @@ static bool do_install(int disk, int slot, int mode) {
         message_screen("This disk uses a GPT partition table. Setup writes an MBR partition table, so it will replace the GPT and erase all partitions on this disk.\n\n"
                        "Turn the computer off now if you need to keep them. Otherwise press ENTER to continue.", "ENTER=Continue");
     }
-    /* boot loader files from the running system */
-    uint32_t bl, cl;
-    char corep[64]; snprintf(corep, sizeof corep, "C:\\boot\\grub\\core%d.img", slot + 1);
-    uint8_t *bootimg = vfs_read_file("C:\\boot\\grub\\boot.img", &bl), *core = vfs_read_file(corep, &cl);
-    if (!bootimg || bl != 512 || !core || !cl) {
-        message_screen("Setup cannot find the boot loader files (C:\\boot\\grub\\boot.img and core images) on the installation media. Setup cannot continue.\n\nPress ENTER to return.", "ENTER=Continue");
-        kfree(bootimg); kfree(core); return false;
-    }
-    uint32_t core_secs = (cl + 511) / 512, first = 0xFFFFFFFF;
-    for (int i = 0; i < 4; i++) if (ptab[disk][i].type && ptab[disk][i].lba < first) first = ptab[disk][i].lba;
-    if (first < core_secs + 1) {
-        snprintf(err, sizeof err, "There is not enough room before the first partition on this disk for the boot loader (needs %u sectors, %u available). Delete the partitions and let Setup create new ones.\n\nPress ENTER to return.", core_secs + 1, first);
-        message_screen(err, "ENTER=Continue"); kfree(bootimg); kfree(core); return false;
-    }
+    bootfiles_t bf;
+    bootfiles_read(&bf, slot);
     /* format */
     if (mode != 4) {
         int kind = mode < 2 ? FS_NTFS : FS_FAT32;
@@ -436,15 +482,42 @@ static bool do_install(int disk, int slot, int mode) {
         fmt_pct = -1;
         p->type = vol_part_type(kind); write_ptab(disk);
         if (!vol_format(kind, dv, p->lba, p->sectors, "WRLD OS", mode == 1 || mode == 3, serial, fmt_progress, err, sizeof err)) {
-            char m[300]; snprintf(m, sizeof m, "%s\n\nPress ENTER to return.", err); message_screen(m, "ENTER=Continue");
-            kfree(bootimg); kfree(core); return false;
+            char m[400]; snprintf(m, sizeof m, "%s\n\nPress ENTER to return.", err); message_screen(m, "ENTER=Continue");
+            bootfiles_free(&bf); return false;
         }
     }
     vol_t *v = vol_mount(dv, p->lba, p->sectors);
-    if (!v) { message_screen("Setup could not open the file system on the selected partition.\n\nPress ENTER to return.", "ENTER=Continue"); kfree(bootimg); kfree(core); return false; }
+    if (!v) { message_screen("Setup could not open the file system on the selected partition.\n\nPress ENTER to return.", "ENTER=Continue"); bootfiles_free(&bf); return false; }
     if (bootinfo.is_efi && vol_kind(v) != FS_FAT32) {
         message_screen("This computer started Setup in UEFI mode, so the system partition must be FAT32 (it becomes the EFI System Partition).\n\nRun Setup again and choose a FAT32 option.\n\nPress ENTER to return.", "ENTER=Continue");
-        vol_unmount(v); kfree(bootimg); kfree(core); return false;
+        vol_unmount(v); bootfiles_free(&bf); return false;
+    }
+    /* Limine reads FAT12/16/32 and ISO9660. The system partition is FAT32 by
+     * default; keep GRUB only for legacy NTFS installations. */
+    bool use_limine = (vol_kind(v) == FS_FAT32);
+    if (use_limine) {
+        if (!bf.limine_hdd || bf.limine_hdd_len < 512 || bf.limine_hdd_len > 64u * 1024 || !bf.have_limine_sys) {
+            message_screen("Setup cannot find the Limine boot loader files (C:\\boot\\limine\\limine-hdd.bin and limine-bios.sys) on the installation media. Setup cannot continue.\n\nPress ENTER to return.", "ENTER=Continue");
+            vol_unmount(v); bootfiles_free(&bf); return false;
+        }
+        if (!bootinfo.is_efi) {
+            uint32_t first = first_partition_lba(disk), need = (uint32_t)((4096 + (bf.limine_hdd_len - 512) + 511) / 512);
+            if (need < 63) need = 63;
+            if (first == 0xFFFFFFFF || first < need) {
+                snprintf(err, sizeof err, "There is not enough room before the first partition on this disk for the Limine boot loader (needs %u sectors, %u available). Delete the partitions and let Setup create new ones.\n\nPress ENTER to return.", need, first == 0xFFFFFFFF ? 0 : first);
+                message_screen(err, "ENTER=Continue"); vol_unmount(v); bootfiles_free(&bf); return false;
+            }
+        }
+    } else {
+        if (!bf.grub_boot || bf.grub_boot_len != 512 || !bf.grub_core || !bf.grub_core_len) {
+            message_screen("Limine can read boot files from FAT32 only, and this partition is not FAT32. Setup's GRUB fallback files (C:\\boot\\grub\\boot.img and core images) are not on this installation media. Format the partition as FAT32 and run Setup again.\n\nPress ENTER to return.", "ENTER=Continue");
+            vol_unmount(v); bootfiles_free(&bf); return false;
+        }
+        uint32_t core_secs = (bf.grub_core_len + 511) / 512, first = first_partition_lba(disk);
+        if (first == 0xFFFFFFFF || first < core_secs + 1) {
+            snprintf(err, sizeof err, "There is not enough room before the first partition on this disk for the GRUB fallback boot loader (needs %u sectors, %u available). Delete the partitions and let Setup create new ones.\n\nPress ENTER to return.", core_secs + 1, first == 0xFFFFFFFF ? 0 : first);
+            message_screen(err, "ENTER=Continue"); vol_unmount(v); bootfiles_free(&bf); return false;
+        }
     }
     serial = vol_serial(v);
     /* copy files */
@@ -454,7 +527,7 @@ static bool do_install(int disk, int slot, int mode) {
     if (kpt && kpt->size >= 12) L.bytes += kpt_le32(kpt->data + 8);
     if ((uint64_t)L.bytes + 4 * 1024 * 1024 > vol_free_bytes(v)) {
         message_screen("The selected partition does not have enough free space for " OS_NAME ".\n\nPress ENTER to return.", "ENTER=Continue");
-        vol_unmount(v); kfree(bootimg); kfree(core); return false;
+        vol_unmount(v); bootfiles_free(&bf); return false;
     }
     uint64_t done = 0; uint32_t last = 0;
     for (int i = 0; i < L.n; i++) {
@@ -464,7 +537,7 @@ static bool do_install(int disk, int slot, int mode) {
         bool ok = n->dir ? vol_mkdir(v, path) : vol_write(v, path, n->data, n->size, n->readonly);
         if (!ok) {
             char m[600]; snprintf(m, sizeof m, "Setup cannot copy the file %s.\n\nThe disk may be full or damaged. Press ENTER to return.", path);
-            message_screen(m, "ENTER=Continue"); vol_unmount(v); kfree(L.v); kfree(bootimg); kfree(core); return false;
+            message_screen(m, "ENTER=Continue"); vol_unmount(v); kfree(L.v); bootfiles_free(&bf); return false;
         }
         if (!n->dir) done += n->size;
         if (timer_ticks() - last > 30 || i == L.n - 1) {
@@ -489,7 +562,7 @@ static bool do_install(int disk, int slot, int mode) {
         kfree(img);
         if (!ok) {
             char mm[600]; snprintf(mm, sizeof mm, "Setup cannot copy the kernel (boot\\wrld.elf).\n\n%s\n\nPress ENTER to return.", img ? "The disk may be full or damaged." : m);
-            message_screen(mm, "ENTER=Continue"); vol_unmount(v); kfree(bootimg); kfree(core); return false;
+            message_screen(mm, "ENTER=Continue"); vol_unmount(v); bootfiles_free(&bf); return false;
         }
     }
     vol_delete(v, "Documents and Settings\\User\\Desktop\\Install " OS_NAME ".lnk");
@@ -503,44 +576,74 @@ static bool do_install(int disk, int slot, int mode) {
         ts_progress(16, "Setup is installing the boot loader...", 40, TS_YEL);
         ts_present();
     }
-    char cfg[1024];
-    snprintf(cfg, sizeof cfg,
-        "# THE WRLD OS boot menu - written by Setup\n"
-        "set timeout=4\nset default=0\n"
-        "insmod all_video\n"
-        "if [ \"$grub_platform\" = \"efi\" ]; then insmod efi_gop; fi\n"
-        "set gfxmode=1920x1080x32,1680x1050x32,1600x900x32,1440x900x32,1366x768x32,1280x1024x32,1280x800x32,1024x768x32,1024x768x24,1024x768x16,800x600x32,800x600x24,800x600x16,auto\n"
-        "set gfxpayload=keep\n\n"
-        "menuentry \"" OS_NAME "\" {\n    multiboot2 /boot/wrld.elf root=%08X\n    boot\n}\n"
-        "menuentry \"" OS_NAME " (verbose boot)\" {\n    multiboot2 /boot/wrld.elf root=%08X verbose\n    boot\n}\n"
-        "menuentry \"" OS_NAME " (safe mode - Classic theme)\" {\n    multiboot2 /boot/wrld.elf root=%08X safe\n    boot\n}\n",
-        serial, serial, serial);
-    vol_write(v, "boot\\grub\\grub.cfg", cfg, strlen(cfg), false);
-    if (bootinfo.is_efi) {
-        uint32_t el = 0;
-        uint8_t *efi = vfs_read_file("C:\\boot\\grub\\BOOTX64.EFI", &el);
-        if (!efi || !el) {
-            message_screen("Setup cannot find the UEFI boot loader (C:\\boot\\grub\\BOOTX64.EFI) on the installation media. Setup cannot continue.\n\nPress ENTER to return.", "ENTER=Continue");
-            vol_unmount(v); kfree(bootimg); kfree(core); return false;
+    if (use_limine) {
+        char cfg[2048];
+        snprintf(cfg, sizeof cfg,
+            "# THE WRLD OS boot menu - written by Setup\n"
+            "timeout: 4\n"
+            "default_entry: 1\n"
+            "interface_resolution: 1024x768\n"
+            "interface_branding: THE WRLD OS\n\n"
+            "/THE WRLD OS\n"
+            "    protocol: multiboot2\n"
+            "    path: boot():/boot/wrld.elf\n"
+            "    cmdline: root=%08X\n"
+            "    resolution: 1024x768x32\n\n"
+            "/THE WRLD OS (verbose boot)\n"
+            "    protocol: multiboot2\n"
+            "    path: boot():/boot/wrld.elf\n"
+            "    cmdline: root=%08X verbose\n"
+            "    resolution: 1024x768x32\n\n"
+            "/THE WRLD OS (safe mode - Classic theme)\n"
+            "    protocol: multiboot2\n"
+            "    path: boot():/boot/wrld.elf\n"
+            "    cmdline: root=%08X safe\n"
+            "    resolution: 1024x768x32\n",
+            serial, serial, serial);
+        if (!vol_write(v, "boot\\limine\\limine.conf", cfg, strlen(cfg), false)) {
+            message_screen("Setup could not write the Limine boot menu to the disk.\n\nPress ENTER to return.", "ENTER=Continue");
+            vol_unmount(v); bootfiles_free(&bf); return false;
         }
-        vol_mkdir(v, "EFI");
-        vol_mkdir(v, "EFI\\BOOT");
-        bool eok = vol_write(v, "EFI\\BOOT\\BOOTX64.EFI", efi, el, false);
-        kfree(efi);
-        /* the 32-bit UEFI loader too, when the media has one: the firmware picks the one it can run */
-        uint32_t il = 0;
-        uint8_t *ia32 = vfs_read_file("C:\\boot\\grub\\BOOTIA32.EFI", &il);
-        if (ia32 && il && eok) eok = vol_write(v, "EFI\\BOOT\\BOOTIA32.EFI", ia32, il, false);
-        kfree(ia32);
-        if (!eok) {
-            message_screen("Setup could not write the UEFI boot loader to the disk.\n\nPress ENTER to return.", "ENTER=Continue");
-            vol_unmount(v); kfree(bootimg); kfree(core); return false;
+        if (bootinfo.is_efi) {
+            uint32_t el = 0;
+            uint8_t *efi = vfs_read_file("C:\\boot\\limine\\BOOTX64.EFI", &el);
+            if (!efi || !el) {
+                message_screen("Setup cannot find the UEFI boot loader (C:\\boot\\limine\\BOOTX64.EFI) on the installation media. Setup cannot continue.\n\nPress ENTER to return.", "ENTER=Continue");
+                vol_unmount(v); bootfiles_free(&bf); return false;
+            }
+            vol_mkdir(v, "EFI");
+            vol_mkdir(v, "EFI\\BOOT");
+            bool eok = vol_write(v, "EFI\\BOOT\\BOOTX64.EFI", efi, el, false);
+            kfree(efi);
+            /* the 32-bit UEFI loader too, when the media has one: the firmware picks the one it can run */
+            uint32_t il = 0;
+            uint8_t *ia32 = vfs_read_file("C:\\boot\\limine\\BOOTIA32.EFI", &il);
+            if (ia32 && il && eok) eok = vol_write(v, "EFI\\BOOT\\BOOTIA32.EFI", ia32, il, false);
+            kfree(ia32);
+            if (!eok) {
+                message_screen("Setup could not write the UEFI boot loader to the disk.\n\nPress ENTER to return.", "ENTER=Continue");
+                vol_unmount(v); bootfiles_free(&bf); return false;
+            }
+            /* The partition holds the EFI loader now, so the firmware must see it
+             * as an EFI System Partition.  FAT32 still mounts as C: on later boots. */
+            p->type = 0xEF;
+            write_ptab(disk);
+            klog("setup: EFI System Partition on disk %d partition %d", disk, slot + 1);
         }
-        /* The partition holds the EFI loader now, so the firmware must see it
-         * as an EFI System Partition.  FAT32 still mounts as C: on later boots. */
-        p->type = 0xEF;
-        write_ptab(disk);
-        klog("setup: EFI System Partition on disk %d partition %d", disk, slot + 1);
+    } else {
+        char cfg[1024];
+        snprintf(cfg, sizeof cfg,
+            "# THE WRLD OS boot menu - written by Setup (GRUB fallback for NTFS)\n"
+            "set timeout=4\nset default=0\n"
+            "insmod all_video\n"
+            "if [ \"$grub_platform\" = \"efi\" ]; then insmod efi_gop; fi\n"
+            "set gfxmode=1920x1080x32,1680x1050x32,1600x900x32,1440x900x32,1366x768x32,1280x1024x32,1280x800x32,1024x768x32,1024x768x24,1024x768x16,800x600x32,800x600x24,800x600x16,auto\n"
+            "set gfxpayload=keep\n\n"
+            "menuentry \"" OS_NAME "\" {\n    multiboot2 /boot/wrld.elf root=%08X\n    boot\n}\n"
+            "menuentry \"" OS_NAME " (verbose boot)\" {\n    multiboot2 /boot/wrld.elf root=%08X verbose\n    boot\n}\n"
+            "menuentry \"" OS_NAME " (safe mode - Classic theme)\" {\n    multiboot2 /boot/wrld.elf root=%08X safe\n    boot\n}\n",
+            serial, serial, serial);
+        vol_write(v, "boot\\grub\\grub.cfg", cfg, strlen(cfg), false);
     }
     rtc_time_t t; rtc_now(&t);
     char ini[256];
@@ -548,17 +651,24 @@ static bool do_install(int disk, int slot, int mode) {
     vol_write(v, "WRLD\\wrld.ini", ini, strlen(ini), false);
     vol_sync(v);
     vol_unmount(v);
-    /* boot loader: core image in the gap after the MBR, boot code in the MBR */
-    uint8_t *cbuf = kzalloc(core_secs * 512); memcpy(cbuf, core, cl);
-    bool ok = blk_write(dv, 1, core_secs, cbuf);
-    kfree(cbuf);
-    for (int i = 0; i < 4; i++) ptab[disk][i].boot = i == slot;
-    ok = ok && mbr_write(dv, ptab[disk], bootimg);
-    kfree(bootimg); kfree(core);
+    /* boot loader */
+    bool ok = true;
+    if (use_limine) {
+        if (!bootinfo.is_efi) ok = limine_bios_install(dv, disk, slot, bf.limine_hdd, bf.limine_hdd_len);
+    } else {
+        /* GRUB fallback: core image in the gap after the MBR, boot code in the MBR */
+        uint32_t core_secs = (bf.grub_core_len + 511) / 512;
+        uint8_t *cbuf = kzalloc(core_secs * 512);
+        if (cbuf) { memcpy(cbuf, bf.grub_core, bf.grub_core_len); ok = blk_write(dv, 1, core_secs, cbuf); kfree(cbuf); }
+        else ok = false;
+        for (int i = 0; i < 4; i++) ptab[disk][i].boot = i == slot;
+        ok = ok && mbr_write(dv, ptab[disk], bf.grub_boot);
+    }
+    bootfiles_free(&bf);
     if (gui_setup) gui_setup_progress("Saving settings...", 100, NULL);
     else { ts_progress(16, "Setup is installing the boot loader...", 100, TS_YEL); ts_present(); }
     if (!ok) { message_screen("Setup could not write the boot loader to the disk.\n\nPress ENTER to return.", "ENTER=Continue"); return false; }
-    klog("setup: installed to disk %d partition %d (serial %08x)", disk_no(disk), slot + 1, serial);
+    klog("setup: installed to disk %d partition %d (serial %08x, %s)", disk_no(disk), slot + 1, serial, use_limine ? "Limine" : "GRUB fallback");
     return true;
 }
 
@@ -604,8 +714,8 @@ static const char *license_text =
     "Make sure the disk does not contain anything you want to keep.\n\n"
     "3. THE WRLD OS runs " OS_EXE_DESC " Win32 (.exe) console and GUI programs through its own Win32 subsystem, POSIX-style "
     "shell scripts, and opens macOS UDIF disk images. Programs that need APIs it does not implement will report the missing function.\n\n"
-    "4. Fonts: Liberation family, SIL Open Font License. Boot loader: GNU GRUB, GNU General Public License v3; "
-    "its source code is available from the GNU project.\n\n"
+    "4. Fonts: Liberation family, SIL Open Font License. Boot loader: Limine (BSD 2-Clause) for FAT32 installs; "
+    "the NTFS fallback uses GNU GRUB (GPL v3), whose source code is available from the GNU project.\n\n"
     "5. THE WRLD OS IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHORS BE "
     "LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.\n\n"
     "By pressing F8 you agree to these terms.";
@@ -617,7 +727,7 @@ static void setup_text_body(bool from_desktop) {
     /* loading */
     if (!from_desktop) {
         static const char *load[] = { "Setup is loading files (Kernel Debugger DLL)...", "Setup is loading files (ATA/IDE Disk Driver)...",
-            "Setup is loading files (NTFS File System)...", "Setup is loading files (FAT32 File System)...", "Setup is loading files (GRUB Boot Loader)...", "Setup is loading files (Win32 Subsystem)...",
+            "Setup is loading files (NTFS File System)...", "Setup is loading files (FAT32 File System)...", "Setup is loading files (Limine Boot Loader)...", "Setup is loading files (Win32 Subsystem)...",
             "Setup is loading files (Luna Visual Styles)...", "Setup is starting " OS_NAME "..." };
         for (unsigned i = 0; i < ARRAY_LEN(load); i++) { ts_begin(load[i], NULL); ts_present(); task_sleep(230); }
     }
@@ -761,15 +871,16 @@ static void setup_text_body(bool from_desktop) {
                     modes[nopt++] = 2; modes[nopt++] = 3;
                     if (keep_ok && it.fskind == FS_FAT32) modes[nopt++] = 4;
                 } else {
-                    modes[nopt++] = 0; modes[nopt++] = 1;
+                    /* FAT32 is first: Limine is the default boot loader and reads FAT32 only. */
                     if (!big) { modes[nopt++] = 2; modes[nopt++] = 3; }
+                    modes[nopt++] = 0; modes[nopt++] = 1;
                     if (keep_ok && (it.fskind == FS_NTFS || !big)) modes[nopt++] = 4;
                 }
                 int o = 0;
                 bool back = false;
                 for (;;) {
                     ts_begin("ENTER=Continue  ESC=Cancel", NULL);
-                    item_t cur = it; cur.kind = IT_PART; cur.slot = slot; cur.type = fresh ? 0x07 : it.type; cur.letter = it.kind == IT_FREE ? 'C' : it.letter;
+                    item_t cur = it; cur.kind = IT_PART; cur.slot = slot; cur.type = fresh ? 0x0C : it.type; cur.letter = it.kind == IT_FREE ? 'C' : it.letter;
                     if (fresh) { cur.lba = ptab[it.disk][slot].lba; cur.sectors = ptab[it.disk][slot].sectors; cur.fat = false; }
                     char pd[128], dd[96]; part_desc(&cur, pd, sizeof pd); disk_desc(it.disk, dd, sizeof dd);
                     if (fresh || !it.fat) tx_wrap(2, 3, "The partition you selected is not formatted. Setup will now format the partition.", TS_FG);
@@ -919,8 +1030,9 @@ static void sg_build_fs(item_t *it) {
         SG_fs[SG_nfs++] = 2; SG_fs[SG_nfs++] = 3;
         if (it->fat && it->fskind == FS_FAT32) SG_fs[SG_nfs++] = 4;
     } else {
-        SG_fs[SG_nfs++] = 0; SG_fs[SG_nfs++] = 1;
+        /* FAT32 is the default: Limine boots it, while NTFS keeps the GRUB fallback. */
         if (!big) { SG_fs[SG_nfs++] = 2; SG_fs[SG_nfs++] = 3; }
+        SG_fs[SG_nfs++] = 0; SG_fs[SG_nfs++] = 1;
         if (it->fat && (it->fskind == FS_NTFS || !big)) SG_fs[SG_nfs++] = 4;
     }
     SG.fs = 0;
