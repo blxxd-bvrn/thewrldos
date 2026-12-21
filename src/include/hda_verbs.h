@@ -33,6 +33,7 @@
 #define HDA_VERB_GET_UNSOLICITED_RESP   0xF08
 #define HDA_VERB_SET_UNSOLICITED_RESP   0x708
 #define HDA_VERB_GET_PIN_SENSE          0xF09
+#define HDA_VERB_SET_PIN_SENSE          0x709
 #define HDA_VERB_SET_PIN_EAPD_BTL       0x70C
 #define HDA_VERB_GET_BEEP_GEN           0xF0A
 #define HDA_VERB_SET_BEEP_GEN           0x70A
@@ -109,8 +110,8 @@
 #define HDA_PIN_VREF_HIZ                (0 << 0)
 #define HDA_PIN_VREF_50                 (1 << 0)
 #define HDA_PIN_VREF_GND                (2 << 0)
-#define HDA_PIN_VREF_80                 (3 << 0)
-#define HDA_PIN_VREF_100                (4 << 0)
+#define HDA_PIN_VREF_80                 (4 << 0)
+#define HDA_PIN_VREF_100                (5 << 0)
 #define HDA_PIN_IN_ENABLE               (1 << 5)
 #define HDA_PIN_OUT_ENABLE              (1 << 6)
 #define HDA_PIN_HP_ENABLE               (1 << 7)
@@ -173,7 +174,14 @@
 #define HDA_FORMAT_BITS_MASK            0x7
 #define HDA_FORMAT_BITS_SHIFT           4
 #define HDA_FORMAT_CHANNELS_MASK        0xF
-#define HDA_FORMAT_CHANNELS_SHIFT       8
+#define HDA_FORMAT_CHANNELS_SHIFT       0
+#define HDA_FORMAT_DIV_MASK             0x7
+#define HDA_FORMAT_DIV_SHIFT            8
+#define HDA_FORMAT_MULT_MASK            0x7
+#define HDA_FORMAT_MULT_SHIFT           11
+#define HDA_FORMAT_BASE_48K             0
+#define HDA_FORMAT_BASE_44K             (1 << 14)
+#define HDA_FORMAT_BASE                 (1 << 14)
 #define HDA_FORMAT_NON_PCM              (1 << 15)
 
 /* ========================================================================
@@ -204,7 +212,7 @@
 #define HDA_CFG_PORT_CONNECT_FIXED      0x2
 #define HDA_CFG_PORT_CONNECT_BOTH       0x3
 #define HDA_CFG_LOCATION_MASK           0x3F
-#define HDA_CFG_LOCATION_SHIFT          8
+#define HDA_CFG_LOCATION_SHIFT          24
 #define HDA_CFG_DEVICE_MASK             0xF
 #define HDA_CFG_DEVICE_SHIFT            20
 #define HDA_CFG_DEVICE_LINE_OUT         0x0
@@ -223,16 +231,17 @@
 #define HDA_CFG_DEVICE_DIGITAL_IN       0xD
 #define HDA_CFG_DEVICE_OTHER            0xE
 #define HDA_CFG_DEVICE_OTHER2           0xF
-#define HDA_CFG_CONN_TYPE_MASK          0x3
-#define HDA_CFG_CONN_TYPE_SHIFT         24
+#define HDA_CFG_CONN_TYPE_MASK          0xF
+#define HDA_CFG_CONN_TYPE_SHIFT         16
 #define HDA_CFG_CONN_TYPE_JACK          0x0
 #define HDA_CFG_CONN_TYPE_NONE          0x1
 #define HDA_CFG_CONN_TYPE_FIXED         0x2
 #define HDA_CFG_CONN_TYPE_BOTH          0x3
 #define HDA_CFG_COLOR_MASK              0xF
-#define HDA_CFG_COLOR_SHIFT             26
-#define HDA_CFG_MISC                    (1 << 30)
-#define HDA_CFG_OVERRIDE                (1 << 31)
+#define HDA_CFG_COLOR_SHIFT             12
+#define HDA_CFG_MISC_MASK               0xF
+#define HDA_CFG_MISC_SHIFT              8
+#define HDA_CFG_MISC_NO_PRESENCE        (1 << 8)
 
 /* ========================================================================
  * Verb Encoding Helpers
@@ -261,11 +270,13 @@
  * Response Parsing Helpers
  * ======================================================================== */
 
-/* Power state response */
+/* Power state response: setting bits 3:0, actual bits 7:4, error bit 8,
+ * clock-stop-OK bit 9, setting-reset bit 10. */
 #define HDA_PWR_RESP_STATE(r)           ((r) & 0xF)
-#define HDA_PWR_RESP_ACTUAL(r)          ((r) & 0xF)
-#define HDA_PWR_RESP_CLK_STOP(r)        ((r) >> 4) & 1
-#define HDA_PWR_RESP_ERROR(r)           ((r) >> 7) & 1
+#define HDA_PWR_RESP_ACTUAL(r)          (((r) >> 4) & 0xF)
+#define HDA_PWR_RESP_ERROR(r)           (((r) >> 8) & 1)
+#define HDA_PWR_RESP_CLK_STOP(r)        (((r) >> 9) & 1)
+#define HDA_PWR_RESP_SETTING_RESET(r)   (((r) >> 10) & 1)
 
 /* Connection list response */
 #define HDA_CONNLIST_LONG_FORM(r)       ((r) >> 31) & 1
@@ -284,11 +295,14 @@
 #define HDA_CONV_STREAM(r)              ((r) >> 4) & 0xF
 #define HDA_CONV_CHANNEL(r)             (r) & 0xF
 
-/* Converter format response */
-#define HDA_FMT_STREAM_TYPE(r)          ((r) >> 15) & 1
-#define HDA_FMT_SAMPLE_RATE(r)          ((r) >> 11) & 0xF
-#define HDA_FMT_BITS(r)                 ((r) >> 8) & 0x7
-#define HDA_FMT_CHANNELS(r)             ((r) >> 4) & 0xF
+/* Converter format response (bits: channels-1 3:0, sample size 6:4,
+ * divisor 10:8, multiplier 13:11, base 14, type 15). */
+#define HDA_FMT_STREAM_TYPE(r)          (((r) >> 15) & 1)
+#define HDA_FMT_BASE(r)                 (((r) >> 14) & 1)
+#define HDA_FMT_MULT(r)                 (((r) >> 11) & 0x7)
+#define HDA_FMT_DIV(r)                  (((r) >> 8) & 0x7)
+#define HDA_FMT_BITS(r)                 (((r) >> 4) & 0x7)
+#define HDA_FMT_CHANNELS(r)             (((r) & 0xF) + 1)
 
 /* Unsolicited response */
 #define HDA_UNSOL_TAG(r)                ((r) & 0x3F)
@@ -319,7 +333,8 @@ static inline uint32_t hda_verb_get_power(int nid) {
 }
 
 static inline uint32_t hda_verb_set_conn_sel(int nid, int index) {
-    return HDA_VERB_STD(HDA_VERB_SET_CONNECTION_SELECT, index | HDA_CONN_SELECT_CONNECTED);
+    (void)nid;
+    return HDA_VERB_STD(HDA_VERB_SET_CONNECTION_SELECT, index & HDA_CONN_SELECT_INDEX_MASK);
 }
 
 static inline uint32_t hda_verb_get_conn_sel(int nid) {
@@ -335,7 +350,13 @@ static inline uint32_t hda_verb_get_pin_ctrl(int nid) {
 }
 
 static inline uint32_t hda_verb_get_pin_sense(int nid) {
+    (void)nid;
     return HDA_VERB_STD(HDA_VERB_GET_PIN_SENSE, 0);
+}
+
+static inline uint32_t hda_verb_set_pin_sense(int nid, int index) {
+    (void)nid;
+    return HDA_VERB_STD(HDA_VERB_SET_PIN_SENSE, index & 0x7F);
 }
 
 static inline uint32_t hda_verb_set_conv_stream(int nid, int stream, int channel) {
@@ -344,16 +365,35 @@ static inline uint32_t hda_verb_set_conv_stream(int nid, int stream, int channel
         ((channel & HDA_CONV_CHANNEL_MASK) << HDA_CONV_CHANNEL_SHIFT));
 }
 
+static inline uint16_t hda_format_rate_bits(int rate) {
+    switch (rate) {
+    case 8000:   return (0 << 14) | (0 << 11) | (5 << 8);   /* 48 / 6 */
+    case 11025:  return (1 << 14) | (0 << 11) | (3 << 8);   /* 44.1 / 4 */
+    case 16000:  return (0 << 14) | (0 << 11) | (2 << 8);   /* 48 / 3 */
+    case 22050:  return (1 << 14) | (0 << 11) | (1 << 8);   /* 44.1 / 2 */
+    case 32000:  return (0 << 14) | (1 << 11) | (2 << 8);   /* 48 * 2 / 3 */
+    case 44100:  return (1 << 14);                          /* 44.1 */
+    case 48000:  return 0;                                  /* 48 */
+    case 88200:  return (1 << 14) | (1 << 11);              /* 44.1 * 2 */
+    case 96000:  return (1 << 11);                          /* 48 * 2 */
+    default:     return 0;                                  /* 48 kHz */
+    }
+}
+
 static inline uint32_t hda_verb_set_conv_format(int nid, int stream_type, int rate, int bits, int channels) {
-    return HDA_VERB_STD(HDA_VERB_SET_CONVERTER_FORMAT,
-        ((stream_type & 1) << 15) |
-        ((rate & HDA_FORMAT_SAMPLE_RATE_MASK) << 11) |
-        ((bits & HDA_FORMAT_BITS_MASK) << HDA_FORMAT_BITS_SHIFT) |
-        ((channels & HDA_FORMAT_CHANNELS_MASK) << HDA_FORMAT_CHANNELS_SHIFT));
+    (void)nid;
+    int b = bits == 8 ? 0 : bits == 16 ? 1 : bits == 20 ? 2 : bits == 24 ? 3 : bits == 32 ? 4 : 1;
+    int ch = channels > 0 ? channels - 1 : 0;
+    uint16_t fmt = (uint16_t)(hda_format_rate_bits(rate) |
+                              ((b & HDA_FORMAT_BITS_MASK) << HDA_FORMAT_BITS_SHIFT) |
+                              (ch & HDA_FORMAT_CHANNELS_MASK));
+    if (stream_type) fmt |= HDA_FORMAT_NON_PCM;
+    return HDA_VERB_EXT(0x2, fmt);
 }
 
 static inline uint32_t hda_verb_get_conv_format(int nid) {
-    return HDA_VERB_STD(HDA_VERB_GET_CONVERTER_FORMAT, 0);
+    (void)nid;
+    return HDA_VERB_EXT(0xA, 0);
 }
 
 static inline uint32_t hda_verb_set_unsolicited(int nid, bool enable, int tag) {
@@ -369,7 +409,8 @@ static inline uint32_t hda_verb_set_amp_gain(int nid, int index, int gain, bool 
     if (right) payload |= (1 << 12);
     if (mute) payload |= (1 << 7);
     payload |= (gain & 0x7F);
-    return HDA_VERB_STD(HDA_VERB_SET_AMP_GAIN_MUTE, payload & 0xFF);
+    (void)nid;
+    return HDA_VERB_EXT(0x3, payload);
 }
 
 static inline uint32_t hda_verb_get_amp_gain(int nid, int index, bool output, bool left) {
@@ -377,7 +418,8 @@ static inline uint32_t hda_verb_get_amp_gain(int nid, int index, bool output, bo
     if (output) payload |= (1 << 15);
     if (index >= 0) payload |= (1 << 14) | ((index & 0xF) << 8);
     if (left) payload |= (1 << 13);
-    return HDA_VERB_STD(HDA_VERB_GET_AMP_GAIN_MUTE, payload & 0xFF);
+    (void)nid;
+    return HDA_VERB_EXT(0xB, payload);
 }
 
 static inline uint32_t hda_verb_set_dip(int nid, int index, int data) {
@@ -418,11 +460,11 @@ static inline uint32_t hda_verb_set_config_default(int nid, int word, uint32_t v
 #define HDA_WCAP_AMP_PARAM_OVERRIDE     (1 << 3)
 #define HDA_WCAP_FORMAT_OVERRIDE        (1 << 4)
 #define HDA_WCAP_STRIP_CAPABLE          (1 << 5)
-#define HDA_WCAP_POWER_CNTL             (1 << 6)
-#define HDA_WCAP_DIGITAL                (1 << 7)
+#define HDA_WCAP_PROC_WIDGET            (1 << 6)
+#define HDA_WCAP_UNSOL_CAPABLE          (1 << 7)
 #define HDA_WCAP_CONN_LIST              (1 << 8)
-#define HDA_WCAP_UNSOL_CAPABLE          (1 << 9)
-#define HDA_WCAP_PROC_WIDGET            (1 << 10)
+#define HDA_WCAP_DIGITAL                (1 << 9)
+#define HDA_WCAP_POWER_CNTL             (1 << 10)
 #define HDA_WCAP_STRIPE                 (1 << 11)
 #define HDA_WCAP_TYPE_SHIFT             20
 #define HDA_WCAP_TYPE_MASK              0xF

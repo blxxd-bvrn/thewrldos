@@ -284,6 +284,7 @@ pub struct UacFmt {
     pub class2: CBool, pub assumed: CBool,
     pub bits: c_int, pub pcm8: CBool,
     pub version: c_int, pub vfrom: c_int,
+    pub clock_sel: c_int, pub clock_npins: c_int, pub clock_src: [c_int; 8],
 }
 #[inline] fn le24(d: &[u8], i: usize) -> i32 { at(d, i) as i32 | (at(d, i + 1) as i32) << 8 | (at(d, i + 2) as i32) << 16 }
 #[inline] fn le32(d: &[u8], i: usize) -> u32 { le16(d, i) as u32 | (le16(d, i + 2) as u32) << 16 }
@@ -449,8 +450,10 @@ fn uac_terminal_channels(cfg: &[u8], link: c_int, ver: i32) -> c_int {
 fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfrom: i32) -> bool {
     let (mut freqs, mut nfreq, mut ft, mut ch, mut sub, mut bits, mut have) = (None, 0usize, 0, 0, 0, 0, false);
     let (mut range, mut ch2, mut pcm8, mut pcm) = (None, 0, false, true);
+    let (mut as_ftype, mut as_ftype_seen) = (0u8, false);
     let is2 = ver >= 2;                                  // the detected class decides the rate path
-    o.ep = 0; o.link = 0; o.version = ver; o.vfrom = vfrom;
+    o.ep = 0; o.link = 0; o.version = ver; o.vfrom = vfrom; o.class2 = 0; o.assumed = 0;
+    o.clock = 0; o.clock_sel = 0; o.clock_npins = 0;
     for (i, p) in descriptors(cfg, start) {
         if at(p, 1) == 4 && i != start { break; }            // the next interface
         if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 {
@@ -460,22 +463,28 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
              * iChannelNames 15. bmFormats bit 0 is PCM, bit 1 PCM8. */
             if at(p, 0) >= 16 {
                 let bm = le32(p, 6);
+                as_ftype = at(p, 5); as_ftype_seen = true;
                 ch2 = at(p, 10) as i32;
                 pcm8 = (bm & 0x3) == 2;
                 /* bmFormats bit 0 is PCM, bit 1 PCM8. A stream that advertises
                  * only float/ALAW/MULAW (neither bit, bmFormats non-zero) is not
                  * something the mixer can play. */
                 pcm = bm == 0 || (bm & 0x3) != 0;
+            } else if !is2 && at(p, 0) >= 7 && at(p, 0) < 16 {   // class 1 wFormatTag: 1 PCM, 2 PCM8
+                let tag = le16(p, 5);
+                pcm8 = tag == 2;
+                pcm = tag == 0 || tag == 1 || tag == 2;
             }
-            else if at(p, 0) >= 7 { pcm8 = le16(p, 5) == 2; }                              // class 1 wFormatTag: PCM8
         }
         else if at(p, 1) == 0x24 && at(p, 2) == 2 {
             if is2 {                                     // class 2/3 format type I (Linux accepts >= 6)
                 if at(p, 0) >= 6 { ft = at(p, 3); sub = at(p, 4) as i32; bits = at(p, 5) as i32; have = true; }
             } else if at(p, 0) >= 8 {                    // class 1 format type I
                 ft = at(p, 3); ch = at(p, 4) as i32; sub = at(p, 5) as i32; bits = at(p, 6) as i32;
-                if at(p, 7) != 0 { nfreq = at(p, 7) as usize; if i + 8 + nfreq * 3 <= cfg.len() { freqs = Some(i + 8); } }
-                else if at(p, 0) >= 14 { range = Some((le24(p, 8), le24(p, 11))); }
+                if at(p, 7) != 0 {
+                    nfreq = at(p, 7) as usize;
+                    if at(p, 0) as usize >= 8 + nfreq * 3 && i + 8 + nfreq * 3 <= cfg.len() { freqs = Some(i + 8); }
+                } else if at(p, 0) >= 14 { range = Some((le24(p, 8), le24(p, 11))); }
                 have = true;
             }
         } else if at(p, 1) == 5 && at(p, 0) >= 7 { iso_out_ep(p, o); }
@@ -487,10 +496,14 @@ fn alt_format(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfr
         ch = ch2;
         if ch == 0 { ch = uac_terminal_channels(cfg, o.link, ver); }
     }
+    if bits == 0 && sub > 0 { bits = sub * 8; }             // bBitResolution omitted: full container
     /* Both classes transport a subslot in one to four bytes, so a wider one means
-     * the descriptor was read as the wrong class. */
-    if o.ep == 0 || !have || ft != 1 || ch < 1 || sub < 1 || sub > 4 || bits < 1 || bits > sub * 8 { return false; }
-    if is2 && !pcm { return false; }                     // only float/ALAW/MULAW: not playable as PCM
+     * the descriptor was read as the wrong class. A class 1 format descriptor read
+     * as class 2 has bits = bSubframeSize (1..4), which the >= 8 check rejects. */
+    if o.ep == 0 || !have || ft != 1 || ch < 1 || ch > 8 || sub < 1 || sub > 4 ||
+       bits < 8 || bits > 32 || bits > sub * 8 { return false; }
+    if !pcm { return false; }                            // float/ALAW/MULAW: not playable as PCM
+    if is2 && as_ftype_seen && as_ftype != 1 { return false; }   // only format type I
     o.channels = ch; o.frame_bytes = sub; o.bits = bits; o.pcm8 = pcm8 as CBool; o.rate = 0;
     if !is2 {
         if let Some(fq) = freqs { o.rate = uac_rate(cfg, fq, nfreq, want); return o.rate != 0; }   // class 1 lists its rates
@@ -536,16 +549,27 @@ fn uac_score(f: &UacFmt, want_rate: i32, want_bits: i32) -> i32 {
 /// A streaming interface with an isochronous OUT endpoint but no readable format: assumed
 /// stereo 16-bit at `want` (a class 2 stream leaves the rate to its clock).
 fn alt_loose(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfrom: i32) -> bool {
-    o.ep = 0; o.link = 0; o.version = ver; o.vfrom = vfrom;
+    o.ep = 0; o.link = 0; o.version = ver; o.vfrom = vfrom; o.assumed = 0;
+    o.clock = 0; o.clock_sel = 0; o.clock_npins = 0;
+    let is2 = ver >= 2;
+    let mut pcm = true;
     for (i, p) in descriptors(cfg, start) {
         if at(p, 1) == 4 && i != start { break; }
-        if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 { o.link = at(p, 3) as c_int; }
-        else if at(p, 1) == 5 && at(p, 0) >= 7 { iso_out_ep(p, o); }
+        if at(p, 1) == 0x24 && at(p, 2) == 1 && at(p, 0) >= 4 && o.link == 0 {
+            o.link = at(p, 3) as c_int;
+            if is2 && at(p, 0) >= 16 {
+                let bm = le32(p, 6);
+                if at(p, 5) != 1 || !(bm == 0 || (bm & 0x3) != 0) { pcm = false; }
+            } else if !is2 && at(p, 0) >= 7 && at(p, 0) < 16 {
+                let tag = le16(p, 5);
+                if tag != 0 && tag != 1 && tag != 2 { pcm = false; }
+            }
+        } else if at(p, 1) == 5 && at(p, 0) >= 7 { iso_out_ep(p, o); }
     }
-    if o.ep == 0 { return false; }
+    if o.ep == 0 || !pcm { return false; }
     o.channels = 2; o.frame_bytes = 2; o.assumed = 1;
-    o.class2 = (ver >= 2) as CBool;
-    o.rate = if ver >= 2 { 0 } else { want.clamp(8000, 96000) };
+    o.class2 = is2 as CBool;
+    o.rate = if is2 { 0 } else { want.clamp(8000, 96000) };
     true
 }
 /// The clock source a class 2 stream takes its rate from. A playback stream links to a
@@ -554,35 +578,70 @@ fn alt_loose(cfg: &[u8], start: usize, o: &mut UacFmt, want: i32, ver: i32, vfro
 /// followed to the clock source whose sampling frequency control sets the rate. Only the
 /// audio control interface's descriptors are read: the streaming interfaces reuse the
 /// subtype numbers for their own descriptors.
-fn clock_of(cfg: &[u8], link: c_int) -> c_int {
+#[derive(Clone, Copy, Default)]
+struct ClkEnt { sub: u8, id: u8, nsrc: u8, src: [u8; 8] }
+fn resolve_clock(ents: &[ClkEnt], mut id: c_int) -> c_int {
+    for _ in 0..8 {
+        let e = match ents.iter().find(|e| e.id as c_int == id) { Some(e) => *e, None => return 0 };
+        if e.sub == 10 { return id; }
+        if e.nsrc == 0 || e.src[0] == 0 { return 0; }
+        id = e.src[0] as c_int;
+    }
+    0
+}
+fn clock_of(cfg: &[u8], link: c_int, o: &mut UacFmt) {
     let (mut clock, mut term, mut first) = (0, 0, 0);
     let mut ac = false;
-    let mut ents: alloc::vec::Vec<(u8, u8, u8)> = alloc::vec::Vec::new();   // (subtype, id, first input)
+    let mut ents: alloc::vec::Vec<ClkEnt> = alloc::vec::Vec::new();
     for (_, p) in descriptors(cfg, 0) {
         if at(p, 1) == 4 && at(p, 0) >= 9 { ac = at(p, 5) == 1 && at(p, 6) == 1; continue; }
         if !ac || at(p, 1) != 0x24 || at(p, 0) < 4 { continue; }
+        let id = at(p, 3);
         match at(p, 2) {
-            10 => { if clock == 0 { clock = at(p, 3) as c_int; } ents.push((10, at(p, 3), 0)); }   // clock source
-            11 if at(p, 0) >= 6 => ents.push((11, at(p, 3), at(p, 5))),        // clock selector: its first input
-            12 if at(p, 0) >= 5 => ents.push((12, at(p, 3), at(p, 4))),        // clock multiplier
+            10 => {
+                if clock == 0 { clock = id as c_int; }
+                ents.push(ClkEnt { sub: 10, id, ..Default::default() });
+            }
+            11 if at(p, 0) >= 6 => {                                           // clock selector
+                let n = (at(p, 4) as usize).min(8);
+                let mut src = [0u8; 8];
+                for k in 0..n { src[k] = at(p, 5 + k); }
+                ents.push(ClkEnt { sub: 11, id, nsrc: n as u8, src });
+            }
+            12 if at(p, 0) >= 5 => {                                           // clock multiplier
+                let mut src = [0u8; 8]; src[0] = at(p, 4);
+                ents.push(ClkEnt { sub: 12, id, nsrc: 1, src });
+            }
+            13 if at(p, 0) >= 8 => {                                           // sample-rate converter
+                let mut src = [0u8; 8]; src[0] = at(p, 7);
+                ents.push(ClkEnt { sub: 13, id, nsrc: 1, src });
+            }
             2 if at(p, 0) >= 17 => {                                           // input terminal
-                if link != 0 && at(p, 3) as c_int == link && term == 0 { term = at(p, 7) as c_int; }
+                if link != 0 && id as c_int == link && term == 0 { term = at(p, 7) as c_int; }
             }
             3 if at(p, 0) >= 12 => {                                           // output terminal
                 if first == 0 { first = at(p, 8) as c_int; }
-                if link != 0 && at(p, 3) as c_int == link && term == 0 { term = at(p, 8) as c_int; }
+                if link != 0 && id as c_int == link && term == 0 { term = at(p, 8) as c_int; }
             }
             _ => {}
         }
     }
+    o.clock = 0; o.clock_sel = 0; o.clock_npins = 0;
     let mut id = if term != 0 { term } else if first != 0 { first } else { clock };
     for _ in 0..8 {                                                            // selector/multiplier -> source
-        match ents.iter().find(|e| e.1 as c_int == id) {
-            Some(&(10, _, _)) | None => break,
-            Some(&(_, _, next)) => { if next == 0 { break; } id = next as c_int; }
+        let e = match ents.iter().find(|e| e.id as c_int == id) { Some(e) => *e, None => break };
+        if e.sub == 10 { o.clock = id; return; }
+        if e.sub == 11 && o.clock_sel == 0 {
+            o.clock_sel = e.id as c_int;
+            o.clock_npins = e.nsrc as c_int;
+            for k in 0..e.nsrc as usize {
+                o.clock_src[k] = resolve_clock(&ents, e.src[k] as c_int);
+            }
         }
+        if e.nsrc == 0 || e.src[0] == 0 { break; }
+        id = e.src[0] as c_int;
     }
-    id
+    o.clock = 0;                                                               // did not reach a clock source
 }
 
 /// uac_fu_t: a Feature Unit control the host may program on the playback path.
@@ -778,14 +837,22 @@ fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool 
     let (ver, vfrom) = uac_version_of(cfg);
     o.version = ver; o.vfrom = vfrom;
     let audio = |p: &[u8]| p[1] == 4 && p[0] >= 9 && p[5] == 1;
+    /* An AudioStreaming interface normally follows its AudioControl interface;
+     * remember the first AC number in case the descriptors are ordered the other
+     * way around, and associate each stream with the AC interface before it. */
+    let mut first_ac = -1;
+    for (_, p) in descriptors(cfg, 0) { if audio(p) && p[6] == 1 { first_ac = p[2] as c_int; break; } }
+    if o.ac < 0 { o.ac = first_ac; }
+    let mut cur_ac = -1;
     let mut best = i32::MIN;
     for (i, p) in descriptors(cfg, 0) {
         if !audio(p) { continue; }
-        if p[6] == 1 && o.ac < 0 { o.ac = p[2] as c_int; continue; }
+        if p[6] == 1 { cur_ac = p[2] as c_int; if o.ac < 0 { o.ac = cur_ac; } continue; }
         if p[6] != 2 || p[4] == 0 { continue; }
+        let ac = if cur_ac >= 0 { cur_ac } else { o.ac };
         let (iver, ifrom) = stream_version(cfg, i, ver, vfrom);
-        let mut one = UacFmt { ac: o.ac, stream: -1, version: iver, vfrom: ifrom, ..Default::default() };
-        if !alt_format(cfg, i, &mut one, want_rate, iver, ifrom) {
+        let mut one = UacFmt { ac, stream: -1, version: iver, vfrom: ifrom, ..Default::default() };
+        if !alt_format(cfg, i, &mut one, want_rate, iver, ifrom) || !playable(&one) {
             /* Firmware pads a class 2 format descriptor until it looks like class 1,
              * or gives a class 2 stream protocol 0x00: read the interface as the
              * other class before the stream is given up on. A device the detector
@@ -793,7 +860,7 @@ fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool 
             let (tver, tfrom) = if iver >= 2 { (1, UAC_FROM_SHAPE) }
                                 else if ver >= 2 { (2, UAC_FROM_SHAPE) }
                                 else { continue };
-            let mut alt = UacFmt { ac: o.ac, stream: -1, version: tver, vfrom: tfrom, ..Default::default() };
+            let mut alt = UacFmt { ac, stream: -1, version: tver, vfrom: tfrom, ..Default::default() };
             if !alt_format(cfg, i, &mut alt, want_rate, tver, tfrom) || !playable(&alt) { continue; }
             one = alt;
         }
@@ -802,13 +869,16 @@ fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool 
         if o.stream < 0 || s > best { *o = one; best = s; }
     }
     if o.stream < 0 {
+        let mut lbest = i32::MIN;
         for (i, p) in descriptors(cfg, 0) {
             if !audio(p) || p[6] != 2 || p[4] == 0 { continue; }
+            let ac = if cur_ac >= 0 { cur_ac } else { o.ac };
             let (iver, ifrom) = stream_version(cfg, i, ver, vfrom);
-            let mut one = *o;
+            let mut one = UacFmt { ac, stream: -1, version: iver, vfrom: ifrom, ..Default::default() };
             if !alt_loose(cfg, i, &mut one, want_rate, iver, ifrom) { continue; }
             one.stream = p[2] as c_int; one.alt = p[3] as c_int;
-            *o = one;
+            let s = uac_score(&one, want_rate, want_bits);
+            if o.stream < 0 || s > lbest { *o = one; lbest = s; }
         }
     }
     if o.stream < 0 || o.ep == 0 { return false; }
@@ -816,7 +886,7 @@ fn uac_scan(cfg: &[u8], o: &mut UacFmt, want_rate: i32, want_bits: i32) -> bool 
      * played; it just has no feature units or clock entity to program. Name it
      * after its streaming interface so the caller can still list it. */
     if o.ac < 0 { o.ac = o.stream; }
-    if o.class2 != 0 { o.clock = clock_of(cfg, o.link); }
+    if o.class2 != 0 { clock_of(cfg, o.link, o); }
     true
 }
 /// void usb_parse_config(usb_cfg_t *c, const uint8_t *cfg, int len)

@@ -21,6 +21,7 @@
 #include "usb.h"
 #include "virtio.h"
 #include "hda_verbs.h"
+#include "hda_route.h"
 
 static uint32_t out_rate = 48000;            /* the mixer's (and the card's) sample rate */
 #define RATE out_rate
@@ -50,20 +51,25 @@ bool audio_muted;
 
 /* Playback endpoints shown by the Sound page: the card's own output pins, the
  * USB device, and (on a soft HDA controller) the virtual jacks. */
-#define MAX_EP 12
-#define MAX_PINS 8
-static struct { int nid, devtype, dac; bool digital; } hda_pins[MAX_PINS];
+#define MAX_EP 16
+#define MAX_PINS 16
+#define MAX_DACS 16
+static struct {
+    int nid, devtype, dac;
+    bool digital, eapd, unconnected, present_known, present;
+} hda_pins[MAX_PINS];
 static int hda_npins, hda_cad;
-static int hda_dacs[8], hda_ndacs, hda_afg, hda_bits = 16;   /* for a change of format */
+static int hda_dacs[MAX_DACS], hda_ndacs, hda_afg, hda_bits = 16;   /* for a change of format */
 static bool hda_digital, hda_probe_digital;
 static uint32_t *hda_bdl;
-static struct { char name[56]; int kind, pin, devtype; } eps[MAX_EP];
+static struct { char name[80]; int kind, pin, devtype; } eps[MAX_EP];
 static int neps, ep_sel;
 enum { EP_CARD, EP_HDA, EP_USB, EP_USB_IDLE, EP_VJACK };
 
 typedef struct { const sound_t *s; uint32_t pos; bool active, paused; int gain; } voice_t;
 static voice_t voices[NVOICE];
 void audio_disable(const char *why);
+static void hda_apply_pin_selection(int selected_nid);
 
 /* ======================= Intel HDA ======================= */
 static volatile uint8_t *hda;
@@ -105,14 +111,15 @@ static uint32_t corb_cmd(uint32_t c, bool *ok) {
     *ok = false;
     return 0xFFFFFFFF;
 }
-static uint32_t hda_cmd(int cad, int nid, uint32_t verb_payload) {
+static uint32_t hda_cmd_ex(int cad, int nid, uint32_t verb_payload, bool *ok_out) {
     uint32_t c = ((uint32_t)cad << 28) | ((uint32_t)nid << 20) | (verb_payload & 0xFFFFF);
     bool ok = false;
     uint32_t r;
+    if (ok_out) *ok_out = false;
     if (hda_dead) return 0;
     if (!use_immediate) {
         r = corb_cmd(c, &ok);
-        if (ok) return r;
+        if (ok) { if (ok_out) *ok_out = true; return r; }
         /* some emulations (and chips) stop answering through the rings: use the immediate interface */
         klog("hda: CORB/RIRB stopped answering, switching to immediate commands");
         R8(0x4C) = 0; R8(0x5C) = 0;
@@ -120,7 +127,11 @@ static uint32_t hda_cmd(int cad, int nid, uint32_t verb_payload) {
     }
     r = imm_cmd(c, &ok);
     if (!ok) { klog("hda: the codec does not answer commands"); hda_dead = true; return 0; }
+    if (ok_out) *ok_out = true;
     return r;
+}
+static uint32_t hda_cmd(int cad, int nid, uint32_t verb_payload) {
+    return hda_cmd_ex(cad, nid, verb_payload, NULL);
 }
 /* Use standardized verb macros from hda_verbs.h:
  * HDA_VERB_STD(verb, payload) - standard 12+8 bit verb
@@ -133,13 +144,13 @@ typedef struct { uint32_t caps; uint8_t type; uint8_t nconn; uint16_t conn[32]; 
 static widget_t wg[128];
 static int wstart, wcount;
 static widget_t *W(int nid) { return nid >= wstart && nid < wstart + wcount ? &wg[nid - wstart] : NULL; }
-static int path[8], plen;
+static int path[16], plen;
 static uint32_t afg_in_amp;                  /* the function group's default input amp caps */
 static uint32_t afg_out_amp;                 /* its default output amp caps (for a stream start) */
 /* `digital` picks a display-audio converter (HDMI/DP) instead of an analog one. */
 static bool find_dac_kind(int cad, int nid, int depth, bool digital) {
     widget_t *w = W(nid);
-    if (!w || depth > 6) return false;
+    if (!w || depth > 10) return false;
     path[depth] = nid; plen = depth + 1;
     if (w->type == 0)                                     /* audio output converter */
         return ((w->caps & (1 << 9)) != 0) == digital;
@@ -173,15 +184,65 @@ static void diag(const char *fmt, ...) {
     vsnprintf(hda_diag + n, sizeof hda_diag - n, fmt, ap);
     va_end(ap);
 }
-static const char *pin_kind(int devtype) {
-    static const char *k[16] = { "line out", "speaker", "headphones", "CD", "S/PDIF out", "digital out", "modem line", "modem handset",
-                                 "line in", "aux", "mic", "telephony", "S/PDIF in", "digital in", "other", "other" };
-    return k[devtype & 15];
+static const char *pin_kind(int devtype) { return hda_pin_kind(devtype); }
+
+typedef struct {
+    int nid, devtype, dac, rank;
+    bool eapd, unconnected, present_known, present;
+} pin_cand_t;
+
+/* Collect output pins of one kind (analog or digital) with a DAC path.
+ * Line-out pins are always kept even if the config default says "no physical
+ * connection"; other unconnected pins are only used when nothing else exists.
+ * Live jack presence is read where the pin supports it. */
+static int pin_candidates(int cad, bool digital, pin_cand_t *cand, int max)
+{
+    int nc = 0;
+    for (int pass = 0; pass < 2 && nc == 0; pass++) {
+        for (int i = 0; i < wcount && nc < max; i++) {
+            widget_t *w = &wg[i]; int nid = wstart + i;
+            if (w->type != 4) continue;
+            bool okp = false, okc = false;
+            uint32_t pcaps = hda_cmd_ex(cad, nid, HDA_VERB_STD(HDA_VERB_GET_PARAMETERS, 0x0C), &okp);
+            uint32_t cfg = hda_cmd_ex(cad, nid, hda_verb_get_config_default(nid), &okc);
+            if (!okp || !okc || !hda_pin_is_output(pcaps) || !hda_cfg_valid(cfg)) continue;
+            int devtype = hda_cfg_devtype(cfg);
+            if (hda_pin_is_digital(pcaps, devtype) != digital) continue;
+            int conn = hda_cfg_connectivity(cfg);
+            bool pknown = hda_pin_presence_known(pcaps, cfg), present = false;
+            if (pknown) {
+                if (hda_pin_presence_trigger(pcaps)) hda_cmd(cad, nid, hda_verb_set_pin_sense(nid, 0));
+                bool oks = false;
+                uint32_t sense = hda_cmd_ex(cad, nid, hda_verb_get_pin_sense(nid), &oks);
+                if (oks) present = hda_pin_present(sense); else pknown = false;
+            }
+            bool usable = pknown ? present : (conn != 1);
+            if (pass == 0 && !usable && devtype != 0) continue;
+            plen = 0;
+            if (!find_dac_kind(cad, nid, 0, digital)) continue;
+            pin_cand_t *c = &cand[nc++];
+            c->nid = nid; c->devtype = devtype; c->dac = path[plen - 1];
+            c->eapd = (pcaps & (1u << 16)) != 0;
+            c->unconnected = !usable;
+            c->present_known = pknown; c->present = present;
+            c->rank = hda_pin_rank(devtype, !usable, pknown, present);
+        }
+    }
+    for (int a = 1; a < nc; a++) {
+        pin_cand_t v = cand[a]; int b = a - 1;
+        while (b >= 0 && (cand[b].rank > v.rank || (cand[b].rank == v.rank && cand[b].nid > v.nid))) {
+            cand[b + 1] = cand[b]; b--;
+        }
+        cand[b + 1] = v;
+    }
+    return nc;
 }
-/* Read one audio function group's widgets and route its output pins to analog
- * DACs. Jacks the codec reports as connected come first (line out, speaker,
- * headphones, then the rest); if it reports none, every output-capable pin.
- * Returns the number of DACs found (0 when this group has no analog output). */
+
+/* Read one audio function group's widgets and route its output pins to DACs.
+ * Line-out pins always stay available; connected/present pins come first, then
+ * other device types; if a codec has no reachable pin at all a synthetic Line
+ * out endpoint is exposed for its first analog DAC. Returns the number of DACs
+ * found (0 when this group has no output converter). */
 static int route_out(int cad, int afg, int *dacs, int *pins_out, bool *digital_out)
 {
     hda_npins = 0;
@@ -199,94 +260,108 @@ static int route_out(int cad, int afg, int *dacs, int *pins_out, bool *digital_o
         uint32_t cl = param(cad, nid, 0x0E); int n = cl & 0x7F; bool lng = cl & 0x80;
         w->nconn = 0;
         if ((w->caps & (1 << 8)) && n) {
-            if (lng) {
-                /* Long-form lists (more than 127 nodes): two 16-bit entries per
-                 * response; bit 15 marks the end of a range. */
-                for (int o = 0; o < n && w->nconn < 32; o += 2) {
-                    uint32_t e = hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_CONNECTION_LIST, o));
-                    for (int b = 0; b < 2 && o + b < n && w->nconn < 32; b++) {
-                        uint16_t v = (uint16_t)(e >> (16 * b));
-                        if (v & 0x8000) continue;
-                        w->conn[w->nconn++] = v & 0x7FFFu;
-                    }
-                }
-            } else {
-                for (int o = 0; o < n && w->nconn < 32; o += 4) {
-                    uint32_t e = hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_CONNECTION_LIST, o));
-                    for (int b = 0; b < 4 && o + b < n && w->nconn < 32; b++) {
-                        int v = (e >> (8 * b)) & 0xFF;
-                        if (v & 0x80) continue;
-                        w->conn[w->nconn++] = (uint16_t)v;
-                    }
-                }
+            uint16_t raw[128]; int rn = 0, per = lng ? 2 : 4, bits = lng ? 16 : 8;
+            uint32_t mask = lng ? 0xFFFFu : 0xFFu;
+            if (n > 128) n = 128;
+            for (int o = 0; o < n; o += per) {
+                uint32_t e = hda_cmd(cad, nid, HDA_VERB_STD(HDA_VERB_GET_CONNECTION_LIST, o));
+                for (int b = 0; b < per && o + b < n; b++)
+                    raw[rn++] = (uint16_t)((e >> (bits * b)) & mask);
             }
+            int got = hda_connlist_expand(raw, rn, lng, w->conn, 32);
+            w->nconn = (uint8_t)got;
+            if (got == 32 && rn > 32) diag("widget %d: connection list truncated\n", nid);
         }
         if (w->caps & (1 << 10)) hda_cmd(cad, nid, hda_verb_set_power(nid, HDA_POWER_D0));   /* widgets with power control: D0 */
     }
     int ndacs = 0, pins = 0;
     bool digital = false;
-    for (int pass = 0; pass < 3; pass++) {
-        if (pass == 2 && pins) break;
-        for (int i = 0; i < wcount; i++) {
-            widget_t *w = &wg[i]; int nid = wstart + i;
-            if (w->type != 4) continue;
-            uint32_t pcaps = param(cad, nid, 0x0C), cfg = hda_cmd(cad, nid, hda_verb_get_config_default(nid));
-            int conn = cfg >> 30, devtype = (cfg >> 20) & 0xF;
-            if (!(pcaps & (1 << 4))) continue;                        /* not output capable */
-            if (devtype == 4 || devtype == 5 || (w->caps & (1 << 9))) continue;   /* digital */
-            bool preferred = devtype <= 2;
-            if (pass == 0 && (conn == 1 || !preferred)) continue;
-            if (pass == 1 && (conn == 1 || preferred)) continue;
-            if (pass == 2 && conn != 1) continue;
-            plen = 0;
-            if (!find_dac(cad, nid, 0)) continue;
-            int d = path[plen - 1], k;
-            for (k = 0; k < ndacs && dacs[k] != d; k++) {}
-            if (k == ndacs && ndacs < 8) dacs[ndacs++] = d;
-            pins++;
-            for (int j = 0; j < plen; j++) amp_unmute(cad, path[j], afg_amp);
-            hda_cmd(cad, nid, hda_verb_set_pin_ctrl(nid, HDA_PIN_OUT_ENABLE | (devtype == 2 ? HDA_PIN_HP_ENABLE : 0)));   /* output enable (+ headphone amp) */
-            if (pcaps & (1 << 16)) hda_cmd(cad, nid, hda_verb_set_eapd(nid, true, false));        /* external amplifier (EAPD) on */
-            diag("pin %d (%s%s) -> DAC %d\n", nid, pin_kind(devtype), conn == 1 ? ", reported unconnected" : "", d);
-            if (hda_npins < MAX_PINS) { hda_pins[hda_npins].nid = nid; hda_pins[hda_npins].devtype = devtype; hda_pins[hda_npins].dac = d; hda_pins[hda_npins].digital = false; hda_npins++; }
+    pin_cand_t cand[32];
+
+    int nc = pin_candidates(cad, false, cand, 32);
+    for (int i = 0; i < nc && hda_npins < MAX_PINS; i++) {
+        plen = 0;
+        if (!find_dac(cad, cand[i].nid, 0)) continue;
+        int d = path[plen - 1], k;
+        for (k = 0; k < ndacs && dacs[k] != d; k++) {}
+        if (k == ndacs) {
+            if (ndacs >= MAX_DACS) continue;
+            dacs[ndacs++] = d;
         }
+        pins++;
+        for (int j = 0; j < plen; j++) amp_unmute(cad, path[j], afg_amp);
+        hda_cmd(cad, cand[i].nid, hda_verb_set_pin_ctrl(cand[i].nid,
+                HDA_PIN_OUT_ENABLE | (cand[i].devtype == 2 ? HDA_PIN_HP_ENABLE : 0)));
+        if (cand[i].eapd) hda_cmd(cad, cand[i].nid, hda_verb_set_eapd(cand[i].nid, true, false));
+        diag("pin %d (%s%s%s) -> DAC %d\n", cand[i].nid, hda_pin_kind(cand[i].devtype),
+             cand[i].unconnected ? ", not connected" : "",
+             cand[i].present_known && !cand[i].present ? ", jack absent" : "", d);
+        hda_pins[hda_npins].nid = cand[i].nid;
+        hda_pins[hda_npins].devtype = cand[i].devtype;
+        hda_pins[hda_npins].dac = d;
+        hda_pins[hda_npins].digital = false;
+        hda_pins[hda_npins].eapd = cand[i].eapd;
+        hda_pins[hda_npins].unconnected = cand[i].unconnected;
+        hda_pins[hda_npins].present_known = cand[i].present_known;
+        hda_pins[hda_npins].present = cand[i].present;
+        hda_npins++;
     }
-    if (!ndacs)   /* no pin path: use the first analog DAC anyway */
+    if (!ndacs)   /* no pin path: use the first analog DAC as a Line out endpoint */
         for (int i = 0; i < wcount; i++)
             if (wg[i].type == 0 && !(wg[i].caps & (1 << 9))) {
                 dacs[ndacs++] = wstart + i;
                 amp_unmute(cad, wstart + i, afg_amp);
+                if (hda_npins < MAX_PINS) {
+                    memset(&hda_pins[hda_npins], 0, sizeof hda_pins[hda_npins]);
+                    hda_pins[hda_npins].nid = 0; hda_pins[hda_npins].devtype = 0;
+                    hda_pins[hda_npins].dac = wstart + i; hda_npins++;
+                }
+                diag("no output pin; DAC %d listed as Line out\n", wstart + i);
                 break;
             }
     /* A display-audio codec (HDMI/DP) has only digital converters and pins. Use
      * one when there is no analog output on this function group: a monitor's
      * speakers or its headphone jack are the output then. */
-    if (!ndacs)
-        for (int i = 0; i < wcount && !ndacs; i++) {
-            widget_t *w = &wg[i]; int nid = wstart + i;
-            if (w->type != 4) continue;
-            uint32_t pcaps = param(cad, nid, 0x0C), cfg = hda_cmd(cad, nid, hda_verb_get_config_default(nid));
-            int devtype = (cfg >> 20) & 0xF;
-            if (!(pcaps & (1 << 4))) continue;
-            if (devtype != 4 && devtype != 5 && !(w->caps & (1 << 9))) continue;
+    if (!ndacs) {
+        nc = pin_candidates(cad, true, cand, 32);
+        for (int i = 0; i < nc && hda_npins < MAX_PINS; i++) {
             plen = 0;
-            if (!find_dac_kind(cad, nid, 0, true)) continue;
+            if (!find_dac_kind(cad, cand[i].nid, 0, true)) continue;
             int d = path[plen - 1], k;
             for (k = 0; k < ndacs && dacs[k] != d; k++) {}
-            if (k == ndacs && ndacs < 8) dacs[ndacs++] = d;
+            if (k == ndacs) {
+                if (ndacs >= MAX_DACS) continue;
+                dacs[ndacs++] = d;
+            }
             pins++;
             digital = true;
             for (int j = 0; j < plen; j++) amp_unmute(cad, path[j], afg_amp);
-            hda_cmd(cad, nid, hda_verb_set_pin_ctrl(nid, HDA_PIN_OUT_ENABLE));                /* output enable */
-            diag("pin %d (%s) -> digital DAC %d\n", nid, pin_kind(devtype), d);
-            if (hda_npins < MAX_PINS) { hda_pins[hda_npins].nid = nid; hda_pins[hda_npins].devtype = devtype; hda_pins[hda_npins].dac = d; hda_pins[hda_npins].digital = true; hda_npins++; }
+            hda_cmd(cad, cand[i].nid, hda_verb_set_pin_ctrl(cand[i].nid, HDA_PIN_OUT_ENABLE));
+            if (cand[i].eapd) hda_cmd(cad, cand[i].nid, hda_verb_set_eapd(cand[i].nid, true, false));
+            diag("pin %d (%s%s) -> digital DAC %d\n", cand[i].nid, hda_pin_kind(cand[i].devtype),
+                 cand[i].unconnected ? ", not connected" : "", d);
+            hda_pins[hda_npins].nid = cand[i].nid;
+            hda_pins[hda_npins].devtype = cand[i].devtype;
+            hda_pins[hda_npins].dac = d;
+            hda_pins[hda_npins].digital = true;
+            hda_pins[hda_npins].eapd = cand[i].eapd;
+            hda_pins[hda_npins].unconnected = cand[i].unconnected;
+            hda_pins[hda_npins].present_known = cand[i].present_known;
+            hda_pins[hda_npins].present = cand[i].present;
+            hda_npins++;
         }
+    }
     if (!ndacs)   /* a display converter with no pin */
         for (int i = 0; i < wcount; i++)
             if (wg[i].type == 0 && (wg[i].caps & (1 << 9))) {
                 dacs[ndacs++] = wstart + i;
                 amp_unmute(cad, wstart + i, afg_amp);
                 digital = true;
+                if (hda_npins < MAX_PINS) {
+                    memset(&hda_pins[hda_npins], 0, sizeof hda_pins[hda_npins]);
+                    hda_pins[hda_npins].nid = 0; hda_pins[hda_npins].devtype = 5;
+                    hda_pins[hda_npins].dac = wstart + i; hda_pins[hda_npins].digital = true; hda_npins++;
+                }
                 break;
             }
     if (digital_out) *digital_out = digital;
@@ -362,6 +437,7 @@ static void hda_digital_start(int cad, bool report)
     for (int k = 0; k < hda_npins; k++) {
         if (!hda_pins[k].digital) continue;
         int pin = hda_pins[k].nid, cvt = hda_pins[k].dac;
+        if (pin == 0) continue;                              /* DAC-only fallback */
         /* Some codecs (Haswell and later, and many GPUs) mute the pin amp
          * again on every stream start: set it back to 0 dB and unmuted. */
         amp_unmute(cad, cvt, afg_out_amp);
@@ -467,31 +543,37 @@ static bool hda_init(pci_dev_t *p) {
      * function groups. Try every codec present and every audio function group
      * in it, and use the first that has an analog output converter: the first
      * codec is not necessarily the one the speakers are on. */
-    int cad = -1, afg = 0, dacs[8], ndacs = 0, pins = 0;
+    int cad = -1, afg = 0, dacs[MAX_DACS], ndacs = 0, pins = 0;
     bool chosen_digital = false;
     uint32_t vid = 0;
     bool queried = false;
     /* Prefer an analog output on any codec/function group; accept an HDMI/DP
-     * converter only when the whole controller has no analog codec. */
+     * converter only when the whole controller has no analog codec. Within a
+     * direction, prefer a function group with real pins over a DAC-only
+     * fallback so a second codec/function group with a Line out is not hidden. */
     for (int want_digital = 0; want_digital < 2 && !ndacs; want_digital++) {
-        for (int c = 0; c < 15 && !ndacs; c++) {
-            if (!(codecs & (1 << c))) continue;
-            uint32_t v = param(c, 0, 0x00);
-            if (!queried) {
-                queried = true;
-                if (v == 0xFFFFFFFF || !v) {                 /* rings answer nonsense: immediate commands */
-                    R8(0x4C) = 0; R8(0x5C) = 0; use_immediate = true; hda_dead = false;
-                    v = param(c, 0, 0x00);
+        for (int need_pins = 1; need_pins >= 0 && !ndacs; need_pins--) {
+            for (int c = 0; c < 15 && !ndacs; c++) {
+                if (!(codecs & (1 << c))) continue;
+                uint32_t v = param(c, 0, 0x00);
+                if (!queried) {
+                    queried = true;
+                    if (v == 0xFFFFFFFF || !v) {             /* rings answer nonsense: immediate commands */
+                        R8(0x4C) = 0; R8(0x5C) = 0; use_immediate = true; hda_dead = false;
+                        v = param(c, 0, 0x00);
+                    }
                 }
-            }
-            if (hda_dead || !v || v == 0xFFFFFFFF) continue;
-            if (!want_digital) diag("codec %d: %08x, %s commands\n", c, v, use_immediate ? "immediate" : "CORB/RIRB");
-            uint32_t sub = param(c, 0, 0x04);
-            for (int n = (sub >> 16) & 0xFF, k = 0; k < (int)(sub & 0xFF); k++, n++) {
-                if ((param(c, n, 0x05) & 0xFF) != 1) continue;   /* audio function group */
-                bool digital = false;
-                int nd = route_out(c, n, dacs, &pins, &digital);
-                if (nd && digital == (want_digital != 0)) { ndacs = nd; cad = c; afg = n; vid = v; chosen_digital = digital; break; }
+                if (hda_dead || !v || v == 0xFFFFFFFF) continue;
+                if (!want_digital && !need_pins) diag("codec %d: %08x, %s commands\n", c, v, use_immediate ? "immediate" : "CORB/RIRB");
+                uint32_t sub = param(c, 0, 0x04);
+                for (int n = (sub >> 16) & 0xFF, k = 0; k < (int)(sub & 0xFF); k++, n++) {
+                    if ((param(c, n, 0x05) & 0xFF) != 1) continue;   /* audio function group */
+                    bool digital = false;
+                    int nd = route_out(c, n, dacs, &pins, &digital);
+                    if (nd && digital == (want_digital != 0) && (!need_pins || pins > 0)) {
+                        ndacs = nd; cad = c; afg = n; vid = v; chosen_digital = digital; break;
+                    }
+                }
             }
         }
     }
@@ -514,11 +596,11 @@ static bool hda_init(pci_dev_t *p) {
     if ((vid >> 16) == 0x10de) klog("hda: NVIDIA display audio codec %08x", vid);
 
     /* output stream 1 -> every DAC used */
-    hda_ndacs = MIN(ndacs, 8); hda_afg = afg; hda_digital = chosen_digital;
+    hda_ndacs = MIN(ndacs, MAX_DACS); hda_afg = afg; hda_digital = chosen_digital;
     for (int k = 0; k < hda_ndacs; k++) hda_dacs[k] = dacs[k];
-    for (int k = 0; k < ndacs; k++) {
+    for (int k = 0; k < hda_ndacs; k++) {
         hda_cmd(cad, dacs[k], hda_verb_set_conv_stream(dacs[k], 1, 0));         /* stream 1, channel 0 */
-        hda_cmd(cad, dacs[k], HDA_VERB_STD(HDA_VERB_SET_CONVERTER_FORMAT, 0x0011));          /* 48 kHz, 16-bit, 2 channels */
+        hda_cmd(cad, dacs[k], HDA_VERB_EXT(0x2, 0x0011));          /* 48 kHz, 16-bit, 2 channels */
     }
     uint16_t gcap = R16(0x00);
     int iss = (gcap >> 8) & 0xF, oss = (gcap >> 12) & 0xF;
@@ -532,6 +614,7 @@ static bool hda_init(pci_dev_t *p) {
     R32(0x74) = 0; R32(0x70) = (uint32_t)(uintptr_t)posbuf | 1;   /* DMA position buffer on */
     hda_stream_start(0x0011);
     if (chosen_digital) hda_digital_start(cad, true);
+    else hda_apply_pin_selection(hda_npins ? hda_pins[0].nid : -1);
     /* is the DMA engine moving? */
     uint32_t l0 = R32(sd + 0x04), p0 = posbuf[sd_index * 2];
     sleep_ms(40);
@@ -540,7 +623,7 @@ static bool hda_init(pci_dev_t *p) {
     diag("start: LPIB %x -> %x, position buffer %x -> %x\n", l0, l1, p0, p1);
     diag("output stream %d (registers at 0x%x), DMA %s\n", iss + 1, sd, moving ? "running" : "NOT moving");
     snprintf(devname, sizeof devname, "%s (%s, %04x:%04x, codec %08x)", chosen_digital ? "HDMI/DP audio" : "High Definition Audio", hda_vendor(vid), p->vendor, p->device, vid);
-    klog("hda: %s, %d DAC(s), %d output pin(s)%s, DMA %s", devname, ndacs, pins, use_immediate ? ", immediate commands" : "", moving ? "running" : "not moving");
+    klog("hda: %s, %d DAC(s), %d output pin(s)%s, DMA %s", devname, hda_ndacs, hda_npins, use_immediate ? ", immediate commands" : "", moving ? "running" : "not moving");
     return true;
 }
 /* Where is the stream? Two sources: the link position register (LPIB) and the
@@ -1299,14 +1382,28 @@ static void vhda_stop(void)
 
 static const char *pin_label(int devtype, bool digital)
 {
-    if (digital) return "HDMI/DP output";
-    switch (devtype & 15) {
-    case 0: return "Line output";
-    case 1: return "Speakers";
-    case 2: return "Headphones";
-    case 4: return "S/PDIF output";
-    case 5: return "Digital output";
-    default: return pin_kind(devtype);
+    return hda_pin_label(devtype, digital);
+}
+static void pin_full_label(char *out, size_t cap, int devtype, bool digital, bool unconnected)
+{
+    snprintf(out, cap, "%s%s", pin_label(devtype, digital), unconnected ? " (not connected)" : "");
+}
+static void hda_apply_pin_selection(int selected_nid)
+{
+    for (int i = 0; i < hda_npins; i++) {
+        int nid = hda_pins[i].nid;
+        if (nid == 0) continue;
+        bool sel = nid == selected_nid;
+        uint8_t ctrl = sel
+            ? (uint8_t)(HDA_PIN_OUT_ENABLE | (hda_pins[i].devtype == 2 ? HDA_PIN_HP_ENABLE : 0))
+            : 0;
+        hda_cmd(hda_cad, nid, hda_verb_set_pin_ctrl(nid, ctrl));
+        if (sel) {
+            amp_unmute(hda_cad, nid, afg_out_amp);
+            amp_unmute(hda_cad, hda_pins[i].dac, afg_out_amp);
+            if (hda_pins[i].eapd) hda_cmd(hda_cad, nid, hda_verb_set_eapd(nid, true, false));
+            if (hda_pins[i].digital) hda_digital_start(hda_cad, false);
+        }
     }
 }
 static void ep_add(const char *name, int kind, int pin, int devtype)
@@ -1321,23 +1418,29 @@ static void ep_add(const char *name, int kind, int pin, int devtype)
 /* ---- USB audio state (kept above the endpoint helpers) ---- */
 static bool usb_card;
 static int usb_card_rate;
-static char usb_card_name[64];
+static char usb_card_name[80];
 static bool usb_seen;                         /* a USB audio device was found but cannot play yet */
-static char usb_seen_name[64];
+static char usb_seen_name[80];
 static int dev_other;                         /* the card USB audio took over from */
 static int other_rate;
-static char other_name[64];
+static char other_name[80];
+static char audio_want_key[24];               /* saved device key, re-applied on hotplug */
 
 static void eps_build(void)
 {
     neps = 0;
     if (dev == DEV_USB) ep_add(devname, EP_USB, 0, 0);
-    if (dev == DEV_HDA || (dev == DEV_USB && card_found))
-        for (int i = 0; i < hda_npins; i++)
-            ep_add(pin_label(hda_pins[i].devtype, hda_pins[i].digital), EP_HDA, hda_pins[i].nid, hda_pins[i].devtype);
+    if (dev == DEV_HDA || (dev == DEV_USB && card_found)) {
+        for (int i = 0; i < hda_npins; i++) {
+            char label[80];
+            pin_full_label(label, sizeof label, hda_pins[i].devtype,
+                           hda_pins[i].digital, hda_pins[i].unconnected);
+            ep_add(label, EP_HDA, hda_pins[i].nid, hda_pins[i].devtype);
+        }
+    }
     if (dev == DEV_USB) {
         if (vhda.on) {
-            ep_add("Line output (virtual)", EP_VJACK, 3, 0);
+            ep_add("Line out (virtual)", EP_VJACK, 3, 0);
             ep_add("Speakers (virtual)", EP_VJACK, 4, 1);
             ep_add("Headphones (virtual)", EP_VJACK, 5, 2);
         }
@@ -1346,16 +1449,22 @@ static void eps_build(void)
     }
     if (usb_card && dev != DEV_USB && usb_card_name[0]) ep_add(usb_card_name, EP_USB, 0, 0);
     else if (usb_seen && dev != DEV_USB && usb_seen_name[0]) ep_add(usb_seen_name, EP_USB_IDLE, 0, 0);
-    if (!neps) ep_add(devname, EP_CARD, 0, 0);
+    if (!neps && dev != DEV_NONE) ep_add(devname, EP_CARD, 0, 0);
     if (ep_sel < 0 || ep_sel >= neps) ep_sel = 0;
 }
 int audio_device_count(void) { return neps; }
 const char *audio_device_entry(int i) { return i >= 0 && i < neps ? eps[i].name : ""; }
 int audio_device_active(void) { return ep_sel < neps ? ep_sel : 0; }
+static int ep_find(int kind, int pin)
+{
+    for (int i = 0; i < neps; i++)
+        if (eps[i].kind == kind && (pin < 0 || eps[i].pin == pin)) return i;
+    return -1;
+}
 void audio_device_select(int i)
 {
     if (i < 0 || i >= neps) return;
-    int kind = eps[i].kind;
+    int kind = eps[i].kind, pin = eps[i].pin;
     if (kind == EP_USB_IDLE) {                 /* found but not playing: ask the USB task to try */
         usb_audio_retry();
         klog("audio: trying the USB audio device again");
@@ -1367,11 +1476,16 @@ void audio_device_select(int i)
         out_rate = usb_card_rate;
         strlcpy(devname, usb_card_name, sizeof devname);
         timer_tick_hook = NULL;
+        if (card_found) hda_apply_pin_selection(-1);
         eps_build();
+        int ni = ep_find(EP_USB, -1);
+        ep_sel = ni >= 0 ? ni : 0;
+        strlcpy(audio_want_key, audio_device_key(), sizeof audio_want_key);
         klog("audio: output switched to %s", devname);
         return;
     }
     if (kind != EP_USB && dev == DEV_USB && dev_other) {
+        int want_kind = kind, want_pin = pin;
         dev = dev_other;
         out_rate = other_rate;
         strlcpy(devname, other_name, sizeof devname);
@@ -1379,15 +1493,25 @@ void audio_device_select(int i)
         timer_tick_hook = audio_tick;
         dev_other = 0;
         eps_build();
+        int ni = ep_find(want_kind, want_pin);
+        if (ni < 0) ni = 0;
+        ep_sel = ni;
+        if (dev == DEV_HDA) {
+            if (eps[ni].kind == EP_HDA) hda_apply_pin_selection(eps[ni].pin);
+            else hda_apply_pin_selection(-1);
+        }
+        if (vhda.on && eps[ni].kind == EP_VJACK) vhda.pin = eps[ni].pin;
+        strlcpy(audio_want_key, audio_device_key(), sizeof audio_want_key);
         klog("audio: output switched back to %s", devname);
         return;
     }
     ep_sel = i;
-    if (dev == DEV_HDA)
-        for (int k = 0; k < neps; k++)
-            if (eps[k].kind == EP_HDA)
-                hda_cmd(hda_cad, eps[k].pin, hda_verb_set_pin_ctrl(eps[k].pin, k == i ? (HDA_PIN_OUT_ENABLE | (eps[k].devtype == 2 ? HDA_PIN_HP_ENABLE : 0)) : 0));
-    if (vhda.on && kind == EP_VJACK) vhda.pin = eps[i].pin;
+    if (dev == DEV_HDA) {
+        if (kind == EP_HDA) hda_apply_pin_selection(pin);
+        else hda_apply_pin_selection(-1);
+    }
+    if (vhda.on && kind == EP_VJACK) vhda.pin = pin;
+    strlcpy(audio_want_key, audio_device_key(), sizeof audio_want_key);
     klog("audio: playback device is %s", eps[i].name);
 }
 
@@ -1403,7 +1527,15 @@ void audio_usb_ready(int rate, const char *name)
     usb_seen = false;
     usb_card_rate = rate;
     strlcpy(usb_card_name, name, sizeof usb_card_name);
-    if (dev == DEV_HDA) { klog("audio: USB audio available; HD Audio stays the output"); eps_build(); return; }
+    if (dev == DEV_HDA) {
+        klog("audio: USB audio available; HD Audio stays the output");
+        eps_build();
+        if (audio_want_key[0] && !strcmp(audio_want_key, "usb")) {
+            int ni = ep_find(EP_USB, -1);
+            if (ni >= 0) audio_device_select(ni);
+        }
+        return;
+    }
     if (dev == DEV_USB) {                     /* the stream started again in another format */
         out_rate = rate;
         strlcpy(devname, name, sizeof devname);
@@ -1428,6 +1560,8 @@ void audio_usb_gone(void)
 {
     usb_card = false;
     usb_seen = false;
+    usb_card_name[0] = 0;
+    usb_seen_name[0] = 0;
     if (dev == DEV_USB) {
         if (dev_other) {
             dev = dev_other;
@@ -1435,8 +1569,12 @@ void audio_usb_gone(void)
             strlcpy(devname, other_name, sizeof devname);
             uint32_t f = irq_save(); refill(); irq_restore(f);
             timer_tick_hook = audio_tick;
-            klog("audio: output is back to %s", devname);
             dev_other = 0;
+            if (dev == DEV_HDA) {
+                ep_sel = 0;
+                hda_apply_pin_selection(hda_npins ? hda_pins[0].nid : -1);
+            }
+            klog("audio: output is back to %s", devname);
         } else {
             dev = DEV_NONE;
             strlcpy(devname, "No sound device", sizeof devname);
@@ -1614,7 +1752,7 @@ const char *audio_summary(void)
 /* what the driver found and whether the card is really playing (for the "sndinfo" command) */
 static int put_devices(char *buf, int cap, int off)
 {
-    if (neps <= 1) return off;
+    if (neps <= 0) return off;
     off += snprintf(buf + off, cap - off, "Playback devices (%d):\n", neps);
     for (int i = 0; i < neps && off + 80 < cap; i++)
         off += snprintf(buf + off, cap - off, "  %c %s%s\n", i == ep_sel ? '*' : ' ', eps[i].name, i == ep_sel ? "  (selected)" : "");
@@ -1692,6 +1830,7 @@ const char *audio_controller_name(void) {
     case DEV_VIA: return "VIA AC'97";
     case DEV_CMI: return "C-Media";
     case DEV_VIRTIO: return "VirtIO Sound";
+    case DEV_USB: return "USB audio";
     default: return "";
     }
 }
@@ -1885,7 +2024,7 @@ static void hda_set_format(int rate, int bits)
     uint16_t fmt = hda_fmt_word(r, b);
     R8(sd) &= ~2;
     for (int i = 0; i < 1000 && (R8(sd) & 2); i++) spin(1);
-    for (int k = 0; k < hda_ndacs; k++) hda_cmd(hda_cad, hda_dacs[k], HDA_VERB_STD(HDA_VERB_SET_CONVERTER_FORMAT, fmt));
+    for (int k = 0; k < hda_ndacs; k++) hda_cmd(hda_cad, hda_dacs[k], HDA_VERB_EXT(0x2, fmt));
     ring_bps = b == 8 ? 1 : b == 16 ? 2 : 4;
     memset(ring, ring_bps == 1 ? 0x80 : 0, RING_ALLOC);
     next_fill = 0; last_cur = -1; est_set = false; last_lp = last_pb = ~0u;
@@ -1952,7 +2091,9 @@ const char *audio_device_key(void)
 }
 void audio_device_select_key(const char *key)
 {
-    if (!key || !key[0] || !neps) return;
+    if (!key || !key[0]) return;
+    strlcpy(audio_want_key, key, sizeof audio_want_key);
+    if (!neps) return;
     for (int i = 0; i < neps; i++) {
         bool m = false;
         switch (eps[i].kind) {
@@ -1962,6 +2103,6 @@ void audio_device_select_key(const char *key)
         case EP_VJACK: m = !strncmp(key, "jack:", 5) && atoi(key + 5) == eps[i].pin; break;
         default: m = !strcmp(key, "card"); break;
         }
-        if (m) { if (i != audio_device_active() || (eps[i].kind == EP_USB) != (dev == DEV_USB)) audio_device_select(i); return; }
+        if (m) { audio_device_select(i); return; }
     }
 }

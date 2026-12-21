@@ -1151,8 +1151,8 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
     draw_text(s, FONT_UI, ox + 96, y + 2, "Playback devices:", T.gray_text);
     if (ui_button(w, R(s->w - 118, y, 88, 24), "Scan again")) { audio_rescan(); devmgr_scan(); w->dirty = true; }
     int nd = (audio_present() || audio_usb_problem()[0]) ? audio_device_count() : 0;
-    if (nd > 12) nd = 12;
-    const char *items[12];
+    if (nd > 16) nd = 16;
+    const char *items[16];
     for (int i = 0; i < nd; i++) items[i] = audio_device_entry(i);
     int ih = font_height(FONT_UI) + 4, scroll = 0, sel = audio_device_active();
     rect_t lr = R(ox + 96, y + 28, s->w - ox - 130, nd * ih + 4);

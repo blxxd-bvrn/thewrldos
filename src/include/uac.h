@@ -39,7 +39,19 @@ typedef struct {
     bool pcm8;              /* 8-bit samples are unsigned (PCM8), not signed PCM */
     int version;            /* USB Audio class: UAC_VER_1, UAC_VER_2 or UAC_VER_3 */
     int vfrom;              /* how it was detected: UAC_FROM_* */
+    int clock_sel;          /* class 2: clock selector entity on the path, 0 if none */
+    int clock_npins;        /* number of inputs of that selector (0..8) */
+    int clock_src[8];       /* clock source id reached from selector input 1..n */
 } uac_fmt_t;
+
+static inline const char *uac_version_name(int v)
+{
+    return v == UAC_VER_3 ? "3.0" : v == UAC_VER_2 ? "2.0" : "1.0";
+}
+static inline const char *uac_version_source_name(int f)
+{
+    return f == UAC_FROM_PROTOCOL ? "protocol" : f == UAC_FROM_HEADER ? "header" : "descriptor";
+}
 
 /* A Feature Unit control on the playback path. The device is often left muted
  * or at minimum gain after enumeration, so the driver sets every one of these

@@ -254,16 +254,20 @@ static uint8_t *read_config(usb_hcd_t *h, int addr, bool low, int index, int *le
     return cfg;
 }
 
-/* Does this configuration offer a class 2 playback stream the mixer can use?
- * A device that hides its modern stream in a second configuration is found here. */
-static bool cfg_has_class2(const uint8_t *cfg, int len)
+/* How useful a configuration's playback stream is: 2 for class 2 (preferred),
+ * 1 for a playable class 1 stream, 0 for none. A device that hides its modern
+ * stream, or any playable stream, in a later configuration is found here. */
+static int cfg_audio_score(const uint8_t *cfg, int len)
 {
     uac_fmt_t f;
-    return uac_parse(cfg, len, &f) && f.version == UAC_VER_2 && f.class2;
+    if (!uac_parse(cfg, len, &f)) return 0;
+    if (f.version == UAC_VER_2 && f.class2) return 2;
+    if (f.version == UAC_VER_1 || f.version == UAC_VER_2) return 1;
+    return 0;
 }
 
 /* devices that answered but have no class driver here, for the device manager */
-static struct { char where[24]; uint16_t vendor, product; uint8_t cls, sub, proto; bool used; } nodrv[8];
+static struct { char where[24]; uint16_t vendor, product; uint8_t cls, sub, proto; bool used; } nodrv[16];
 static void nodrv_clear(const char *where) { for (unsigned i = 0; i < ARRAY_LEN(nodrv); i++) if (nodrv[i].used && !strcmp(nodrv[i].where, where)) nodrv[i].used = false; }
 static void nodrv_set(const char *where, const uint8_t *dev) {
     nodrv_clear(where);
@@ -723,6 +727,8 @@ static int hid_attach(const usb_dev_t *tmpl, const hid_iface_t *hi, const char *
     usb_dev_t *d = kzalloc(sizeof *d);
     if (!d) return 0;
     *d = *tmpl;
+    d->name[0] = 0;                              /* a HID node never inherits the audio name */
+    d->audio_ok = false; d->audio_why[0] = 0;
     d->id = next_id++;
     d->cls = 3; d->subcls = hi->subcls; d->proto = hi->proto;
     d->iface = hi->num; d->ep_int = hi->ep; d->maxpkt_int = hi->maxpkt ? hi->maxpkt : 8;
@@ -815,19 +821,21 @@ static bool device_attach(usb_hcd_t *h, int addr, bool low, const uint8_t *dev, 
     if (!cfgval) cfgval = 1;
     int ncfg = dev[17] ? dev[17] : 1;
     if (ncfg > 8) ncfg = 8;
-    if (ncfg > 1 && !cfg_has_class2(cfg, total)) {
+    int best_cfg = cfg_audio_score(cfg, total);
+    if (ncfg > 1 && best_cfg < 2) {
         for (int ci = 1; ci < ncfg; ci++) {
             int clen = 0; uint8_t cval = 0;
             uint8_t *c = read_config(h, addr, low, ci, &clen, &cval);
             if (!c) continue;
-            if (cfg_has_class2(c, clen)) {
-                klog("usb: %04x:%04x at address %d: %d configurations; configuration %d has the class 2 stream",
-                     d->vendor, d->product, addr, ncfg, ci);
+            int sc = cfg_audio_score(c, clen);
+            if (sc > best_cfg) {
+                klog("usb: %04x:%04x at address %d: %d configurations; configuration %d has the %s playback stream",
+                     d->vendor, d->product, addr, ncfg, ci, sc == 2 ? "class 2" : "class 1");
                 kfree(cfg);
                 cfg = c; total = clen; cfgval = cval ? cval : 1;
-                break;
-            }
-            kfree(c);
+                best_cfg = sc;
+                if (sc == 2) break;
+            } else kfree(c);
         }
     }
     int iface = 0;

@@ -59,7 +59,9 @@ struct usb_dev {
     bool acted;                                /* a report has moved the pointer or pressed a key */
     int root_port, route;                      /* where it sits, for xHCI's slot context */
     int id;
-    char name[40];
+    char name[64];
+    bool audio_ok;                             /* USB audio stream is playing */
+    char audio_why[112];                       /* why a USB audio device is not playing */
     usb_dev_t *next;
 };
 
@@ -148,7 +150,7 @@ int usb_csw_check(const uint8_t *csw, int n, uint32_t tag);      /* 0 passed, -2
 bool usb_read_capacity(const uint8_t cap[8], uint32_t *blocks, uint32_t *bsize);   /* false: a block size we cannot use */
 void usb_inquiry_model(const uint8_t inq[36], char *out, int cap);
 
-/* usb audio: a UAC1 playback device, found while a configuration is parsed */
+/* usb audio: a UAC1/UAC2 playback device, found while a configuration is parsed */
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len);
 void usb_audio_detach(usb_dev_t *d);
 void usb_audio_poll(void);                       /* send and reap isochronous packets */

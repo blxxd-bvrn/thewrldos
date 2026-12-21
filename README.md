@@ -803,7 +803,7 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
     descriptors (with damaged ones among them): the same formats, decoded reports, interfaces,
     endpoints and audio formats, with no panics; each read is checked against the buffer
     (the old C read a third byte from two-byte descriptors). `make check-hid` and `make check-audio` now run against the Rust
-    code. A USB keyboard, mouse and memory stick on xHCI and EHCI were found the same way, and
+    code, and `make check-hda` checks the HDA routing/verb helpers. A USB keyboard, mouse and memory stick on xHCI and EHCI were found the same way, and
     the keyboard and mouse worked, in both editions with the old and new kernels.
   - **Direct3D shader bytecode (`rust/src/dxbc.rs` and `rust/src/dxil.rs`, were
     `src/win32/dxbc.c` and `dxil.c`):** the DXBC container and its signatures, Shader Model
@@ -1117,31 +1117,40 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       so they are untested on real hardware.
     - **USB audio (class 1 and 2):** the audio control and streaming interfaces are read from the
       configuration, the streaming alternate setting is selected, the sample rate is set (from the
-      format descriptor's list in class 1, on the clock source entity in class 2), and the
-      isochronous OUT endpoint is kept fed with one packet per service interval (1 ms on a
-      full-speed bus, 125 us on a high-speed one). The playback path's feature units are unmuted
-      and set to 0 dB, clamped to the range each unit reports, and the packet's frame count keeps
-      a fractional remainder so 44.1 kHz does not drift. The class is detected from the streaming
-      interface's `bInterfaceProtocol` (0x00 class 1, 0x20 class 2, 0x30 class 3), cross-checked
-      against the control header's `bcdADC` and the class-specific descriptor lengths, so firmware
-      that reports the wrong protocol is still read correctly; a stream that does not parse as the
-      class its interface shows is tried as the other class before it is given up on, and a class 2
-      stream that advertises only float or mu-law data is left to a PCM one. Class 3 is detected and
-      listed but not played. When a device offers both classes the class 2 stream is chosen, even
-      when it lives in a separate configuration (the device is switched to that one). The playback
-      device is named `USB Audio 2.0 via protocol` (or `via header`/`via descriptor`) or
-      `USB Audio 1.0` accordingly. HD Audio is the default output; while it is present the USB device stays in the
-      Sound playback list, and picking it switches the mixer over (HD Audio is kept for switching
-      back). When no HD Audio controller is present, a USB audio device becomes the output when it
-      is plugged in, and the card it took over from comes back when it is unplugged. When no audio
-      controller is on the PCI bus at all, the mixer also presents a software HDA controller (one
-      codec, an audio function group, a DAC and a speaker pin) whose stream is fed into the USB
-      device's packets, so the system keeps an HDA playback path even without HDA hardware.
-      The Sound page lists every playback endpoint the controller reports - line output, speakers,
-      headphones, S/PDIF or HDMI/DP output - next to the USB device. Picking a pin switches that
-      card's output enable; the software controller's virtual jacks play through the USB device.
+      format descriptor's list in class 1, on the clock source entity in class 2, including the
+      current input of a clock selector), and the isochronous OUT endpoint is kept fed with one
+      packet per service interval (1 ms on a full-speed bus, 125 us on a high-speed one). The
+      playback path's feature units are unmuted and set to 0 dB, clamped to the range each unit
+      reports, and the packet's frame count keeps a fractional remainder so 44.1 kHz does not drift.
+      The class is detected from the streaming interface's `bInterfaceProtocol` (0x00 class 1,
+      0x20 class 2, 0x30 class 3), cross-checked against the control header's `bcdADC` and the
+      class-specific descriptor lengths, so firmware that reports the wrong protocol is still read
+      correctly; a stream that does not parse as the class its interface shows is tried as the
+      other class before it is given up on, and a class 2 stream that advertises only float or
+      mu-law data is left to a PCM one. Class 3 is detected and listed but not played. When a device
+      offers both classes the class 2 stream is chosen, even when it lives in a separate
+      configuration (the device is switched to that one); any playable stream in a later
+      configuration is also found. The playback device is named `USB Audio 2.0 via protocol` (or
+      `via header`/`via descriptor`) or `USB Audio 1.0` accordingly, and that name is also used in
+      Device Manager and the Sound page's detected-hardware list. A device that cannot play is
+      still listed with its class name and the reason. HD Audio is the default output; while it is
+      present the USB device stays in the Sound playback list, and picking it switches the mixer
+      over (HD Audio is kept for switching back). When no HD Audio controller is present, a USB
+      audio device becomes the output when it is plugged in, and the card it took over from comes
+      back when it is unplugged. When no audio controller is on the PCI bus at all, the mixer also
+      presents a software HDA controller (one codec, an audio function group, a DAC and a speaker
+      pin) whose stream is fed into the USB device's packets, so the system keeps an HDA playback
+      path even without HDA hardware. USB isochronous playback needs an xHCI controller; a device
+      on EHCI/OHCI/UHCI is listed with that reason.
+      The Sound page lists every playback endpoint the controller reports - **Line out**,
+      Speakers, Headphones, S/PDIF or HDMI/DP output - next to the USB device. Line out is always
+      kept even when a codec's config default marks the jack unconnected; connection-list ranges,
+      live jack presence and selector routing are handled, and picking a pin switches that card's
+      output enable and amplifier state. The software controller's virtual jacks play through the
+      USB device.
     - The log-on screen names the sound device it found, or the audio controllers it could not
-      use and why (`check-audio` checks the descriptor parser on the build machine).
+      use and why (`check-audio` checks the descriptor parser and `check-hda` the HDA routing and
+      verb helpers on the build machine).
     - Output is 48 kHz 16-bit stereo by default (44.1 kHz on the ES1370, Sound Blaster 16, and a
       USB device that cannot do 48), fed by a ring of DMA buffers refilled from the timer
       interrupt. USB audio is paced by its own packets instead of a card position.

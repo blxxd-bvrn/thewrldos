@@ -123,7 +123,7 @@ typedef struct xdev {
         bool ever_done;        /* the endpoint has completed a transfer */
         int idle;              /* polls since it was armed, while it never has */
         uint8_t *ibuf;         /* this endpoint's own report buffer, one packet long */
-    } ep[16];
+    } ep[32];                  /* indexed by DCI: ep*2 + direction (IN=1) */
     int max_dci;
     struct xdev *next;
 } xdev_t;
@@ -142,8 +142,8 @@ typedef struct {
     xdev_t *devs, *pending;
     uint8_t port_speed[32];
     /* events that were popped while looking for someone else's completion */
-    uint64_t pendp[64];
-    uint32_t pends[64], pendc[64];
+    uint64_t pendp[256];
+    uint32_t pends[256], pendc[256];
     int npend;
 } xhci_t;
 
@@ -220,7 +220,7 @@ static void pend_drop(xhci_t *x, int i)
 }
 static void pend_put(xhci_t *x, uint64_t p, uint32_t s, uint32_t c)
 {
-    if (x->npend >= 64) pend_drop(x, 0);                      /* the oldest is the least likely to be wanted */
+    if (x->npend >= 256) pend_drop(x, 0);                     /* the oldest is the least likely to be wanted */
     x->pendp[x->npend] = p; x->pends[x->npend] = s; x->pendc[x->npend] = c;
     x->npend++;
 }
@@ -376,8 +376,8 @@ static int xhci_address(xhci_t *x, xdev_t *d, int addr, bool bsr, int maxpkt)
 static int xhci_configure(xhci_t *x, xdev_t *d, int epnum, bool in, int maxpkt, int eptype)
 {
     int dci = epnum * 2 + (in ? 1 : 0);
-    ring_init(&d->ep[epnum].ring, 32, true);
-    if (!d->ep[epnum].ring.n) return -1;
+    ring_init(&d->ep[dci].ring, 32, true);
+    if (!d->ep[dci].ring.n) return -1;
     /* the input control context, the slot context, and one per endpoint up to
      * this one: endpoint 15 uses context 32 */
     uint32_t *inctx = ctx_alloc(x, dci + 2);
@@ -385,7 +385,7 @@ static int xhci_configure(xhci_t *x, xdev_t *d, int epnum, bool in, int maxpkt, 
     inctx[1] = 0x1 | (1u << dci);
     int entries = d->max_dci > dci ? d->max_dci : dci;
     fill_slot(x, ictx_slot(x, inctx), d, entries, d->hw_addr ? d->hw_addr : d->slot);
-    fill_ep(x, ictx_ep(x, inctx, dci), eptype, ring_dequeue(&d->ep[epnum].ring), maxpkt, 6,
+    fill_ep(x, ictx_ep(x, inctx, dci), eptype, ring_dequeue(&d->ep[dci].ring), maxpkt, 6,
             eptype == EP_INT_IN || eptype == EP_ISOCH_OUT ? maxpkt : 0,
             eptype == EP_ISOCH_OUT ? 0 : 3);
     uint32_t code = 0;
@@ -393,15 +393,15 @@ static int xhci_configure(xhci_t *x, xdev_t *d, int epnum, bool in, int maxpkt, 
     kfree_aligned(inctx);
     if (r < 0) { klog("xhci: configure endpoint %d failed (code %u)", epnum, code); usb_diag("xHCI cfg ep %d code %u", epnum, code); return -1; }
     d->max_dci = entries;
-    if (!d->ep[epnum].ibuf) {
+    if (!d->ep[dci].ibuf) {
         int sz = maxpkt > 0 ? maxpkt : 8;
         if (sz > 4096) sz = 4096;
-        d->ep[epnum].ibuf = kmalloc((size_t)sz);
-        if (!d->ep[epnum].ibuf) return -1;
+        d->ep[dci].ibuf = kmalloc((size_t)sz);
+        if (!d->ep[dci].ibuf) return -1;
     }
-    d->ep[epnum].configured = true;
-    d->ep[epnum].maxpkt = maxpkt;
-    d->ep[epnum].dci = dci;
+    d->ep[dci].configured = true;
+    d->ep[dci].maxpkt = maxpkt;
+    d->ep[dci].dci = dci;
     return 0;
 }
 
@@ -418,29 +418,37 @@ static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interva
     xhci_t *x = h->priv;
     xdev_t *d = dev_by_addr(x, addr);
     if (!d || !ep || ep > 15) return -1;
-    if (esit <= 0 || esit > maxpkt) esit = maxpkt;   /* payload per interval, not the pipe max */
+    if (esit <= 0) esit = maxpkt;
     int dci = ep * 2;                                    /* OUT */
+    /* Max ESIT payload is per service interval. On a high-speed or faster bus
+     * the interval can span several microframes, each up to maxpkt bytes. */
+    int cap = maxpkt;
+    if (d->speed >= 3) {
+        int exp = interval_exp > 4 ? 4 : interval_exp;
+        cap = maxpkt << exp;
+    }
+    if (esit > cap) esit = cap;
     /* Opened again (a new alternate setting or format): drop the endpoint and
      * add it back in the same command, with a fresh ring, as Linux does when an
      * interface changes its alternate setting. */
-    bool again = d->ep[ep].configured && d->ep[ep].dci == dci;
+    bool again = d->ep[dci].configured && d->ep[dci].dci == dci;
     if (again) {
         /* stop it first, so the controller lets go of the old ring before the drop */
         xhci_cmd(x, d->slot, 0, 0, TRB_STOP_EP, (uint32_t)dci << 16, NULL, NULL);
         pend_purge(x, d->slot, dci);
-        if (d->ep[ep].ring.trb) kfree_aligned(d->ep[ep].ring.trb);
-        d->ep[ep].ring.trb = NULL;
-        d->ep[ep].configured = false;
+        if (d->ep[dci].ring.trb) kfree_aligned(d->ep[dci].ring.trb);
+        d->ep[dci].ring.trb = NULL;
+        d->ep[dci].configured = false;
     }
-    ring_init(&d->ep[ep].ring, 128, true);
-    if (!d->ep[ep].ring.n) return -1;
+    ring_init(&d->ep[dci].ring, 128, true);
+    if (!d->ep[dci].ring.n) return -1;
     uint32_t *inctx = ctx_alloc(x, dci + 2);
     if (!inctx) return -1;
     if (again) inctx[0] = 1u << dci;                     /* drop flags */
     inctx[1] = 0x1 | (1u << dci);
     int entries = d->max_dci > dci ? d->max_dci : dci;
     fill_slot(x, ictx_slot(x, inctx), d, entries, d->hw_addr ? d->hw_addr : d->slot);
-    fill_ep(x, ictx_ep(x, inctx, dci), EP_ISOCH_OUT, ring_dequeue(&d->ep[ep].ring), maxpkt,
+    fill_ep(x, ictx_ep(x, inctx, dci), EP_ISOCH_OUT, ring_dequeue(&d->ep[dci].ring), maxpkt,
             interval_exp, esit, 0);
     uint32_t code = 0;
     int r = xhci_cmd(x, d->slot, (uint64_t)(uintptr_t)inctx, 0, TRB_CONFIGURE, 0, &code, NULL);
@@ -451,10 +459,10 @@ static int xhci_iso_open(usb_hcd_t *h, int addr, int ep, int maxpkt, int interva
         return -1;
     }
     d->max_dci = entries;
-    d->ep[ep].configured = true;
-    d->ep[ep].maxpkt = maxpkt;
-    d->ep[ep].dci = dci;
-    d->ep[ep].armed = 0;
+    d->ep[dci].configured = true;
+    d->ep[dci].maxpkt = maxpkt;
+    d->ep[dci].dci = dci;
+    d->ep[dci].armed = 0;
     return 0;
 }
 
@@ -462,8 +470,9 @@ static uint64_t xhci_iso_send(usb_hcd_t *h, int addr, int ep, const void *buf, i
 {
     xhci_t *x = h->priv;
     xdev_t *d = dev_by_addr(x, addr);
-    if (!d || !ep || ep > 15 || !d->ep[ep].configured) return 0;
-    uint64_t trb = ring_push(&d->ep[ep].ring, (uint64_t)(uintptr_t)buf, (uint32_t)len,
+    int dci = ep * 2;
+    if (!d || !ep || ep > 15 || !d->ep[dci].configured) return 0;
+    uint64_t trb = ring_push(&d->ep[dci].ring, (uint64_t)(uintptr_t)buf, (uint32_t)len,
                              TRB_ISOCH, TRB_IOC | TRB_SIA);
     if (!trb) return 0;
     ring_doorbell(x, d->slot, ep * 2);
@@ -525,7 +534,7 @@ static int xhci_run_trb(xhci_t *x, xdev_t *d, int epnum, int dci, uint64_t param
                         bool in, int timeout_ms, uint32_t *left)
 {
     (void)in;                                                /* a Normal TRB has no direction bit: the endpoint has it */
-    uint64_t addr = ring_push(&d->ep[epnum].ring, param, status, TRB_NORMAL, TRB_IOC);
+    uint64_t addr = ring_push(&d->ep[dci].ring, param, status, TRB_NORMAL, TRB_IOC);
     if (!addr) return -1;
     ring_doorbell(x, d->slot, dci);
     uint32_t code = 0;
@@ -631,48 +640,48 @@ static int xhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
 static int xhci_poll_in(xhci_t *x, xdev_t *d, int epnum, void *buf, int len)
 {
     int dci = epnum * 2 + 1;
-    if (!d->ep[epnum].ibuf || d->ep[epnum].errors >= 8) return -1;
+    if (!d->ep[dci].ibuf || d->ep[dci].errors >= 8) return -1;
     uint32_t status, control;
-    if (d->ep[epnum].armed && take_event(x, TRB_TRANSFER, d->ep[epnum].armed, &status, &control)) {
+    if (d->ep[dci].armed && take_event(x, TRB_TRANSFER, d->ep[dci].armed, &status, &control)) {
         uint32_t code = TRB_CODE(status);
-        int got = d->ep[epnum].armed_len - (int)(status & TRB_LEN);
-        d->ep[epnum].armed = 0;
+        int got = d->ep[dci].armed_len - (int)(status & TRB_LEN);
+        d->ep[dci].armed = 0;
         if (code != CC_SUCCESS && code != CC_SHORT) {
-            if (!d->ep[epnum].errors++) {
+            if (!d->ep[dci].errors++) {
                 klog("xhci: interrupt endpoint %d on slot %d failed (code %u)", epnum, d->slot, code);
                 usb_diag("xHCI int dev %d ep %d code %u", d->addr, epnum, code);
             }
-            xhci_ep_restart(x, d, dci, &d->ep[epnum].ring, true);
+            xhci_ep_restart(x, d, dci, &d->ep[dci].ring, true);
             if (code == CC_STALL)                            /* CLEAR_FEATURE(ENDPOINT_HALT) */
                 xhci_control(&x->hcd, d->addr, false, 0x02, 1, 0, (uint16_t)(0x80 | epnum), NULL, 0);
             return -1;
         }
-        d->ep[epnum].errors = 0;
-        d->ep[epnum].ever_done = true;
-        d->ep[epnum].idle = 0;
+        d->ep[dci].errors = 0;
+        d->ep[dci].ever_done = true;
+        d->ep[dci].idle = 0;
         if (got < 0) got = 0;
         if (got > len) got = len;
-        if (got) memcpy(buf, d->ep[epnum].ibuf, got);
+        if (got) memcpy(buf, d->ep[dci].ibuf, got);
         return got;
     }
-    if (!d->ep[epnum].armed) {
+    if (!d->ep[dci].armed) {
         /* Always a whole packet: a buffer shorter than what the device sends is
          * a babble error, and that halts the endpoint. */
-        int room = d->ep[epnum].maxpkt;
-        uint64_t trb = ring_push(&d->ep[epnum].ring, (uint64_t)(uintptr_t)d->ep[epnum].ibuf, (uint32_t)room,
+        int room = d->ep[dci].maxpkt;
+        uint64_t trb = ring_push(&d->ep[dci].ring, (uint64_t)(uintptr_t)d->ep[dci].ibuf, (uint32_t)room,
                                  TRB_NORMAL, TRB_IOC);
         if (!trb) return -1;
         ring_doorbell(x, d->slot, dci);
-        d->ep[epnum].armed = trb;
-        d->ep[epnum].armed_len = room;
-        d->ep[epnum].idle = 0;
-    } else if (!d->ep[epnum].ever_done && ++d->ep[epnum].idle > 1000) {
+        d->ep[dci].armed = trb;
+        d->ep[dci].armed_len = room;
+        d->ep[dci].idle = 0;
+    } else if (!d->ep[dci].ever_done && ++d->ep[dci].idle > 1000) {
         /* Armed for eight seconds and never completed once: the controller is
          * not polling this endpoint (or the doorbell was missed). Restart it;
          * the next poll arms it again. */
-        d->ep[epnum].idle = 0;
-        d->ep[epnum].armed = 0;
-        xhci_ep_restart(x, d, dci, &d->ep[epnum].ring, false);
+        d->ep[dci].idle = 0;
+        d->ep[dci].armed = 0;
+        xhci_ep_restart(x, d, dci, &d->ep[dci].ring, false);
     }
     return -2;
 }
@@ -686,14 +695,15 @@ static int xhci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
     if (!d || !ep || ep > 15) return -1;
     if (len > 4096) len = 4096;
     bool poll = timeout_ms <= 100;
-    if (!d->ep[ep].configured) {
+    int dci = ep * 2 + (in ? 1 : 0);
+    if (!d->ep[dci].configured) {
         int eptype = poll ? EP_INT_IN : (in ? EP_BULK_IN : EP_BULK_OUT);
         if (xhci_configure(x, d, ep, in, maxpkt, eptype) < 0) return -1;
     }
     if (poll && in) return xhci_poll_in(x, d, ep, buf, len);
     if (!in) memcpy(x->buf, buf, len);
     uint32_t left = 0;
-    int r = xhci_run_trb(x, d, ep, ep * 2 + (in ? 1 : 0), (uint64_t)(uintptr_t)x->buf,
+    int r = xhci_run_trb(x, d, ep, dci, (uint64_t)(uintptr_t)x->buf,
                          (uint32_t)len, in, timeout_ms, &left);
     if (r == -2) return -2;
     if (r < 0) return -1;
@@ -779,7 +789,7 @@ static void xhci_del_device(usb_hcd_t *h, int addr)
         *pp = d->next;
     }
     xhci_slot_free(x, d->slot);
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 32; i++) {
         if (d->ep[i].ring.trb) kfree_aligned(d->ep[i].ring.trb);
         kfree(d->ep[i].ibuf);
     }
@@ -889,14 +899,14 @@ static int xhci_init(xhci_t *x, const pci_dev_t *pd)
     w32(x, x->op + PAGESIZE, 1);                              /* 4 KiB pages */
 
     ring_init(&x->cmd, 64, true);
-    ring_init(&x->evt, 64, false);
+    ring_init(&x->evt, 256, false);
     x->erst = kmalloc_aligned(64, 64);
     x->dcbaa = kmalloc_aligned((size_t)(x->max_slots + 1) * 8, 64);
     x->buf = kmalloc_aligned(4096, 4096);
     if (!x->cmd.trb || !x->evt.trb || !x->erst || !x->dcbaa || !x->buf) return -1;
     memset(x->erst, 0, 64);
     x->erst[0].param = x->evt.phys;
-    x->erst[0].status = 64;                                   /* one segment of 64 events */
+    x->erst[0].status = 256;                                  /* one segment of 256 events */
     memset(x->dcbaa, 0, (size_t)(x->max_slots + 1) * 8);
 
     /* Some controllers require scratchpad buffers before they will run.

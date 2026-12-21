@@ -169,12 +169,12 @@ QEMU_BIN := $(if $(filter x86_64,$(ARCH)),qemu-system-x86_64,qemu-system-i386)
 QEMU    := $(QEMU_BIN) -m 256 -vga $(VGA) -serial stdio -nic user,model=e1000 \
            -audiodev $(AUDIO),id=snd0 $(SOUND_DEV_$(SOUND)) -machine pcspk-audiodev=snd0
 
-.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
+.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-hda check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
 
 # ---- toolchain check: fail early with a useful message ----
 UNAME := $(shell uname -s 2>/dev/null)
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
-ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
+ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-hda check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
 ifneq ($(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))$(findstring CYGWIN,$(UNAME)),)
 $(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the ELF kernels THE WRLD OS needs. Build inside WSL instead - see README.md, section "Building on Windows")
 endif
@@ -964,6 +964,10 @@ check-audio:
 	$(CC) -std=gnu11 -O1 -Wall -Wextra -D__x86_64__ -Isrc/include -Wl,--gc-sections -o build64/uactest tools/uactest.c rust/target/release/libwrldrs.a -lpthread -ldl -lm
 	./build64/uactest
 
+# HDA routing/verb helpers are pure and touch no hardware
+check-hda: build64/hdatest
+	./build64/hdatest
+
 # Timing/easing code is shared by all shell effects and has no hardware access.
 check-animations:
 	@mkdir -p build64
@@ -1000,6 +1004,9 @@ build64/shadergputest: tools/shadergputest.c tools/shadertest.c $(SHADER_CORE) $
 build64/svgatest: tools/svgatest.c src/kernel/video.c src/kernel/pci_resource.c src/gui/basicfb.c $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/svgatest.c src/kernel/pci_resource.c src/gui/basicfb.c
+build64/hdatest: tools/hdatest.c src/kernel/hda_route.c src/include/hda_route.h src/include/hda_verbs.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/hdatest.c src/kernel/hda_route.c
 # Intel Gen9 bring-up driver: PCI matching, BAR mapping, forcewake sequencing,
 # bounded timeouts and the "MMIO only below the GTT half" rule, all mocked.
 build64/intelgputest: tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_3d.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c src/include/intelgpu.h src/include/intelgpu_internal.h $(wildcard src/include/*.h)
@@ -1020,11 +1027,12 @@ build64/parttest: tools/parttest.c src/kernel/part.c src/include/part.h src/incl
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/parttest.c src/kernel/part.c
 check-disk: build64/parttest
 	./build64/parttest
-check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest
+check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/hdatest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest
 	./build64/shadertest
 	./build64/d3d10test
 	./build64/shadergputest
 	./build64/svgatest
+	./build64/hdatest
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest

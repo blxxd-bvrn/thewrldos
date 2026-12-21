@@ -3,6 +3,7 @@
  * descriptor; a class 2 one leaves the rate to its clock source entity. */
 #include "uac.h"
 #include <stdio.h>
+#include <string.h>
 
 static int fails, checks;
 static void check(const char *what, long got, long want)
@@ -420,6 +421,115 @@ int main(void)
         check("8k 8-bit nearest rate", f.rate, 44100);
         uac_parse(multi, sizeof multi, &f);
         check("plain parse is 48k 16-bit", f.alt, 1);
+    }
+
+    {   /* names shown in the Sound page and Device Manager */
+        check("version name 2.0", strcmp(uac_version_name(UAC_VER_2), "2.0") == 0, 1);
+        check("version name 1.0", strcmp(uac_version_name(UAC_VER_1), "1.0") == 0, 1);
+        check("version name 3.0", strcmp(uac_version_name(UAC_VER_3), "3.0") == 0, 1);
+        check("source name protocol", strcmp(uac_version_source_name(UAC_FROM_PROTOCOL), "protocol") == 0, 1);
+        check("source name header", strcmp(uac_version_source_name(UAC_FROM_HEADER), "header") == 0, 1);
+        check("source name descriptor", strcmp(uac_version_source_name(UAC_FROM_SHAPE), "descriptor") == 0, 1);
+    }
+
+    {   /* class 2 clock selector: current input and both resolved sources */
+        static const unsigned char sel[] = {
+            9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+            9, 0x24, 1, 0, 2, 1, 0x30, 0, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            8, 0x24, 10, 42, 3, 3, 0, 0,
+            8, 0x24, 11, 40, 2, 41, 42, 0,
+            17, 0x24, 2, 1, 0x01, 0x01, 0, 40, 2, 3, 0, 0, 0, 0, 0, 0, 0,
+            12, 0x24, 3, 3, 0x01, 0x03, 0, 1, 40, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("clock selector parses", uac_parse(sel, sizeof sel, &f), 1);
+        check("clock selector id", f.clock_sel, 40);
+        check("clock selector pin count", f.clock_npins, 2);
+        check("clock selector source 1", f.clock_src[0], 41);
+        check("clock selector source 2", f.clock_src[1], 42);
+        check("clock selector default source", f.clock, 41);
+    }
+
+    {   /* 32-bit container with bBitResolution omitted, and 20-bit in 3 bytes */
+        static const unsigned char b32[] = {
+            9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+            9, 0x24, 1, 0, 2, 1, 0x1C, 0, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 4, 0,
+            7, 5, 0x01, 5, 0xC0, 0x00, 1
+        };
+        check("32-bit with zero resolution parses", uac_parse(b32, sizeof b32, &f), 1);
+        check("32-bit frame bytes", f.frame_bytes, 4);
+        check("32-bit resolution filled from subslot", f.bits, 32);
+        static const unsigned char b20[] = {
+            9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+            9, 0x24, 1, 0, 2, 1, 0x1C, 0, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 3, 20,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("20-bit in 3-byte subslot parses", uac_parse(b20, sizeof b20, &f), 1);
+        check("20-bit resolution", f.bits, 20);
+    }
+
+    {   /* non-PCM class 2 only, non-PCM class 1, and bad format type are rejected */
+        static const unsigned char flt2[] = {
+            9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+            9, 0x24, 1, 0, 2, 1, 0x1C, 0, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 4, 0, 1, 4, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("only-float class 2 rejected", uac_parse(flt2, sizeof flt2, &f), 0);
+        static const unsigned char flt1[] = {
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0x00, 0x01, 0x1C, 0x00, 1, 1,
+            9, 4, 1, 1, 1, 1, 2, 0, 0,
+            7, 0x24, 1, 1, 0, 0x03, 0x00,
+            11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xBB, 0x00,
+            9, 5, 0x01, 1, 0xC0, 0x00, 1, 0, 0
+        };
+        check("float class 1 rejected", uac_parse(flt1, sizeof flt1, &f), 0);
+        static const unsigned char ft2[] = {
+            9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+            9, 0x24, 1, 0, 2, 1, 0x1C, 0, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0,
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 4, 0, 2, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1
+        };
+        check("format type II rejected", uac_parse(ft2, sizeof ft2, &f), 0);
+    }
+
+    {   /* AS descriptor before AC: the stream must still name the real AC interface */
+        static const unsigned char as_first[] = {
+            9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+            16, 0x24, 1, 4, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+            6, 0x24, 2, 1, 2, 16,
+            7, 5, 0x01, 5, 0x60, 0x00, 1,
+            9, 4, 0, 0, 0, 1, 1, 0, 0,
+            9, 0x24, 1, 0, 2, 1, 0x1C, 0, 0,
+            8, 0x24, 10, 41, 3, 3, 0, 0,
+            12, 0x24, 3, 4, 0x01, 0x03, 0, 5, 41, 0, 0, 0
+        };
+        check("AS before AC parses", uac_parse(as_first, sizeof as_first, &f), 1);
+        check("AS before AC gets real AC interface", f.ac, 0);
+        check("AS before AC clock", f.clock, 41);
     }
 
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }

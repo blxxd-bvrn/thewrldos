@@ -256,8 +256,15 @@ static void scan_usb(void) {
                 if (!p->gone && p->hcd == u->hcd && p->addr == u->addr && p->kind == u->kind) { dup = true; break; }
             if (dup) continue;
         }
-        if (drv) { snprintf(detail, sizeof detail, "This device is working properly (%s).", speed); add(cls, DS_WORKING, drv, hwid, name, loc, detail); }
-        else {
+        if (drv && u->kind == USB_KIND_AUDIO && !u->audio_ok) {
+            const char *why = u->audio_why[0] ? u->audio_why : "the playback stream could not start";
+            snprintf(detail, sizeof detail, "USB audio device not playing: %s", why);
+            int st = strstr(why, "already in use") ? DS_NOT_STARTED : DS_FAILED;
+            add(cls, st, drv, hwid, name, loc, detail);
+        } else if (drv) {
+            snprintf(detail, sizeof detail, "This device is working properly (%s).", speed);
+            add(cls, DS_WORKING, drv, hwid, name, loc, detail);
+        } else {
             snprintf(detail, sizeof detail, "No driver for this USB device class (%02X/%02X/%02X) is included in " OS_NAME ".", u->cls, u->subcls, u->proto);
             add(DC_USBDEV, DS_NO_DRIVER, NULL, hwid, name, loc, detail);
         }
@@ -269,7 +276,7 @@ static void scan_usb(void) {
         snprintf(hwid, sizeof hwid, "USB\\VID_%04X&PID_%04X", ven, prod);
         if (c[0]) snprintf(detail, sizeof detail, "No driver for this USB device class (%02X/%02X/%02X) is included in " OS_NAME ".", c[0], c[1], c[2]);
         else snprintf(detail, sizeof detail, "None of this USB device's interfaces has a driver in " OS_NAME ".");
-        const char *nm = c[0] == 2 ? "USB communications device" : c[0] == 7 ? "USB printer" : c[0] == 0x0E ? "USB video device" :
+        const char *nm = c[0] == 1 ? "USB audio device" : c[0] == 2 ? "USB communications device" : c[0] == 7 ? "USB printer" : c[0] == 0x0E ? "USB video device" :
                          c[0] == 0xE0 ? "USB wireless controller (Bluetooth or other)" : c[0] == 0xFF ? "USB device (vendor-specific)" : "USB device";
         add(DC_USBDEV, DS_NO_DRIVER, NULL, hwid, nm, where, detail);
     }

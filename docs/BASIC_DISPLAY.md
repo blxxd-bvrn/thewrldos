@@ -70,7 +70,7 @@ and CPU composition/shader work is not eliminated by a faster display sink.
 ```sh
 make check-display
 make bench-display
-make check-shaders check-composite check-animations check-hid check-audio
+make check-shaders check-composite check-animations check-hid check-audio check-hda
 ```
 
 Host checks exercise the real converter, boot-tag decoder and cursor integration:
