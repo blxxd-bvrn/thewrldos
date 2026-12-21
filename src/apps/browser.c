@@ -967,7 +967,7 @@ static void collect(page_t *p, node_t *n, int form) {
         } else if (!strcmp(n->tag, "iframe") && !p->ads_ok) {
             const char *src = node_attr(n, "src");
             char abs[1024];
-            if (src && url_resolve(p->doc->base[0] ? p->doc->base : p->url, src, abs, sizeof abs) && adblock_blocks(abs, NULL)) {
+            if (src && url_resolve(p->doc->base[0] ? p->doc->base : p->url, src, abs, sizeof abs) && adblock_blocks(abs, p->url)) {
                 n->css.set |= ST_DISPLAY; n->css.display = 0; p->blocked++; continue;
             }
         } else if (!strcmp(n->tag, "img")) {
@@ -977,7 +977,7 @@ static void collect(page_t *p, node_t *n, int form) {
                 p->imgs = krealloc(p->imgs, sizeof(pimg_t) * (p->nimgs + 1));
                 pimg_t *im = &p->imgs[p->nimgs]; memset(im, 0, sizeof *im);
                 char abs[1024]; url_resolve(p->doc->base[0] ? p->doc->base : p->url, src, abs, sizeof abs);
-                if (!p->ads_ok && adblock_blocks(abs, NULL)) { n->css.set |= ST_DISPLAY; n->css.display = 0; p->blocked++; continue; }
+                if (!p->ads_ok && adblock_blocks(abs, p->url)) { n->css.set |= ST_DISPLAY; n->css.display = 0; p->blocked++; continue; }
                 im->url = arena_strdup(&p->doc->arena, abs, -1);
                 const char *alt = node_attr(n, "alt"); im->alt = alt ? (char *)alt : NULL;
                 n->aux = ++p->nimgs;
@@ -1272,7 +1272,7 @@ static void run_scripts(browser_t *b, job_t *j, page_t *p) {
         int rc = 0;
         if (src && *src) {
             char abs[1024]; url_resolve(p->doc->base[0] ? p->doc->base : p->url, src, abs, sizeof abs);
-            if (!p->ads_ok && adblock_blocks(abs, NULL)) { p->blocked++; continue; }
+            if (!p->ads_ok && adblock_blocks(abs, p->url)) { p->blocked++; continue; }
             char st[300]; snprintf(st, sizeof st, "Downloading script %s...", abs); set_status(b, st);
             if (!strncasecmp(abs, "file:", 5)) {
                 const char *pth = abs + 5; while (*pth == '/') pth++;

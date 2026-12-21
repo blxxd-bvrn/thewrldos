@@ -156,11 +156,14 @@ const char *html_parser_version(void);
 void css_parse_decls(const char *s, int n, css_t *out); /* rust/src/html.rs */
 bool html_is_void(const char *tag);
 
-/* ad blocker (adblock.c) */
+/* ad blocker (rust/src/adblock.rs) */
 extern bool adblock_enabled;
+extern bool adblock_zero_tolerance;                             /* strict mode, on by default */
+extern uint32_t adblock_total;                                  /* requests refused since start-up */
 bool adblock_blocks(const char *url, const char *page_url);     /* refuse this sub-resource? */
 bool adblock_hides(const char *cls, const char *id);            /* hide this element? */
 bool adblock_page_allowed(const char *page_url);                /* site on the allow list */
+int adblock_rule_count(void);
 void adblock_reload(void);
 #define ADBLOCK_LIST "C:\\WRLD\\adblock.txt"
 #endif

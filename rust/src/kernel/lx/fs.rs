@@ -633,7 +633,8 @@ pub unsafe fn lx_sys_file(t: *mut LxThread, nr: i64, r: *mut Regs, handled: &mut
                 let i = fd as usize; fd += 1;
                 if (*p).fds[i].is_null() { continue; }
                 if a2 & 4 != 0 { (*p).fdflags[i] = 1; continue; }
-                let f = (*p).fds[i]; (*p).fds[i] = null_mut(); lx_file_put(f);
+                let f = (*p).fds[i]; (*p).fds[i] = null_mut();
+                super::locks::on_close(p, f); lx_file_put(f);
             }
             0
         }

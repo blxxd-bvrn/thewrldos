@@ -46,6 +46,7 @@ blkdev_t *blk_get(int i);
 bool blk_read(blkdev_t *d, uint32_t lba, uint32_t count, void *buf);
 bool blk_write(blkdev_t *d, uint32_t lba, uint32_t count, const void *buf);
 bool blk_zero(blkdev_t *d, uint32_t lba, uint32_t count);
+bool blk_flush(blkdev_t *d);                           /* flush the device's write cache (true when it has none) */
 void blk_describe(blkdev_t *d, char *buf, int cap);   /* "IDE disk 0:1 \"QEMU HARDDISK\" 8192 MB" */
 /* drivers (each probes PCI and calls blk_register for every disk it finds) */
 void ata_probe(void);

@@ -4,7 +4,11 @@
 ad blocker (rust/src/adblock.rs) plus rules for video sites. wrldweb adds the user's
 C:\\WRLD\\adblock.txt to them when it starts.
 
-usage: gen_adblock_rules.py rust/src/adblock.rs out.json"""
+usage: gen_adblock_rules.py rust/src/adblock.rs out.json [adblock-hosts.txt]
+
+With the optional third argument it also writes a plain host list (one blocked host per
+line) for the WRLD OS /etc/hosts based blocking used by WPE (where WebKit's content
+filters are disabled)."""
 import json, re, sys
 
 src = open(sys.argv[1], encoding='utf-8').read()
@@ -27,7 +31,9 @@ hosts += ['googleads.g.doubleclick.net', 'static.doubleclick.net', 'ad.doublecli
           'innovid.com', 'flashtalking.com', 'sizmek.com', 'advertising.amazon.com', 'zemanta.com', 'yandexadexchange.net',
           'an.yandex.ru', 'mc.yandex.ru', 'adfox.ru', 'pop-ads.com', 'popcash.net', 'adsco.re', 'ad-maven.com',
           'clickadu.com', 'a-ads.com', 'coinzilla.com', 'bidvertiser.com', 'udmserve.net', 'ezoic.net', 'ezojs.com']
-hosts = sorted(set(h.lower() for h in hosts))
+
+# strip any accidental comment/whitespace and the odd non-host entry, then sort and deduplicate
+hosts = sorted(set(h.strip().lower() for h in hosts if h.strip() and '/' not in h and ' ' not in h))
 
 # YouTube serves its ads and their reports from its own servers: these paths are only ads
 youtube_paths = [r'youtube\.com/api/stats/ads', r'youtube\.com/pagead/', r'youtube\.com/ptracking', r'youtube\.com/get_midroll_',
@@ -63,4 +69,11 @@ rules.append({'trigger': {'url-filter': r'^https?://([^/]*\.)?youtube\.com/'}, '
 
 with open(sys.argv[2], 'w') as f:
     json.dump(rules, f, separators=(',', ':'))
-print('%s: %d rules (%d servers)' % (sys.argv[2], len(rules), len(hosts)))
+
+msg = '%s: %d rules (%d servers)' % (sys.argv[2], len(rules), len(hosts))
+if len(sys.argv) > 3:
+    with open(sys.argv[3], 'w') as f:
+        for h in hosts:
+            f.write(h + '\n')
+    msg += '; %s: %d hosts' % (sys.argv[3], len(hosts))
+print(msg)

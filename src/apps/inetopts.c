@@ -4,7 +4,8 @@
  *
  *   home_page      the home page ("" = wrld://home)        both engines
  *   javascript     run scripts on pages                      both engines
- *   adblock        the ad blocker                            classic engine
+ *   adblock        the ad blocker                            both engines
+ *   adblock_zero   zero tolerance mode (default on)          both engines
  *   images         show pictures                             both engines
  *   cookies        always / no-third-party / never           WebKit (the classic engine keeps none)
  *   popups         let pages open windows by themselves      WebKit
@@ -24,7 +25,7 @@
 #include "net.h"
 #include "browser.h"
 
-extern bool js_enabled, adblock_enabled, browser_show_images;
+extern bool js_enabled, adblock_enabled, adblock_zero_tolerance, browser_show_images;
 extern bool webkit_browser_available(char *why, int cap);
 extern void webkit_options_changed(void);
 extern bool webkit_clear_data(void);
@@ -40,7 +41,7 @@ static const char *cookie_vals[3] = { "always", "no-third-party", "never" };
 typedef struct {
     int tab;
     char home[512];
-    bool js, adblock, images, popups, proxy_on, smooth, classic, mobile;
+    bool js, adblock, adblock_zero, images, popups, proxy_on, smooth, classic, mobile;
     int cookies;                         /* index into cookie_vals */
     char proxy[256];
     bool dirty;                          /* something changed since the last Apply */
@@ -53,7 +54,7 @@ static void load(io_t *o) {
     const char *v;
     strlcpy(o->home, (v = settings_get("home_page")) ? v : "", sizeof o->home);
     if (!o->home[0]) strcpy(o->home, "wrld://home");
-    o->js = js_enabled; o->adblock = adblock_enabled; o->images = browser_show_images;
+    o->js = js_enabled; o->adblock = adblock_enabled; o->adblock_zero = adblock_zero_tolerance; o->images = browser_show_images;
     o->popups = getb("popups", false); o->proxy_on = getb("proxy_on", false); o->smooth = getb("smooth_scroll", false);
     o->mobile = getb("mobile_layout", false);
     strlcpy(o->proxy, (v = settings_get("proxy")) ? v : "", sizeof o->proxy);
@@ -64,7 +65,7 @@ static void load(io_t *o) {
 }
 static void apply(io_t *o) {
     settings_set("home_page", !strcmp(o->home, "wrld://home") ? "" : o->home);
-    js_enabled = o->js; adblock_enabled = o->adblock; browser_show_images = o->images;
+    js_enabled = o->js; adblock_enabled = o->adblock; adblock_zero_tolerance = o->adblock_zero; browser_show_images = o->images;
     settings_set("popups", o->popups ? "1" : "0");
     settings_set("cookies", cookie_vals[o->cookies]);
     settings_set("proxy_on", o->proxy_on ? "1" : "0");
@@ -92,7 +93,7 @@ static void reset_answer(void *ctx, int r) {
     (void)ctx;
     if (r != IDYES || !io_win || !wm_alive(io_win)) return;
     io_t *o = io_win->data;
-    strcpy(o->home, "wrld://home"); o->js = true; o->adblock = true; o->images = true;
+    strcpy(o->home, "wrld://home"); o->js = true; o->adblock = true; o->adblock_zero = true; o->images = true;
     o->popups = false; o->cookies = 1; o->proxy_on = false; o->smooth = false; o->mobile = false;
     apply(o);
     strlcpy(o->note, "Every Internet Options setting is back to its default.", sizeof o->note);
@@ -160,11 +161,12 @@ static void page_privacy(window_t *w, io_t *o, rect_t b) {
 }
 static void page_content(window_t *w, io_t *o, rect_t b) {
     canvas_t *s = w->surf; int x = b.x + 12, wd = b.w - 24, y = b.y + 12;
-    draw_group(s, R(x, y, wd, 108), "Ad blocker");
+    draw_group(s, R(x, y, wd, 156), "Ad blocker");
     check(w, o, x + 14, y + 24, "Block advertisements and trackers", &o->adblock);
-    draw_text_wrapped(s, FONT_UI, x + 14, y + 48, wd - 28, "Used by the classic engine. Sites you allow keep their ads; the list is a text file you can edit.", T.gray_text, 2);
-    if (ui_button(w, R(x + wd - 132, y + 74, 120, 24), "Allowed sites...")) { adblock_page_allowed("http://x/"); notepad_open(ADBLOCK_LIST); }
-    y += 120;
+    check(w, o, x + 14, y + 48, "Zero tolerance mode (block every known ad and tracker)", &o->adblock_zero);
+    draw_text_wrapped(s, FONT_UI, x + 14, y + 72, wd - 28, "Zero tolerance mode also blocks tracking links (utm_, fbclid, gclid and more) and requests to hosts with ad or tracker labels, on both browser engines. Your allow-list exceptions still apply.", T.gray_text, 2);
+    if (ui_button(w, R(x + wd - 132, y + 122, 120, 24), "Allowed sites...")) { adblock_page_allowed("http://x/"); notepad_open(ADBLOCK_LIST); }
+    y += 160;
     draw_group(s, R(x, y, wd, 108), "Certificates");
     char t[160]; snprintf(t, sizeof t, "%d trusted root certificates. To trust another, put its .pem, .crt or .cer file in " CERT_DIR ".", tls_trust_anchor_count());
     draw_text_wrapped(s, FONT_UI, x + 14, y + 24, wd - 28, t, T.text, 2);

@@ -761,6 +761,7 @@ static void apply_options(void) {
         else if (!strcmp(k, "popups")) webkit_settings_set_javascript_can_open_windows_automatically(wsettings, on);
         else if (!strcmp(k, "smooth")) webkit_settings_set_enable_smooth_scrolling(wsettings, on);
         else if (!strcmp(k, "adblock")) ab_set(on);
+        else if (!strcmp(k, "adblock_zero")) ab_set_zero(on);
         else if (!strcmp(k, "cookies")) {
             WebKitCookieAcceptPolicy pol = !strcmp(v, "always") ? WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS
                                          : !strcmp(v, "never") ? WEBKIT_COOKIE_POLICY_ACCEPT_NEVER : WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY;

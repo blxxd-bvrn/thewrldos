@@ -1013,6 +1013,7 @@ static void apply_options(void) {
         else if (!strcmp(k, "smooth")) webkit_settings_set_enable_smooth_scrolling(wsettings, on);
         else if (!strcmp(k, "mobile")) mobile_opt = on;
         else if (!strcmp(k, "adblock")) ab_set(on);
+        else if (!strcmp(k, "adblock_zero")) ab_set_zero(on);
         else if (!strcmp(k, "cookies")) {
             WebKitCookieAcceptPolicy pol = !strcmp(v, "always") ? WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS : !strcmp(v, "never") ? WEBKIT_COOKIE_POLICY_ACCEPT_NEVER : WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY;
             webkit_cookie_manager_set_accept_policy(webkit_network_session_get_cookie_manager(session), pol);

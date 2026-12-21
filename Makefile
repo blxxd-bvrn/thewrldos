@@ -161,12 +161,12 @@ QEMU_BIN := $(if $(filter x86_64,$(ARCH)),qemu-system-x86_64,qemu-system-i386)
 QEMU    := $(QEMU_BIN) -m 256 -vga $(VGA) -serial stdio -nic user,model=e1000 \
            -audiodev $(AUDIO),id=snd0 $(SOUND_DEV_$(SOUND)) -machine pcspk-audiodev=snd0
 
-.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel bench-shaders check-display bench-display shader-fixtures FORCE rust-test
+.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
 
 # ---- toolchain check: fail early with a useful message ----
 UNAME := $(shell uname -s 2>/dev/null)
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
-ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
+ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
 ifneq ($(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))$(findstring CYGWIN,$(UNAME)),)
 $(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the 32-bit ELF kernel THE WRLD OS needs, and it has no BIOS GRUB tools. Build inside WSL instead - see README.md, section "Building on Windows")
 endif
@@ -570,7 +570,7 @@ $(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-webkitgtk/wrldweb-adblock.h
 $(LXROOT)/Linux/usr/local/bin/%: samples/linux-webkitgtk/%.c
 	@mkdir -p $(dir $@) $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules $(LXROOT)/Linux$(WKGTK_DIR)/injected-bundle $(LXROOT)/Linux/usr/lib64 $(LXROOT)/Linux/etc/ssl/certs
 	gcc -O2 -Wall -rdynamic -o $@ $< $$(pkg-config --cflags --libs webkitgtk-6.0 libsoup-3.0) -lm
-	@mkdir -p $(LXROOT)/Linux/usr/share/wrld && python3 tools/gen_adblock_rules.py rust/src/adblock.rs $(LXROOT)/Linux/usr/share/wrld/adblock.json
+	@mkdir -p $(LXROOT)/Linux/usr/share/wrld && python3 tools/gen_adblock_rules.py rust/src/adblock.rs $(LXROOT)/Linux/usr/share/wrld/adblock.json $(LXROOT)/Linux/usr/share/wrld/adblock-hosts.txt
 	cp -L $(WKGTK_DIR)/WebKitWebProcess $(WKGTK_DIR)/WebKitNetworkProcess $(LXROOT)/Linux$(WKGTK_DIR)/
 	cp -L $(WKGTK_DIR)/injected-bundle/*.so $(LXROOT)/Linux$(WKGTK_DIR)/injected-bundle/
 	cp -L /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules/
@@ -607,7 +607,7 @@ $(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-wpe/wrldweb.c samples/linux
 	gcc -O2 -Wall -Wno-unused-function -Wl,-rpath,/opt/wpe/lib -o $@ samples/linux-wpe/wrldweb.c \
 	  $$($(WPE_PKG_CONFIG) --cflags --libs-only-other $(WPE_PKGS)) $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so \
 	  $$($(WPE_PKG_CONFIG) --libs-only-l $(WPE_PKGS) | sed 's/-lWPEWebKit-2.0//;s/-lwpe-1.0//') -lm
-	@mkdir -p $(LXROOT)/Linux/usr/share/wrld && python3 tools/gen_adblock_rules.py rust/src/adblock.rs $(LXROOT)/Linux/usr/share/wrld/adblock.json
+	@mkdir -p $(LXROOT)/Linux/usr/share/wrld && python3 tools/gen_adblock_rules.py rust/src/adblock.rs $(LXROOT)/Linux/usr/share/wrld/adblock.json $(LXROOT)/Linux/usr/share/wrld/adblock-hosts.txt
 	@# The SDK is relocatable: its libraries and helper processes use $$ORIGIN RPATHs.
 	cp -a $(WPE_PREFIX)/lib $(LXROOT)/Linux/opt/wpe/
 	@if [ -d $(WPE_PREFIX)/share ]; then cp -a $(WPE_PREFIX)/share $(LXROOT)/Linux/opt/wpe/; fi
@@ -972,7 +972,12 @@ check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtes
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest
-check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest
+build64/parttest: tools/parttest.c src/kernel/part.c src/include/part.h src/include/disk.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/parttest.c src/kernel/part.c
+check-disk: build64/parttest
+	./build64/parttest
+check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest
 	./build64/shadertest
 	./build64/d3d10test
 	./build64/shadergputest
@@ -980,6 +985,7 @@ check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build6
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest
+	./build64/parttest
 bench-shaders: build64/shadertest
 	./build64/shadertest --bench
 build64/basicfbtest: tools/basicfbtest.c src/gui/basicfb.c src/kernel/bootinfo.c src/include/basicfb.h src/include/fbmap.h src/include/bootinfo.h

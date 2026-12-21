@@ -475,8 +475,16 @@ Run box (Windows' names work too: `regedit`, `msconfig`, `taskschd.msc`, `diskmg
 - **Task Scheduler** (`taskschd.msc`): programs or command lines that start once, daily,
   weekly, every N minutes or at log on (`C:\WRLD\Tasks\tasks.txt`). The Start menu's
   `Programs\Startup` folder now runs at log on too.
-- **Disk Management** (`diskmgmt.msc`): the volumes and every disk's MBR partitions, drawn to
-  scale, with properties and eject. It does not change partitions (Setup does).
+- **Disk Management** (`diskmgmt.msc`): the volumes and every disk's MBR/GPT partitions and
+  unallocated gaps, drawn to scale with properties and eject. On MBR disks it can now create a
+  new volume in unallocated space (FAT32 or NTFS, quick format), delete a partition, format a
+  partition, and extend a partition into the unallocated space directly after it (FAT32 grows
+  in place when its FAT tables have room; empty volumes can be reformatted at the new size;
+  raw partitions enlarge their table entry). **Check** validates one partition and **Check
+  All** validates every partition table, EBR chain, GPT header/CRC and FAT32/NTFS file system
+  read-only (including the Windows/NTFS dirty flag). GPT and extended partitions are shown
+  and checked read-only; the running system disk/partition (C:) is protected from destructive
+  actions. There is no shrink support yet.
 - **Disk Defragmenter** (`dfrgui`): on an installed FAT32 system it draws the volume from the
   FAT, counts the files in pieces, and moves each into one run of free clusters (the write-back
   task waits meanwhile). The live session's C: is in memory, where nothing is fragmented;
@@ -1307,7 +1315,9 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   folder), Connections (network status, an HTTP proxy), Programs (WebKit or the classic engine)
   and Advanced (smooth scrolling, pictures, reset). OK and Apply save them in `wrld.ini`; a
   running WebKit browser picks them up at once. Cookies, pop-ups, the proxy and smooth scrolling
-  apply to WebKit; the ad blocker to the classic engine; the rest to both.
+  apply to WebKit; the ad blocker and its zero-tolerance mode apply to both engines; the
+  remaining settings apply to both. Disk Management uses its own Aero-style
+  disk/partition/volume/check/format icons from the generated icon atlas.
 - **Memory limits.** The WPE browser uses WebKit's document-viewer cache model, which does not
   retain whole documents or a back/forward page cache. Memory-pressure settings release caches
   before a process can exhaust the system: the limit is a quarter of installed memory, at least
@@ -1334,14 +1344,18 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   remains available: it shows Wayland clients on the desktop, handles their input and resizing,
   and supports client-side decorations. `make ARCH=x86_64 LX_GTK=1` adds GTK 4 and `gtkhello`;
   `LX_WEBKITGTK=1 LX_WPE=0` selects the previous GTK browser frontend instead.
-  - **Ad blocker:** WebKit's content blocker never requests about 165 ad and tracking servers
-    or the paths YouTube serves its ads and ad reports from, and hides ad slots
-    (`tools/gen_adblock_rules.py` makes the rules from the same lists as The WRLD Browser's
-    blocker; your own `C:\WRLD\adblock.txt` is added: `example.com` blocks a server, `##.class`
-    hides, `@@example.org` allows a site). On YouTube a page script removes the ads from the
-    player's data before the player reads them, skips any ad that still starts, and removes
-    the "ad blockers are not allowed" dialog, resuming the video. Internet Options' "Block
-    advertisements and trackers" turns it on and off.
+  - **Ad blocker:** WebKit's content blocker (GTK) and, on WPE, an `/etc/hosts` list built
+    from the generated host list plus `C:\WRLD\adblock.txt` never request the 300+ known ad
+    and tracking servers or ad-server URL paths, and an injected user script hides ad slots
+    (`tools/gen_adblock_rules.py` makes the rules and optional host list from the same lists
+    as The WRLD Browser's blocker; your own `C:\WRLD\adblock.txt` is added: `example.com`
+    blocks a server, `##.class` hides, `@@example.org` allows a site). Zero tolerance mode
+    (on by default) also blocks tracking query parameters, ad/tracker-named hosts and
+    stricter ad selectors; your allow-list exceptions still apply. On YouTube a page script
+    removes the ads from the player's data before the player reads them, skips any ad that
+    still starts, and removes the "ad blockers are not allowed" dialog, resuming the video.
+    Internet Options' "Block advertisements and trackers" and "Zero tolerance mode" turn the
+    blocker on and off.
   - **Downloads** ask as Internet Explorer does: *File Download - Security Warning* (name, type,
     size and server; Run, Save, Cancel), then the *File Download* window with a progress bar,
     the time left, where the file goes and the transfer rate, "Close this dialog box when
@@ -1609,10 +1623,17 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
     further 500 MB) or stop it. Allocations are refused before the OS itself runs short.
   - Tools menu: Enable JavaScript, Script Messages (errors and `console` output).
 - **Ad blocker** (`rust/src/adblock.rs`):
-  - Pictures, scripts and frames from about 140 ad and tracking servers, and ad-server URL
-    paths, are never requested.
-  - Elements whose class or id marks an ad slot (`ad-banner`, `adsbygoogle`, `div-gpt-ad-…`)
-    are hidden.
+  - Zero tolerance mode is on by default (`adblock_zero=1` in `C:\WRLD\wrld.ini`) and can be
+    switched off in Internet Options > Content or Security Center > Web protection.
+  - Pictures, scripts, frames and style sheets from about 300 ad, tracker, analytics,
+    telemetry, affiliate and pop-under servers, and ad-server URL paths, are never requested.
+  - In zero tolerance mode, sub-resources with tracking parameters (`utm_*`, `gclid`, `fbclid`,
+    `msclkid`, `yclid`, `mc_eid`, `igshid`, `ttclid`, `twclid`, and third-party
+    `campaign_id`/`placement_id`/`ad_id`/`adset_id`) or hosts with ad/tracker labels
+    (`ads.`, `tracker.`, `analytics.`, `telemetry.`, `pixel.`, ...) are refused too. Top-level
+    navigation is still never blocked, and your `@@site` allow list still wins.
+  - Elements whose class or id marks an ad slot (`ad-banner`, `adsbygoogle`, `trc_related_container`,
+    `div-gpt-ad-…`, ...) are hidden.
   - Your own rules go in `C:\WRLD\adblock.txt`: host names (`||host^` also works), `##.class`
     and `###id` hiding rules, and `@@site` to allow a site.
   - The status bar shows how many items were blocked; Tools > Block Ads turns it off, Allow Ads

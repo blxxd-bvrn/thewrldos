@@ -13,9 +13,10 @@
 #include "raster.h"
 #include "devmgr.h"
 
-extern bool adblock_enabled;
+extern bool adblock_enabled, adblock_zero_tolerance;
 extern uint32_t adblock_total;
 int adblock_rule_count(void);
+extern void webkit_options_changed(void);
 #define ADBLOCK_LIST "C:\\WRLD\\adblock.txt"
 
 enum { PG_HOME, PG_FIREWALL, PG_ACCOUNT, PG_WEB };
@@ -117,7 +118,9 @@ static void essentials(essential_t e[4]) {
     int roots = tls_trust_anchor_count();
     e[2].st = adblock_enabled && roots > 0 ? ST_GOOD : ST_WARN; e[2].state = adblock_enabled ? "ON" : "PARTLY ON";
     snprintf(e[2].detail, sizeof e[2].detail, "Secure websites are checked against %d trusted root certificates. %s", roots,
-             adblock_enabled ? "The ad and tracker blocker is on" : "The ad and tracker blocker is off, so trackers and ads load on web pages");
+             adblock_enabled ? (adblock_zero_tolerance ? "The ad and tracker blocker is on in zero tolerance mode"
+                                                        : "The ad and tracker blocker is on, with zero tolerance mode off")
+                             : "The ad and tracker blocker is off, so trackers and ads load on web pages");
     if (adblock_enabled) { size_t l = strlen(e[2].detail); snprintf(e[2].detail + l, sizeof e[2].detail - l, " and has refused %u request%s since start-up.", adblock_total, adblock_total == 1 ? "" : "s"); }
     else strlcat(e[2].detail, ".", sizeof e[2].detail);
     e[3].title = "System health";
@@ -214,7 +217,7 @@ static void page_home(window_t *w, sec_t *s, essential_t *e, int x0) {
                 if (ui_button(w, R(bx, dy, 150, 26), user_password[0] ? "Change password" : "Set a password")) { s->page = PG_ACCOUNT; w->dirty = true; }
                 break;
             case 2:
-                if (ui_button(w, R(bx, dy, 170, 26), adblock_enabled ? "Turn off the blocker" : "Turn on the blocker")) { adblock_enabled = !adblock_enabled; settings_save(); }
+                if (ui_button(w, R(bx, dy, 170, 26), adblock_enabled ? "Turn off the blocker" : "Turn on the blocker")) { adblock_enabled = !adblock_enabled; settings_save(); webkit_options_changed(); }
                 if (ui_button(w, R(bx + 178, dy, 170, 26), "Web protection settings")) { s->page = PG_WEB; w->dirty = true; }
                 break;
             case 3:
@@ -334,10 +337,15 @@ static void page_web(window_t *w, sec_t *s, int x0) {
     shield(c, x0, y, 26, 31, adblock_enabled ? ST_GOOD : ST_WARN);
     draw_text(c, FONT_LARGE_BOLD, x0 + 36, y + 4, "Web protection", T.text); y += 42;
     y = section(c, x0, y, cw, "Ads and trackers");
-    if (ui_checkbox(w, x0 + 8, y, "Block ads and trackers on web pages", &adblock_enabled)) settings_save();
+    if (ui_checkbox(w, x0 + 8, y, "Block ads and trackers on web pages", &adblock_enabled)) { settings_save(); webkit_options_changed(); }
     y += 26;
-    char b[160];
-    snprintf(b, sizeof b, "%u requests refused since start-up, using %d rules. Sites on your allow list are not filtered.", adblock_total, adblock_rule_count());
+    if (ui_checkbox(w, x0 + 28, y, "Zero tolerance mode (block every known ad and tracker)", &adblock_zero_tolerance)) { settings_save(); webkit_options_changed(); }
+    y += 24;
+    y += draw_text_wrapped(c, FONT_UI, x0 + 28, y, cw - 36, adblock_zero_tolerance
+        ? "Zero tolerance mode is on: tracking links (utm_, fbclid, gclid and more) and requests to hosts with ad or tracker labels are blocked too."
+        : "Zero tolerance mode is off: only the built-in and your own lists of ad hosts, paths and page elements are used.", T.gray_text, 2) + 8;
+    char b[200];
+    snprintf(b, sizeof b, "%u requests refused since start-up, using %d rules. Your allow-list exceptions still apply.", adblock_total, adblock_rule_count());
     y += draw_text_wrapped(c, FONT_UI, x0 + 28, y, cw - 36, b, T.gray_text, 2) + 8;
     if (ui_button(w, R(x0 + 28, y, 200, 26), "Edit your block and allow list")) notepad_open(ADBLOCK_LIST);
     y += 44;

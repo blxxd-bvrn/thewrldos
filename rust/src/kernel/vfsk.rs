@@ -237,8 +237,15 @@ pub unsafe extern "C" fn vfs_unmount(l: c_char) -> CBool {
     let u = (l as u8).to_ascii_uppercase();
     if !(b'D'..=b'Z').contains(&u) || DRIVES[(u - b'A') as usize].is_null() { return 0; }
     let i = (u - b'A') as usize;
-    free_tree(DRIVES[i]);
+    let root = DRIVES[i];
     DRIVES[i] = null_mut();
+    super::persistk::persist_forget_tree(root);
+    // Keep the tree alive while Linux descriptors or mappings still reference it, as an
+    // unlink does; its last vfs_node_unref frees it. This also keeps any in-flight
+    // persistence reference (if one somehow exists) valid until its flush releases it.
+    (*root).parent = null_mut();
+    (*root).deleted = 1;
+    if tree_open_refs(root) == 0 { free_tree(root); }
     bump();
     1
 }

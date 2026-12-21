@@ -110,6 +110,10 @@ bool blk_zero(blkdev_t *d, uint32_t lba, uint32_t count) {
     }
     return true;
 }
+bool blk_flush(blkdev_t *d) {
+    if (!d || d->dead || !d->ops) return false;
+    return !d->ops->flush || d->ops->flush(d);
+}
 
 /* ---------------- MBR ---------------- */
 int mbr_read(blkdev_t *d, part_t parts[4]) {
@@ -142,7 +146,9 @@ bool mbr_write(blkdev_t *d, const part_t parts[4], const uint8_t *bootcode) {
     for (int i = 0; i < 4; i++) {
         uint8_t *e = s + 446 + i * 16;
         memset(e, 0, 16);
-        if (!parts[i].type) continue;
+        /* an empty slot has no type and no sectors; never write a type without a size */
+        if (!parts[i].type || !parts[i].sectors) continue;
+        if (parts[i].lba + parts[i].sectors < parts[i].lba) continue;   /* would wrap past 2 TiB */
         e[0] = parts[i].boot ? 0x80 : 0; e[4] = parts[i].type;
         lba_to_chs(parts[i].lba, e + 1); lba_to_chs(parts[i].lba + parts[i].sectors - 1, e + 5);
         memcpy(e + 8, &parts[i].lba, 4); memcpy(e + 12, &parts[i].sectors, 4);

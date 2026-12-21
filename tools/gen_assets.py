@@ -687,6 +687,216 @@ def ic_wordpad():
     line(i, [(54, 40), (58, 36)], hexc("#202020"), 3)
     return i
 
+# -- Disk Management and safety additions (original procedural Aero artwork)
+def _dm_drive_bar(img, x0=6, y0=28, x1=94, y1=80, c1="#F8FAFD", c2="#A8B2C2", ol="#46536A",
+                  slots=False, led=True):
+    rect(img, x0, y0, x1, y1, hexc(c1), hexc(c2), r=6, ol=hexc(ol), ow=1.8)
+    rect(img, x0 + 4, y0 + 3, x1 - 4, y0 + (y1 - y0) * 0.30, (255, 255, 255, 130), (255, 255, 255, 12), r=4)
+    if slots:
+        yy = y0 + (y1 - y0) * 0.68
+        for x in range(int(x0 + 8), int(x0 + 44), 6):
+            line(img, [(x, yy - 5), (x, yy + 5)], hexc("#79818E"), 1.8)
+    if led:
+        ellipse(img, x1 - 13, y1 - 14, x1 - 6, y1 - 7, hexc("#B8FFB8"), hexc("#1EA82E"),
+                ol=hexc("#0E5E1A"), ow=0.9)
+
+def _dm_shield(img, x0, y0, x1, y1, c1, c2, ol, ow=2.0):
+    w = x1 - x0; h = y1 - y0
+    pts = [(x0 + w * .50, y0), (x0 + w * .93, y0 + h * .14), (x0 + w * .88, y0 + h * .60),
+           (x0 + w * .50, y1), (x0 + w * .12, y0 + h * .60), (x0 + w * .07, y0 + h * .14)]
+    poly(img, pts, hexc(c1), hexc(c2), ol=hexc(ol), ow=ow)
+    # glossy cap that follows the upper part of the shield
+    gp = [(x0 + w * .50, y0 + h * .03), (x0 + w * .89, y0 + h * .16), (x0 + w * .855, y0 + h * .37),
+          (x0 + w * .50, y0 + h * .37), (x0 + w * .145, y0 + h * .37), (x0 + w * .11, y0 + h * .16)]
+    poly(img, gp, (255, 255, 255, 72))
+
+def _dm_ring(img, cx, cy, w, h, t, color):
+    ImageDraw.Draw(img).ellipse(box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2),
+                                outline=color, width=max(1, int(P(t))))
+
+def _dm_zero(img, cx, cy, w, h, t, color, shade=None):
+    if shade:
+        _dm_ring(img, cx + 1.0, cy + 1.3, w, h, t, shade)
+    _dm_ring(img, cx, cy, w, h, t, color)
+
+def _dm_stroke(img, pts, color, w):
+    line(img, pts, color, w)
+    for (x, y) in (pts[0], pts[-1]):
+        ellipse(img, x - w / 2, y - w / 2, x + w / 2, y + w / 2, color)
+
+def _dm_check(img, pts, color, w, outline=None):
+    if outline:
+        _dm_stroke(img, pts, outline, w + 3.4)
+    _dm_stroke(img, pts, color, w)
+
+def _dm_plus(img, cx, cy, size, thick, color, ol=None, ow=0.0):
+    def bars(c, extra):
+        ht = thick / 2 + extra; hl = size / 2 + extra; r = ht * 0.6
+        rect(img, cx - hl, cy - ht, cx + hl, cy + ht, c, None, r=r)
+        rect(img, cx - ht, cy - hl, cx + ht, cy + hl, c, None, r=r)
+    if ol:
+        bars(ol, ow)
+    bars(color, 0)
+
+def _dm_octagon(cx, cy, r):
+    return [(cx + r * math.cos(math.radians(22.5 + k * 45)),
+             cy + r * math.sin(math.radians(22.5 + k * 45))) for k in range(8)]
+
+def _dm_arrow(img, cx, cy, s, direction, c1, c2, ol, ow=1.7):
+    pts = [(cx - s * .55, cy - s * .18), (cx + s * .05, cy - s * .18), (cx + s * .05, cy - s * .50),
+           (cx + s * .65, cy), (cx + s * .05, cy + s * .50), (cx + s * .05, cy + s * .18),
+           (cx - s * .55, cy + s * .18)]
+    if direction == "l":
+        pts = [(2 * cx - x, y) for x, y in pts]
+    poly(img, pts, hexc(c1), hexc(c2), ol=hexc(ol), ow=ow)
+
+def _dm_sparkle(img, cx, cy, s, c1, c2, ol=None):
+    pts = [(cx, cy - s), (cx + s * .27, cy - s * .27), (cx + s, cy), (cx + s * .27, cy + s * .27),
+           (cx, cy + s), (cx - s * .27, cy + s * .27), (cx - s, cy), (cx - s * .27, cy - s * .27)]
+    poly(img, pts, hexc(c1), hexc(c2), ol=hexc(ol) if ol else None, ow=1.1)
+
+def _dm_cylinder(img, x0=12, y0=8, x1=82, y1=78, c_hi="#E6F3FF", c_mid="#5E9CF0", c_lo="#1C4AA6", ol="#123A86"):
+    w = x1 - x0; h = y1 - y0; eh = h * 0.30
+    ellipse(img, x0, y1 - eh, x1, y1, hexc("#4A86E0"), hexc(c_lo), ol=hexc(ol), ow=1.7)
+    rect(img, x0, y0 + eh / 2, x1, y1 - eh / 2, hexc(c_mid), hexc(c_lo), r=0)
+    line(img, [(x0, y0 + eh / 2), (x0, y1 - eh / 2)], hexc(ol), 1.7)
+    line(img, [(x1, y0 + eh / 2), (x1, y1 - eh / 2)], hexc(ol), 1.7)
+    rect(img, x0 + w * .12, y0 + eh * .85, x0 + w * .27, y1 - eh * .85,
+         (255, 255, 255, 105), (255, 255, 255, 0), r=3)
+    ellipse(img, x0, y0, x1, y0 + eh, hexc(c_hi), hexc(c_mid), ol=hexc(ol), ow=1.7)
+    outline(img, "ellipse", box(x0 + w * .20, y0 + eh * .22, x1 - w * .20, y0 + eh * .78),
+            (255, 255, 255, 150), 1.3)
+    ellipse(img, x0 + w * .14, y0 + eh * .10, x1 - w * .28, y0 + eh * .46,
+            (255, 255, 255, 150), (255, 255, 255, 0))
+
+def ic_disk():
+    i = new()
+    rect(i, 8, 10, 92, 88, hexc("#F8FAFD"), hexc("#A8B2C2"), r=8, ol=hexc("#46536A"), ow=1.9)
+    # blue top accent strip
+    rect(i, 12, 14, 88, 26, hexc("#8FD0FF"), hexc("#2A62D8"), r=4, ol=hexc("#1A3E8A"), ow=1.0)
+    rect(i, 15, 15.5, 85, 20, (255, 255, 255, 135), (255, 255, 255, 10), r=2)
+    # platter
+    ellipse(i, 14, 32, 60, 78, hexc("#F4F9FF"), hexc("#7B9EC8"), ol=hexc("#2E4C78"), ow=1.7)
+    ellipse(i, 20, 38, 54, 72, hexc("#E6F2FF"), hexc("#94B4DC"), ol=hexc("#5A7CAA"), ow=1.2)
+    ellipse(i, 28, 46, 46, 64, hexc("#CFE2FA"), hexc("#6E92C2"), ol=hexc("#3E5E8E"), ow=1.2)
+    ellipse(i, 33, 51, 41, 59, hexc("#FFFFFF"), hexc("#5C6E8A"), ol=hexc("#2E4C78"), ow=1.1)
+    # actuator arm and read head
+    poly(i, [(78, 68), (52, 40), (45, 46), (70, 74)], hexc("#EEF3FA"), hexc("#8798B2"), ol=hexc("#3E4C64"), ow=1.4)
+    ellipse(i, 70, 62, 88, 80, hexc("#8FA6C6"), hexc("#3A527A"), ol=hexc("#1E2E4A"), ow=1.5)
+    ellipse(i, 76, 68, 82, 74, hexc("#FFFFFF"), hexc("#9AA9BE"), ol=hexc("#1E2E4A"), ow=0.9)
+    ellipse(i, 44, 38, 52, 46, hexc("#E8EFF8"), hexc("#5C6E8A"), ol=hexc("#26364E"), ow=1.0)
+    # screws
+    ellipse(i, 13, 80, 17, 84, hexc("#D8DEE8"), hexc("#6A7486"), ol=hexc("#3A4456"), ow=0.7)
+    return i
+
+def ic_partition():
+    i = new()
+    _dm_drive_bar(i, 6, 24, 94, 84, slots=False, led=False)
+    ellipse(i, 80, 76, 86, 82, hexc("#B8FFB8"), hexc("#1EA82E"), ol=hexc("#0E5E1A"), ow=0.9)
+    # inset partition track with four coloured partitions
+    rect(i, 12, 42, 88, 73, hexc("#3E5270"), hexc("#1E2E48"), r=4, ol=hexc("#16243A"), ow=1.2)
+    parts = [(15, 33, "#8FD0FF", "#1C5AD8"), (35, 52, "#9CF28C", "#22963A"),
+             (54, 69, "#FFE07A", "#E08A10"), (71, 85, "#E0B4FF", "#7838C8")]
+    for (x0, x1, a, b) in parts:
+        rect(i, x0, 46, x1, 70, hexc(a), hexc(b), r=2, ol=(0, 0, 0, 110), ow=0.9)
+        rect(i, x0 + 1.5, 47.5, x1 - 1.5, 52.5, (255, 255, 255, 125), (255, 255, 255, 10), r=1.5)
+    return i
+
+def ic_volume():
+    i = new()
+    _dm_cylinder(i, 12, 8, 82, 78)
+    # drive letter badge with a bold "C"
+    circle_badge(i, 56, 56, 96, 96, "#86C4FF", "#1A55C8", "#0E3486")
+    ImageDraw.Draw(i).arc(box(66, 65, 86, 87), start=48, end=312, fill=WHITE, width=int(P(7.0)))
+    return i
+
+def ic_new_volume():
+    i = new()
+    _dm_cylinder(i, 10, 8, 80, 78)
+    circle_badge(i, 54, 54, 96, 96, "#9CF59C", "#1E9E3E", "#0E5E22")
+    _dm_plus(i, 75, 75, 24, 8.2, WHITE, ol=hexc("#0E5E22"), ow=1.2)
+    return i
+
+def ic_format():
+    i = new()
+    _dm_drive_bar(i, 8, 52, 92, 88, slots=True, led=True)
+    # glossy magic format wand sweeping across the drive
+    _dm_stroke(i, [(24, 50), (68, 12)], hexc("#123A86"), 9.4)
+    _dm_stroke(i, [(24, 50), (68, 12)], hexc("#7FC4FF"), 5.6)
+    _dm_stroke(i, [(26, 47), (42, 32)], (255, 255, 255, 170), 1.6)
+    _dm_stroke(i, [(64, 15), (68, 11)], WHITE, 5.6)
+    # sparkles
+    _dm_sparkle(i, 81, 25, 14, "#FFF6B0", "#F0A000", "#8A5A00")
+    _dm_sparkle(i, 88, 47, 6, "#FFFFFF", "#FFE45C", "#9A6A00")
+    _dm_sparkle(i, 36, 20, 6, "#FFFFFF", "#FFE45C", "#9A6A00")
+    return i
+
+def ic_check():
+    i = new()
+    # silver-blue platter with concentric tracks
+    ellipse(i, 6, 6, 80, 80, hexc("#F2F7FF"), hexc("#7FA6D8"), ol=hexc("#2A4E8A"), ow=1.8)
+    ellipse(i, 14, 14, 72, 72, hexc("#DCEBFF"), hexc("#A7C4EA"), ol=hexc("#4A76B4"), ow=1.4)
+    ellipse(i, 26, 26, 60, 60, hexc("#F4F9FF"), hexc("#8FB2DE"), ol=hexc("#4A76B4"), ow=1.2)
+    ellipse(i, 37, 37, 49, 49, hexc("#FFFFFF"), hexc("#7E94B4"), ol=hexc("#2A4E8A"), ow=1.2)
+    ImageDraw.Draw(i).arc(box(13, 13, 73, 73), start=195, end=265, fill=(255, 255, 255, 190), width=int(P(3)))
+    # green check badge
+    circle_badge(i, 51, 51, 97, 97, "#8CF58C", "#1E9E3E", "#0E5E1A")
+    _dm_check(i, [(61, 74), (71, 85), (88, 63)], WHITE, 8.6, outline=hexc("#0E5E22"))
+    return i
+
+def ic_extend():
+    i = new()
+    _dm_drive_bar(i, 4, 26, 96, 80, slots=False, led=False)
+    # existing blue partition on the left
+    rect(i, 10, 35, 48, 71, hexc("#8FD0FF"), hexc("#1C5AD8"), r=3, ol=hexc("#123A86"), ow=1.4)
+    rect(i, 12, 37, 46, 44, (255, 255, 255, 130), (255, 255, 255, 10), r=2)
+    # new extended green partition on the right
+    rect(i, 52, 35, 90, 71, hexc("#D8FFD0"), hexc("#8FE88A"), r=3, ol=hexc("#1E8E3A"), ow=1.4)
+    # bold green arrow pointing right into the extension
+    pts = [(25, 46), (55, 46), (55, 35), (84, 53), (55, 71), (55, 60), (25, 60)]
+    poly(i, pts, hexc("#8CF58C"), hexc("#1E9E3E"), ol=hexc("#0C5A1E"), ow=1.8)
+    line(i, [(30, 48.5), (53, 48.5)], (255, 255, 255, 150), 2.0)
+    return i
+
+def ic_shrink():
+    i = new()
+    _dm_drive_bar(i, 4, 26, 96, 80, slots=False, led=False)
+    # blue partition and a small leftover green block
+    rect(i, 10, 35, 62, 71, hexc("#8FD0FF"), hexc("#1C5AD8"), r=3, ol=hexc("#123A86"), ow=1.4)
+    rect(i, 66, 35, 90, 71, hexc("#D8FFD0"), hexc("#8FE88A"), r=3, ol=hexc("#1E8E3A"), ow=1.4)
+    # two amber arrows squeezing inward
+    _dm_arrow(i, 30, 53, 30, "r", "#FFE08A", "#E89610", "#7A4608")
+    _dm_arrow(i, 70, 53, 30, "l", "#FFE08A", "#E89610", "#7A4608")
+    return i
+
+def ic_delete():
+    i = new()
+    _dm_drive_bar(i, 8, 28, 92, 80, slots=True, led=True)
+    # bold red X with a dark rim over the drive
+    for a, b in (((20, 18), (80, 82)), ((80, 18), (20, 82))):
+        _dm_stroke(i, [a, b], hexc("#7A0E08"), 16.5)
+    for a, b in (((20, 18), (80, 82)), ((80, 18), (20, 82))):
+        _dm_stroke(i, [a, b], hexc("#F04834"), 11.0)
+    _dm_stroke(i, [(21.5, 17), (39, 35)], (255, 255, 255, 120), 2.2)
+    _dm_stroke(i, [(78.5, 17), (61, 35)], (255, 255, 255, 120), 2.2)
+    return i
+
+def ic_adblock_zero():
+    i = new()
+    _dm_shield(i, 6, 5, 94, 95, "#7CF4E4", "#0C7894", "#063E56", ow=2.2)
+    # white stop-sign octagon with a bold teal zero
+    poly(i, _dm_octagon(50, 52, 27), hexc("#FFFFFF"), hexc("#D8F8F4"), ol=hexc("#075066"), ow=2.0)
+    _dm_zero(i, 50, 52, 26, 36, 6.4, hexc("#0C7894"))
+    return i
+
+def ic_shield_zero():
+    i = new()
+    _dm_shield(i, 6, 5, 94, 95, "#B8FFA8", "#1E9E3E", "#0A5A20", ow=2.2)
+    # zero-tolerance slash mark behind a bold white zero
+    _dm_stroke(i, [(24, 80), (76, 20)], (205, 255, 195, 220), 5.6)
+    _dm_zero(i, 50, 51, 31, 49, 8.2, WHITE, shade=(10, 90, 32, 110))
+    return i
+
 ICONS = [
     ("computer", ic_computer), ("folder", ic_folder), ("folder_open", ic_folder_open), ("my_documents", ic_my_documents),
     ("recycle_bin", lambda: ic_recycle(False)), ("recycle_full", lambda: ic_recycle(True)),
@@ -713,6 +923,9 @@ ICONS = [
     ("wrld_nes", ic_game), ("wrld_gba", ic_game),
     ("wrld_atari", ic_game), ("wrld_coleco", ic_game),
     ("downloads", ic_folder), ("wrld_snes", ic_game),
+    ("disk", ic_disk), ("partition", ic_partition), ("volume", ic_volume), ("new_volume", ic_new_volume),
+    ("format", ic_format), ("check", ic_check), ("extend", ic_extend), ("shrink", ic_shrink),
+    ("delete", ic_delete), ("adblock_zero", ic_adblock_zero), ("shield_zero", ic_shield_zero),
 ]
 SIZES = [48, 32, 16]
 
@@ -747,6 +960,11 @@ AERO_FILES = {
     "wrld_nes": "wrld-nes.png", "wrld_gba": "wrld-gba.png",
     "wrld_atari": "wrld-atari.png", "wrld_coleco": "wrld-coleco.png",
     "downloads": "downloads.png", "wrld_snes": "wrld-snes.png",
+    # Disk Management and safety icons (original Frutiger-Aero artwork)
+    "disk": "disk.png", "partition": "partition.png", "volume": "volume.png",
+    "new_volume": "new-volume.png", "format": "format.png", "check": "check.png",
+    "extend": "extend.png", "shrink": "shrink.png", "delete": "delete.png",
+    "adblock_zero": "adblock-zero.png", "shield_zero": "shield-zero.png",
 }
 
 def aero_icon(path):

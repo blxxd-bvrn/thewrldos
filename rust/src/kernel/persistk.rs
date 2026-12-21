@@ -6,14 +6,17 @@
 //! settings_apply / settings_capture in src/kernel/persist.c.
 //!
 //! The dirty list is shared by the VFS hook (any task) and the write-back task, so it is
-//! only touched with interrupts off; a flush takes the whole list as one batch, and a delete
-//! during a flush also clears the deleted files from that batch.
+//! only touched with interrupts off. Every list entry holds a Vnode reference; a flush takes
+//! the whole list as one batch and snapshots each path and file body before writing, and a
+//! delete during a flush cancels the deleted entries without freeing them until the flush
+//! releases its references.
 
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
 use super::{Vnode, CBool, put_cbytes};
-use super::vfsk::{vfs_drive_letter, vfs_path, vfs_read_file, vfs_root, vfs_write_file, vfs_hook};
+use super::vfsk::{vfs_path, vfs_read_file, vfs_root, vfs_write_file, vfs_hook,
+                  vfs_node_ref, vfs_node_unref};
 use super::volk::{Vol, vol_delete, vol_exists, vol_free_bytes, vol_fs_name, vol_label, vol_load_tree, vol_mkdir, vol_mount, vol_read,
                   vol_rename, vol_serial, vol_sync, vol_total_bytes, vol_unmount, vol_write};
 use crate::persist::{self, Settings};
@@ -50,8 +53,17 @@ pub static mut system_disk_index: c_int = -1;
 pub static mut system_part_index: c_int = -1;
 static mut PERSIST_ON: bool = false;
 static mut FAT_CHANGED: bool = false;
-static mut DIRTY: Vec<*mut Vnode> = Vec::new();
-static mut INFLIGHT: Vec<*mut Vnode> = Vec::new();
+/// One entry in the write-back lists. Every entry owns a vfs_node_ref (open_refs) on its
+/// node, so the node and its ancestors stay alive while the raw pointer is in a list and
+/// while a flush is using it. `cancelled` is set by purge() for an in-flight entry: the
+/// flush skips it but keeps its reference until the entry is dropped.
+#[derive(Clone, Copy)]
+struct Pending {
+    node: *mut Vnode,
+    cancelled: bool,
+}
+static mut DIRTY: Vec<Pending> = Vec::new();
+static mut INFLIGHT: Vec<Pending> = Vec::new();
 static mut FLUSHING: bool = false;
 
 /// Interrupts off for the guard's life (the scheduler preempts from the timer interrupt).
@@ -89,13 +101,33 @@ unsafe fn rel_path(n: *mut Vnode) -> Vec<u8> {
     vfs_path(n, full.as_mut_ptr() as *mut c_char, full.len() as c_int);
     cz(persist::rel_path(cs(full.as_ptr())))
 }
-unsafe fn on_sys(n: *mut Vnode) -> bool { PERSIST_ON && !n.is_null() && vfs_drive_letter(n) as u8 == b'C' }
+/// True if the node's root is drive C:, whether or not it has been unlinked.
+unsafe fn on_c_drive(mut n: *mut Vnode) -> bool {
+    if n.is_null() { return false; }
+    while !(*n).parent.is_null() { n = (*n).parent; }
+    (*n).drive as u8 == b'C'
+}
+/// The node itself or an ancestor directory was unlinked. Such a node can stay alive for
+/// an open Linux descriptor/mapping, but must never enter the write-back lists: it has no
+/// path on the system volume and will be freed when its last reference goes.
+unsafe fn deleted_chain(mut n: *mut Vnode) -> bool {
+    if n.is_null() { return true; }
+    loop {
+        if (*n).deleted != 0 { return true; }
+        if (*n).parent.is_null() { return false; }
+        n = (*n).parent;
+    }
+}
+unsafe fn on_sys(n: *mut Vnode) -> bool { PERSIST_ON && on_c_drive(n) && !deleted_chain(n) }
 unsafe fn mark_dirty(n: *mut Vnode) {
+    if !on_sys(n) { return; }
     let _g = NoIrq::new();
+    if !on_sys(n) { return; }
     let list = &mut *core::ptr::addr_of_mut!(DIRTY);
     if (*n).dirty != 0 || list.try_reserve(1).is_err() { return; }
     (*n).dirty = 1;
-    list.push(n);
+    vfs_node_ref(n);
+    list.push(Pending { node: n, cancelled: false });
 }
 /// A folder that arrived on C: (or moved within it and could not be renamed on disk):
 /// its folders now, its files at the next flush. Iterative, for deep trees.
@@ -117,11 +149,37 @@ unsafe fn is_under(mut n: *mut Vnode, top: *mut Vnode) -> bool {
 }
 /// Forget the dirty files under top (deleted, or moved off C:).
 unsafe fn purge(top: *mut Vnode) {
-    let _g = NoIrq::new();
-    let list = &mut *core::ptr::addr_of_mut!(DIRTY);
-    list.retain(|&f| if is_under(f, top) { (*f).dirty = 0; false } else { true });
-    for f in (*core::ptr::addr_of_mut!(INFLIGHT)).iter_mut() { if !f.is_null() && is_under(*f, top) { *f = null_mut(); } }
+    if top.is_null() { return; }
+    let mut release: Vec<*mut Vnode> = Vec::new();
+    // Reserve before interrupts go off; at most all of DIRTY can be removed.
+    let have_cap = release.try_reserve((*core::ptr::addr_of!(DIRTY)).len()).is_ok();
+    {
+        let _g = NoIrq::new();
+        let list = &mut *core::ptr::addr_of_mut!(DIRTY);
+        list.retain(|e| {
+            if is_under(e.node, top) {
+                (*e.node).dirty = 0;
+                if have_cap {
+                    release.push(e.node);
+                } else if (*e.node).open_refs > 0 {
+                    // Out of memory: drop the reference without freeing. Leaking a node is
+                    // safer than freeing one whose list entry might still be visited.
+                    (*e.node).open_refs -= 1;
+                }
+                false
+            } else { true }
+        });
+        for e in (*core::ptr::addr_of_mut!(INFLIGHT)).iter_mut() {
+            if !e.node.is_null() && !e.cancelled && is_under(e.node, top) {
+                e.cancelled = true;
+                (*e.node).dirty = 0;
+            }
+        }
+    }
+    for n in release { vfs_node_unref(n); }
 }
+/// Called by the VFS before an unmounted drive's tree is released.
+pub(crate) unsafe fn persist_forget_tree(top: *mut Vnode) { purge(top); }
 unsafe extern "C" fn hook(op: c_int, n: *mut Vnode, old: *const c_char) {
     if !PERSIST_ON || system_volume.is_null() { return; }
     let sv = system_volume;
@@ -132,8 +190,11 @@ unsafe extern "C" fn hook(op: c_int, n: *mut Vnode, old: *const c_char) {
         }
         VH_WRITE => { if on_sys(n) { mark_dirty(n); } }
         VH_DELETE => {
-            if !on_sys(n) { return; }
+            // Purge even if the node is already detached (e.g. a child under an unlinked
+            // directory): its list entries must never outlive it.
+            if !on_c_drive(n) { return; }
             purge(n);
+            if deleted_chain(n) { return; }
             vol_delete(sv, rel_path(n).as_ptr() as *const c_char);
             FAT_CHANGED = true;
         }
@@ -144,8 +205,10 @@ unsafe extern "C" fn hook(op: c_int, n: *mut Vnode, old: *const c_char) {
             let from = if was { cz(&old[2..]) } else { Vec::new() };
             if was && now {
                 if vol_rename(sv, from.as_ptr() as *const c_char, rel_path(n).as_ptr() as *const c_char) == 0 { mark_tree(n); }
-            } else if was { vol_delete(sv, from.as_ptr() as *const c_char); purge(n); }
-            else if now { mark_tree(n); }
+            } else if was {
+                purge(n);
+                if !deleted_chain(n) { vol_delete(sv, from.as_ptr() as *const c_char); }
+            } else if now { mark_tree(n); }
             FAT_CHANGED = true;
         }
         _ => {}
@@ -156,11 +219,15 @@ unsafe extern "C" fn hook(op: c_int, n: *mut Vnode, old: *const c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn persist_flush() {
     if system_volume.is_null() { return; }
-    settings_save();
     loop {                                           // one flush at a time: wait for the other to finish
-        { let _g = NoIrq::new(); if !FLUSHING { FLUSHING = true; break; } }
+        let _g = NoIrq::new();
+        if !FLUSHING { FLUSHING = true; break; }
+        drop(_g);
         task_sleep(10);
     }
+    // Inside the flush lock so only one task writes wrld.ini. Its write marks the Vnode
+    // dirty for the batch taken just below.
+    settings_save();
     let n = {
         let _g = NoIrq::new();
         let batch = core::mem::take(&mut *core::ptr::addr_of_mut!(DIRTY));
@@ -171,27 +238,50 @@ pub unsafe extern "C" fn persist_flush() {
     for i in 0..n {
         let f = {
             let _g = NoIrq::new();
-            let fl = &*core::ptr::addr_of!(INFLIGHT);
-            let f = fl[i];
-            if !f.is_null() { (*f).dirty = 0; }
+            let fl = &mut *core::ptr::addr_of_mut!(INFLIGHT);
+            let e = &mut fl[i];
+            if e.cancelled || e.node.is_null() { continue; }
+            let f = e.node;
+            (*f).dirty = 0;
             f
         };
-        if f.is_null() || (*f).dir != 0 || vfs_drive_letter(f) as u8 != b'C' { continue; }
+        if (*f).dir != 0 || !on_sys(f) { continue; }
+        // The entry holds a reference to f, so f and its ancestors cannot be freed, and
+        // there is no scheduling point between here and the snapshot copies below. Copy
+        // both the path and contents: a flush may block in a driver, and a concurrent
+        // delete/write must not be able to free or change the buffers vol_write uses.
         let p = rel_path(f);
-        if vol_write(system_volume, p.as_ptr() as *const c_char, (*f).data as *const c_void, (*f).size, (*f).readonly) == 0 {
+        let size = (*f).size as usize;
+        let src = (*f).data;
+        let readonly = (*f).readonly;
+        let mut data: Vec<u8> = Vec::new();
+        if size != 0 {
+            if src.is_null() || data.try_reserve_exact(size).is_err() { continue; }
+            data.extend_from_slice(core::slice::from_raw_parts(src, size));
+        }
+        if vol_write(system_volume, p.as_ptr() as *const c_char, data.as_ptr() as *const c_void, size as u32, readonly) == 0 {
             klog(c"persist: could not write %s".as_ptr(), p.as_ptr());
         }
     }
-    {
+    let done = {
         let _g = NoIrq::new();
-        let fl = &mut *core::ptr::addr_of_mut!(INFLIGHT);
-        fl.clear();
-        if n != 0 || FAT_CHANGED { FAT_CHANGED = false; }
-        else { FLUSHING = false; return; }
+        core::mem::take(&mut *core::ptr::addr_of_mut!(INFLIGHT))
+    };
+    // Release the flush references only after the whole batch is done. A node unlinked
+    // during the flush stayed alive through its entry's reference, so unref may free it
+    // here (once every reference in its tree is gone).
+    for e in done {
+        if !e.node.is_null() { vfs_node_unref(e.node); }
     }
+    let sync = {
+        let _g = NoIrq::new();
+        if n != 0 || FAT_CHANGED { FAT_CHANGED = false; true }
+        else { FLUSHING = false; false }
+    };
+    if !sync { return; }
     vol_sync(system_volume);
     if n != 0 { klog(c"persist: wrote %d file(s) to the system disk".as_ptr(), n as c_int); }
-    FLUSHING = false;
+    { let _g = NoIrq::new(); FLUSHING = false; }
 }
 /// Keeps the write-back task off the system volume while the defragmenter moves clusters on
 /// it: true when it was free (then persist_unlock must follow), false while a flush runs.

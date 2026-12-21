@@ -48,7 +48,7 @@ void settings_apply(void) {
     if ((s = settings_get("user")) && *s) strlcpy(user_name, s, sizeof user_name);
     if ((s = settings_get("computer")) && *s) strlcpy(computer_name, s, sizeof computer_name);
     strlcpy(user_password, settings_get("password") ? settings_get("password") : "", sizeof user_password);
-    { extern bool adblock_enabled; adblock_enabled = geti("adblock", 1) != 0; }
+    { extern bool adblock_enabled, adblock_zero_tolerance; adblock_enabled = geti("adblock", 1) != 0; adblock_zero_tolerance = geti("adblock_zero", 1) != 0; }
     net_apply_saved();                                   /* Network Connections: disabled, fixed address */
     { extern bool js_enabled, browser_show_images; js_enabled = geti("javascript", 1) != 0; browser_show_images = geti("images", 1) != 0; }
     fw_enabled = geti("fw_on", 0) != 0; fw_block_tcp = geti("fw_tcp", 1) != 0; fw_block_udp = geti("fw_udp", 1) != 0;
@@ -140,7 +140,7 @@ void settings_capture(void) {
     settings_set("tts_narrator", tts_narrator ? "1" : "0");
     settings_set("cursor", cursor_set_active());
     settings_set("password", user_password);
-    { extern bool adblock_enabled; settings_set("adblock", adblock_enabled ? "1" : "0"); }
+    { extern bool adblock_enabled, adblock_zero_tolerance; settings_set("adblock", adblock_enabled ? "1" : "0"); settings_set("adblock_zero", adblock_zero_tolerance ? "1" : "0"); }
     { extern bool js_enabled, browser_show_images; settings_set("javascript", js_enabled ? "1" : "0"); settings_set("images", browser_show_images ? "1" : "0"); }
     settings_set("fw_on", fw_enabled ? "1" : "0"); settings_set("fw_tcp", fw_block_tcp ? "1" : "0"); settings_set("fw_udp", fw_block_udp ? "1" : "0");
     { char fp[64] = ""; int o = 0; for (int i = 0; i < fw_port_count() && o < (int)sizeof fp - 8; i++) o += snprintf(fp + o, sizeof fp - o, "%s%u", i ? "," : "", fw_port_at(i)); settings_set("fw_ports", fp); }
