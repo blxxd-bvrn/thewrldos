@@ -263,11 +263,11 @@ static int b_volume(const char *cwd, int argc, char **argv, io_t *io) {
 }
 static int b_hostname(const char *cwd, int argc, char **argv, io_t *io) { out_f(io, "%s\n", computer_name); return 0; }
 static int b_ps(const char *cwd, int argc, char **argv, io_t *io) {
-    static const char *kinds[] = { "kernel", "shell", "win32", "app" };
+    static const char *kinds[] = { "kernel", "shell", "win32", "app", "linux" };
     out_f(io, "  PID  STATE     CPU(ms)   MEM(KB)  TYPE    NAME\n");
     for (task_t *t = task_list(); t; t = t->next) {
         const char *st = t->state == TASK_READY ? "running" : t->state == TASK_SLEEPING ? "sleeping" : t->state == TASK_BLOCKED ? "blocked" : "dead";
-        out_f(io, "%5d  %-8s %8u %9u  %-6s  %s\n", t->pid, st, t->cpu_ms, t->mem_bytes / 1024, kinds[t->kind & 3], t->name);
+        out_f(io, "%5d  %-8s %8u %9u  %-6s  %s\n", t->pid, st, t->cpu_ms, t->mem_bytes / 1024, kinds[t->kind >= 0 && t->kind < 5 ? t->kind : 0], t->name);
     }
     return 0;
 }

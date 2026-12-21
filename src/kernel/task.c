@@ -129,11 +129,23 @@ void task_yield(void) {
     schedule();
     irq_restore(f);
 }
+bool task_other_ready(void) {
+    /* task0 is the always-READY idle task; it must not keep the GUI from
+     * halting, nor count as work waiting to run. */
+    for (task_t *t = tasks; t; t = t->next)
+        if (t != current && t != &task0 && t->state == TASK_READY) return true;
+    return false;
+}
 void task_sleep(uint32_t ms) {
     if (current == &task0) {
-        /* the main (GUI) task is never descheduled: let the other tasks run while it waits */
+        /* task0 stays READY while it idles so it can bounce between other tasks,
+         * but it must only halt when nothing else is runnable: an unconditional
+         * hlt here cost every emulator ~1 ms per 10 ms slice. */
         uint32_t end = timer_ticks() + ms;
-        while ((int32_t)(end - timer_ticks()) > 0) { task_yield(); idle_hlt(); }
+        while ((int32_t)(end - timer_ticks()) > 0) {
+            task_yield();
+            if (!task_other_ready()) idle_hlt();
+        }
         return;
     }
     uint32_t f = irq_save();

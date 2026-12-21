@@ -91,8 +91,33 @@ unsafe fn frame_at(d: &Dsp, src: *const u8, i: c_int) -> [i16; 2] {
 }
 /// Convert whole input frames to the mixer's rate and queue them, waiting for room.
 unsafe fn put_frames(d: *mut Dsp, src: *const u8, n: c_int, nonblock: bool, stopped: &mut bool) -> i64 {
+    if n <= 0 { return 0; }
     let d = &mut *d;
     let out_rate = audio_rate();
+    /* Common case: 16-bit stereo already at the mixer rate. Skip interpolation
+     * (the one-frame history delay is kept) and queue the samples directly. */
+    if out_rate > 0 && d.rate == out_rate && d.fmt == AFMT_S16_LE && d.chans == 2 && d.phase == 0 {
+        let prev = d.last;
+        let total = n as i64;
+        let mut out_i = 0i64;
+        while out_i < total {
+            let (ptr, want) = if out_i == 0 {
+                (prev.as_ptr(), 1)
+            } else {
+                ((src as *const i16).add(((out_i - 1) * 2) as usize), (total - out_i) as c_int)
+            };
+            let k = st_write(d, ptr, want);
+            if k < 0 { *stopped = true; return -EIO; }
+            out_i += k as i64;
+            if out_i < total {
+                if nonblock { *stopped = true; return 0; }
+                if interrupted() { *stopped = true; return -EINTR; }
+                task_sleep(5);
+            }
+        }
+        d.last = frame_at(d, src, n - 1);
+        return 0;
+    }
     let step = ((d.rate as i64) << 32) / out_rate as i64;
     let mut buf = [0i16; 512 * 2];
     let mut nb = 0usize;

@@ -232,7 +232,14 @@ void wm_minimize(window_t *w) {
     w->minimized_state = w->state;
     w->state = WS_MINIMIZED;
     w->dirty = false;                 /* a minimized window is not painted */
-    if (wm_active == w) { wm_active = NULL; focus_topmost(); }
+    if (wm_active == w) {
+        /* Tell the window it lost focus before clearing the active pointer, so
+         * Linux emulators stop rendering while minimized instead of running at
+         * 60 fps behind the taskbar. */
+        if (w->activate) w->activate(w, false);
+        wm_active = NULL;
+        focus_topmost();
+    }
     wm_need_redraw = true;
 }
 void wm_maximize(window_t *w, bool on) {
@@ -728,6 +735,12 @@ static void deliver_mouse(window_t *w, int type, int sx, int sy, int btn) {
     if (type == ME_LEAVE) { u->in_window = false; u->mx = -10000; u->my = -10000; }
     if (w->mouse) w->mouse(w, type, lx, ly, btn);
     if (!wm_alive(w)) return;
+    if (w->flags & WF_SELF_PAINT) {
+        /* Linux programs draw on WRLDWIN_PRESENT; don't copy the whole shared
+         * framebuffer just because the mouse moved or a key was pressed. */
+        u->pressed = u->released = u->rpressed = u->dblclick = false; u->wheel = 0;
+        return;
+    }
     if (sync || type == ME_DBLCLICK) { run_paint(w); wm_need_redraw = true; }
     else w->dirty = true;
     u->pressed = u->released = u->rpressed = u->dblclick = false; u->wheel = 0;
@@ -1035,8 +1048,7 @@ static void handle_key(key_event_t *e) {
     if (!wm_alive(w)) return;
     if (e->pressed) {
         w->ui.key = *e; w->ui.has_key = true;
-        run_paint(w);
-        wm_need_redraw = true;
+        if (!(w->flags & WF_SELF_PAINT)) { run_paint(w); wm_need_redraw = true; }
         bool unused = w->ui.has_key;
         w->ui.has_key = false;
         /* Esc that nothing in the window used closes a dialog, as Cancel would */
@@ -1045,6 +1057,13 @@ static void handle_key(key_event_t *e) {
 }
 
 /* ---------------- main loop ---------------- */
+static bool wm_any_dirty(void) {
+    for (int i = 0; i < nwin; i++) {
+        window_t *w = wins[i];
+        if (w->dirty && w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) return true;
+    }
+    return false;
+}
 static void screen_resized(void) {
     effects_cancel();
     rect_t wa = wm_work_area();
@@ -1274,7 +1293,7 @@ void wm_run(void) {
         if ((int32_t)(timer_ticks() - loop_t0) >= 150)
             usb_diag("gui: %u ms in one frame", timer_ticks() - loop_t0);
         task_yield();
-        if (!activity && !wm_need_redraw) {
+        if (!activity && !wm_need_redraw && !wm_any_dirty() && !task_other_ready()) {
             extern volatile bool cpu_idle_flag;
             cpu_idle_flag = true; hlt(); cpu_idle_flag = false;
         }

@@ -81,6 +81,10 @@ static int emu_lr_audio_open(double sample_rate) {
 
 static void emu_lr_log(enum retro_log_level level, const char *fmt, ...) {
     if (level != RETRO_LOG_ERROR && level != RETRO_LOG_WARN) return;
+    /* stderr goes to the serial-backed log console on THE WRLD OS: keep a
+     * few diagnostics but don't let a chatty core slow every frame down. */
+    static int logged;
+    if (logged++ >= 8) return;
     va_list ap;
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
@@ -216,7 +220,7 @@ static bool emu_lr_env(unsigned cmd, void *data) {
     }
     case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: {
         int *v = (int *)data;
-        if (v) *v = 1;
+        if (v) *v = 3;                              /* video | audio */
         return true;
     }
     case RETRO_ENVIRONMENT_SHUTDOWN:
@@ -232,39 +236,11 @@ static void emu_lr_video(const void *data, unsigned width, unsigned height, size
     if (!lr || !lr->has_window || !data || width == 0 || height == 0) return;
     enum retro_pixel_format fmt = (enum retro_pixel_format)lr->pixel_format;
     if (fmt == RETRO_PIXEL_FORMAT_XRGB8888) {
-        if (pitch == (size_t)width * 4) {
-            emu_present_rgb32(&lr->win, (const uint32_t *)data, (int)width, (int)height);
-        } else {
-            size_t need = (size_t)width * 4 * height;
-            if (need > lr->frame_cap) {
-                void *nb = realloc(lr->frame_buf, need);
-                if (!nb) return;
-                lr->frame_buf = nb;
-                lr->frame_cap = need;
-            }
-            uint8_t *dst = (uint8_t *)lr->frame_buf;
-            const uint8_t *src = (const uint8_t *)data;
-            for (unsigned y = 0; y < height; y++)
-                memcpy(dst + (size_t)y * width * 4, src + (size_t)y * pitch, (size_t)width * 4);
-            emu_present_rgb32(&lr->win, (const uint32_t *)dst, (int)width, (int)height);
-        }
+        emu_present_rgb32_stride(&lr->win, (const uint32_t *)data, (int)width, (int)height,
+                                 (int)(pitch / 4));
     } else if (fmt == RETRO_PIXEL_FORMAT_RGB565) {
-        if (pitch == (size_t)width * 2) {
-            emu_present_rgb565(&lr->win, (const uint16_t *)data, (int)width, (int)height, (int)width);
-        } else {
-            size_t need = (size_t)width * 2 * height;
-            if (need > lr->frame_cap) {
-                void *nb = realloc(lr->frame_buf, need);
-                if (!nb) return;
-                lr->frame_buf = nb;
-                lr->frame_cap = need;
-            }
-            uint8_t *dst = (uint8_t *)lr->frame_buf;
-            const uint8_t *src = (const uint8_t *)data;
-            for (unsigned y = 0; y < height; y++)
-                memcpy(dst + (size_t)y * width * 2, src + (size_t)y * pitch, (size_t)width * 2);
-            emu_present_rgb565(&lr->win, (const uint16_t *)dst, (int)width, (int)height, (int)width);
-        }
+        emu_present_rgb565(&lr->win, (const uint16_t *)data, (int)width, (int)height,
+                           (int)(pitch / 2));
     } else {
         /* 0RGB1555 fallback (rarely selected by these cores). */
         size_t need = (size_t)width * 4 * height;

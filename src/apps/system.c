@@ -80,7 +80,7 @@ static void tm_paint(window_t *w) {
         if (ui_button(w, R(body.x + body.w - 84, body.y + body.h - 36, 74, 24), "New Task...")) shell_show_run();
     } else if (t->tab == 1) {
         draw_sunken_box(c, lr, T.window_bg);
-        static const char *kinds[] = { "System", "Shell", "Win32", "App" };
+        static const char *kinds[] = { "System", "Shell", "Win32", "App", "Linux" };
         const char *hd[] = { "Image Name", "PID", "Type", "CPU time", "Mem Usage" }; int hx[] = { 8, 190, 240, 310, 400 };
         fill_rect(c, lr.x + 1, lr.y + 1, lr.w - 2, 20, T.face);
         for (int k = 0; k < 5; k++) draw_text(c, FONT_UI, lr.x + hx[k], lr.y + 4, hd[k], T.text);
@@ -94,7 +94,7 @@ static void tm_paint(window_t *w) {
             uint32_t col = s ? T.select_text : T.text; char b[48];
             draw_text_ellipsis(c, FONT_UI, lr.x + hx[0], r.y + 3, 175, k->name, col);
             snprintf(b, sizeof b, "%d", k->pid); draw_text(c, FONT_UI, lr.x + hx[1], r.y + 3, b, col);
-            draw_text(c, FONT_UI, lr.x + hx[2], r.y + 3, kinds[k->kind & 3], col);
+            draw_text(c, FONT_UI, lr.x + hx[2], r.y + 3, kinds[k->kind >= 0 && k->kind < 5 ? k->kind : 0], col);
             uint32_t cs = k->pid == 0 ? 0 : k->cpu_ms / 1000; snprintf(b, sizeof b, "%u:%02u:%02u", cs / 3600, (cs / 60) % 60, cs % 60); draw_text(c, FONT_UI, lr.x + hx[3], r.y + 3, b, col);
             snprintf(b, sizeof b, "%u K", k->mem_bytes / 1024); draw_text(c, FONT_UI, lr.x + hx[4], r.y + 3, b, col);
         }

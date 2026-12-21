@@ -31,7 +31,13 @@ pub(super) unsafe fn mono_ns() -> u64 {
         let now = rdtsc();
         if timer_ticks() == t { break (t, base, now); }
     };
-    let sub = if base == 0 { 0 } else { ((now.wrapping_sub(base) as u128 * 1_000_000) / TSC_PER_MS as u128).min(999_999) as u64 };
+    let sub = if base == 0 {
+        0
+    } else {
+        let mut delta = now.wrapping_sub(base);
+        if delta > TSC_PER_MS.saturating_mul(2) { delta = TSC_PER_MS; }
+        (delta.saturating_mul(1_000_000) / TSC_PER_MS).min(999_999)
+    };
     let ns = (t as u64 * 1_000_000 + sub).max(LAST_NS);
     LAST_NS = ns;
     ns

@@ -180,6 +180,7 @@ typedef struct task {
 void task_init(void);
 task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size);
 void task_yield(void);
+bool task_other_ready(void);        /* another task is READY (so don't idle-halt) */
 extern volatile uint32_t gui_heartbeat;
 extern task_t *gui_task;
 void task_set_gui_task(task_t *t);

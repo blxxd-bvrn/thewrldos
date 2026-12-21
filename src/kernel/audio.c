@@ -1198,11 +1198,17 @@ int audio_stream_open(void) {
 void audio_stream_close(int id) { if (id >= 0 && id < NSTREAM) streams[id].open = false; }
 int audio_stream_write(int id, const int16_t *pcm, int frames) {
     if (id < 0 || id >= NSTREAM || !streams[id].open) return -1;
+    if (off_reason[0]) return -1;                 /* sound disabled: let the player stop instead of hanging */
     stream_t *s = &streams[id];
     uint32_t f = irq_save();
     int room = SRING - (int)(s->wr - s->rd), n = MIN(frames, room);
-    for (int i = 0; i < n; i++) { uint32_t at = (s->wr + i) % SRING; s->buf[at * 2] = pcm[i * 2]; s->buf[at * 2 + 1] = pcm[i * 2 + 1]; }
-    s->wr += n;
+    if (n > 0) {
+        uint32_t at = s->wr % SRING;
+        int first = MIN(n, SRING - (int)at);
+        memcpy(&s->buf[at * 2], pcm, (size_t)first * 2 * sizeof(int16_t));
+        if (n > first) memcpy(&s->buf[0], pcm + first * 2, (size_t)(n - first) * 2 * sizeof(int16_t));
+        s->wr += (uint32_t)n;
+    }
     irq_restore(f);
     return n;
 }
@@ -1211,7 +1217,7 @@ int audio_stream_queued(int id) {
     if (id < 0 || id >= NSTREAM || !streams[id].open) return 0;
     return (int)(streams[id].wr - streams[id].rd) + LEAD * BUFFRAMES;
 }
-int audio_stream_room(int id) { return id >= 0 && id < NSTREAM && streams[id].open ? SRING - (int)(streams[id].wr - streams[id].rd) : 0; }
+int audio_stream_room(int id) { return !off_reason[0] && id >= 0 && id < NSTREAM && streams[id].open ? SRING - (int)(streams[id].wr - streams[id].rd) : 0; }
 
 /* ======================= mixer + task ======================= */
 /* Nothing to mix: no open stream has queued frames and no voice is playing.
@@ -1233,7 +1239,11 @@ static void mix_into(int16_t *out, int frames) {
         stream_t *s = &streams[id];
         if (!s->open) continue;
         int n = MIN(frames, (int)(s->wr - s->rd));
-        for (int i = 0; i < n; i++) { uint32_t at = (s->rd + i) % SRING; acc[i * 2] += s->buf[at * 2]; acc[i * 2 + 1] += s->buf[at * 2 + 1]; }
+        uint32_t at = s->rd % SRING;
+        for (int i = 0; i < n; i++) {
+            acc[i * 2] += s->buf[at * 2]; acc[i * 2 + 1] += s->buf[at * 2 + 1];
+            if (++at == SRING) at = 0;
+        }
         s->rd += n;
     }
     for (int v = 0; v < NVOICE; v++) {

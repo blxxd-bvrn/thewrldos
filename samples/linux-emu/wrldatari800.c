@@ -29,6 +29,7 @@ static int atari_retrokey_down(const emu_keys_t *k, unsigned id) {
         return emu_key_down(k, (int)('A' + (id - RETROK_a)));
     if (id >= RETROK_0 && id <= RETROK_9)
         return emu_key_down(k, (int)('0' + (id - RETROK_0)));
+    if (id < 32 || id > 126) return 0;              /* Atari800 polls 320 ids every frame */
     for (int c = 32; c < 127; c++) {
         if (emu_lr_ascii_to_retrokey((unsigned char)c) != (int)id) continue;
         int key = (c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c;

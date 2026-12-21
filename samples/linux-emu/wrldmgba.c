@@ -15,7 +15,9 @@
 #include <mgba/core/core.h>
 #include <mgba/core/blip_buf.h>
 #include <mgba/core/config.h>
+#include <mgba/core/log.h>
 #include <mgba-util/vfs.h>
+#include <stdarg.h>
 #include <mgba/internal/gba/input.h>
 #include <mgba/internal/gb/input.h>
 
@@ -86,6 +88,14 @@ static void mgba_post_audio(struct mAVStream *stream, struct blip_t *left, struc
     }
 }
 
+/* mGBA's default logger printf()s every message; on THE WRLD OS stdout is the
+ * serial-backed log console, where a single line can cost milliseconds. */
+static void mgba_quiet_log(struct mLogger *l, int category, enum mLogLevel level,
+                           const char *fmt, va_list args) {
+    (void)l; (void)category; (void)level; (void)fmt; (void)args;
+}
+static struct mLogger mgba_quiet_logger = { mgba_quiet_log, NULL };
+
 static void mgba_on_key(void *ctx, const struct wrldwin_event *ev, int down) {
     mgba_app_t *a = ctx;
     if (ev->code != WK_F2) return;
@@ -131,6 +141,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     const char *rom_path = argv[1];
+    mLogSetDefaultLogger(&mgba_quiet_logger);
     struct VFile *rom = VFileOpen(rom_path, O_RDONLY);
     if (!rom) {
         fprintf(stderr, "wrldmgba: cannot read %s: %s\n", rom_path, strerror(errno));
@@ -154,6 +165,7 @@ int main(int argc, char **argv) {
     mCoreConfigSetDefaultIntValue(&core->config, "volume", 0x100);
     mCoreConfigSetDefaultIntValue(&core->config, "mute", 0);
     mCoreConfigSetDefaultUIntValue(&core->config, "sampleRate", MGBA_SAMPLE_RATE);
+    mCoreConfigSetDefaultValue(&core->config, "idleOptimization", "detect");
     if (!core->init(core)) {
         fprintf(stderr, "wrldmgba: could not initialize the emulator core\n");
         mCoreConfigDeinit(&core->config);

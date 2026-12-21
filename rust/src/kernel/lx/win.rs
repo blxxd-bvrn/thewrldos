@@ -101,6 +101,7 @@ const WINF_FRAMELESS: u32 = 2;       /* the program draws its own frame; pixels 
 const WINF_NATIVE_CHROME: u32 = 4;   /* the OS draws the browser chrome; the program supplies page pixels */
 const WF_RESIZABLE: c_int = 0x001;
 const WF_SKINNED: c_int = 0x200;
+const WF_SELF_PAINT: c_int = 0x400;
 const ICON_EXE: c_int = 13;
 const ICON_BROWSER: c_int = 64;
 const ICON_WRLD_NES: c_int = 86;
@@ -127,6 +128,7 @@ struct LxWin {
     frames: u32,
     owner: c_int,                                    /* pid of the process that created the window */
     browser: bool,                                   /* native WRLD OS browser chrome (WPE page pixels below it) */
+    opaque: bool,                                    /* frontend writes 0xFF alpha: win_paint can memcpy rows */
     page_down: bool,
     chrome_key: u32,
     next: *mut LxWin,
@@ -192,6 +194,8 @@ unsafe extern "C" fn win_paint(w: *mut Window) {
                         let s = *src.add(i);
                         *dst.add(x as usize + i) = if s >> 24 != 0 { s | 0xFF00_0000 } else { 0 };
                     }
+                } else if (*lw).opaque {
+                    ptr::copy_nonoverlapping(src, dst.add(x as usize), run as usize);
                 } else {
                     for i in 0..run as usize { *dst.add(x as usize + i) = *src.add(i) | 0xFF00_0000; }
                 }
@@ -320,13 +324,14 @@ pub unsafe fn lxwin_ioctl(o: *mut c_void, cmd: u64, arg: u64, vm: *mut Uvm) -> i
                 let exe = cstr(&(*(*th).proc_).exe);
                 let name = exe.rsplit(|&c| c == b'/').next().unwrap_or(&[]);
                 if name == b"wrldweb" { browser = true; (*w).icon = ICON_BROWSER; (*w).min_w = 480; (*w).min_h = 320; }
-                else if name == b"wrldnes" { (*w).icon = ICON_WRLD_NES; }
-                else if name == b"wrldmgba" { (*w).icon = ICON_WRLD_GBA; }
+                else if name == b"wrldnes" { (*w).icon = ICON_WRLD_NES; (*lw).opaque = true; }
+                else if name == b"wrldmgba" { (*w).icon = ICON_WRLD_GBA; (*lw).opaque = true; }
                 else if name == b"wrldatari" || name == b"wrldatari2600" ||
-                        name == b"wrldatari800" || name == b"wrldatari7800" { (*w).icon = ICON_WRLD_ATARI; }
-                else if name == b"wrldcoleco" { (*w).icon = ICON_WRLD_COLECO; }
+                        name == b"wrldatari800" || name == b"wrldatari7800" { (*w).icon = ICON_WRLD_ATARI; (*lw).opaque = true; }
+                else if name == b"wrldcoleco" { (*w).icon = ICON_WRLD_COLECO; (*lw).opaque = true; }
             }
             (*lw).browser = browser;
+            if !browser { (*w).flags |= WF_SELF_PAINT; }   /* emulators and other /dev/wrld/window clients paint on WIN_PRESENT */
             (*lw).next = ALL_WINS; ALL_WINS = lw;
             (*lw).w = w;
             if browser { wrldchrome_init(w); }

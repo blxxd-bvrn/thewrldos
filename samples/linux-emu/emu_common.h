@@ -208,25 +208,35 @@ static int emu_process_events(emu_win_t *g, emu_keys_t *keys, int timeout_ms, em
  * run a frame, 0 after handling an event, and -1 when the window closed.
  * While inactive (minimized or another window focused) it blocks in poll(). */
 static int emu_wait_frame(emu_win_t *g, emu_keys_t *keys, double *next, double fps, emu_key_fn cb, void *ctx) {
+    /* Drain events without waiting. The kernel's poll() wakes in 1 ms steps,
+     * so using it as the frame timer costs ~1000 wakeups/s per emulator even
+     * while minimized. nanosleep() sleeps until the next frame in one go. */
+    if (emu_process_events(g, keys, 0, cb, ctx) < 0 || !g->running) return -1;
     double now = emu_now_s();
-    int timeout = -1;
-    if (g->active) {
-        if (*next <= 0.0) *next = now;
-        if (now < *next) {
-            double ms = (*next - now) * 1000.0;
-            timeout = (int)(ms + 0.999);
-            if (timeout < 1) timeout = 1;
-        } else {
-            timeout = 0;
-        }
+    if (!g->active) {
+        *next = 0.0;
+        struct timespec ts = { 0, 16 * 1000000L };
+        nanosleep(&ts, NULL);
+        return 0;
     }
-    if (emu_process_events(g, keys, timeout, cb, ctx) < 0 || !g->running) return -1;
-    if (!g->active) { *next = 0.0; return 0; }
-    now = emu_now_s();
     if (*next <= 0.0 || g->activated) { *next = now; g->activated = 0; }
-    if (now + 0.0005 < *next) return 0;
+    if (now + 0.0005 < *next) {
+        double wait = *next - now;
+        struct timespec ts;
+        ts.tv_sec = (time_t)wait;
+        ts.tv_nsec = (long)((wait - (double)ts.tv_sec) * 1e9);
+        if (ts.tv_nsec < 0) ts.tv_nsec = 0;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+        if (emu_process_events(g, keys, 0, cb, ctx) < 0 || !g->running) return -1;
+        if (!g->active) { *next = 0.0; return 0; }
+        now = emu_now_s();
+        if (now + 0.0005 < *next) return 0;
+    }
     *next += 1.0 / fps;
-    if (*next < now - 0.10) *next = now + 1.0 / fps;
+    /* Drop missed frame debt after a stall instead of running back-to-back
+     * frames at 100% CPU trying to catch up. */
+    if (*next < now - 2.0 / fps) *next = now + 1.0 / fps;
     return 1;
 }
 
@@ -289,7 +299,7 @@ static void emu_present_lut8(emu_win_t *g, const uint8_t *src, const uint32_t *p
 
 /* Push 0xAARRGGBB pixels, aspect-preserving nearest-neighbour with integer
  * scaling when the window is large enough for pixel-perfect output. */
-static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh) {
+static void emu_present_rgb32_stride(emu_win_t *g, const uint32_t *src, int sw, int sh, int stride) {
     if (!g->px || sw <= 0 || sh <= 0 || g->w <= 0 || g->h <= 0) return;
     uint32_t *dst = g->px;
     int dw = g->w, dh = g->h;
@@ -301,7 +311,7 @@ static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh)
         int ow = sw * scale, oh = sh * scale;
         int ox = (dw - ow) / 2, oy = (dh - oh) / 2;
         for (int y = 0; y < sh; y++) {
-            const uint32_t *srow = src + (size_t)y * sw;
+            const uint32_t *srow = src + (size_t)y * stride;
             uint32_t *drow = dst + (size_t)(oy + y * scale) * dw + ox;
             if (scale == 1) {
                 for (int x = 0; x < sw; x++) drow[x] = srow[x] | 0xFF000000u;
@@ -325,7 +335,7 @@ static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh)
         int ox = (dw - dw2) / 2, oy = (dh - dh2) / 2;
         for (int y = 0; y < dh2; y++) {
             int srow_y = (int)((long long)y * sh / dh2);
-            const uint32_t *srow = src + (size_t)srow_y * sw;
+            const uint32_t *srow = src + (size_t)srow_y * stride;
             uint32_t *drow = dst + (size_t)(oy + y) * dw + ox;
             int sx = 0, err = 0;
             for (int x = 0; x < dw2; x++) {
@@ -335,6 +345,9 @@ static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh)
             }
         }
     }
+}
+static void emu_present_rgb32(emu_win_t *g, const uint32_t *src, int sw, int sh) {
+    emu_present_rgb32_stride(g, src, sw, sh, sw);
 }
 
 static inline uint32_t emu_rgb565_to_argb(uint16_t c) {

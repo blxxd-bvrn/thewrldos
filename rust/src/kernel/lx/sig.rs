@@ -140,6 +140,7 @@ pub unsafe fn lx_signal_check(th: *mut LxThread) -> bool {
     if th.is_null() { return false; }
     let p = (*th).proc_;
     if (*p).exiting { return true; }
+    if (*p).alarm_at == 0 && ((*th).sig_pending | (*p).sig_pending) == 0 { return false; }
     lx_signal_alarm_check(p);
     let all = (*th).sig_pending | (*p).sig_pending;
     if all == 0 { return false; }
@@ -250,6 +251,7 @@ pub unsafe fn lx_signal_deliver(r: *mut Regs) {
     let th = lx_current();
     if th.is_null() { return; }
     let p = (*th).proc_;
+    if (*p).alarm_at == 0 && ((*th).sig_pending | (*p).sig_pending) == 0 { return; }
     lx_signal_alarm_check(p);
     for sig in 1..=LX_NSIG {
         let bit = sig_bit(sig);

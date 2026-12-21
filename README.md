@@ -416,7 +416,10 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   Backspace = Select, F2 resets and Esc closes the window. Battery saves are written next to
   the ROM as `.sav`. The NES core (Agnes) now includes the NES APU (two pulse channels,
   triangle, noise and DMC) for stereo sound, and WRLD Snes9x runs the libretro Snes9x core
-  with linear DSP resampling for speed. `C:\Samples\ROMs` has tiny public-domain test ROMs
+  with linear DSP resampling for speed. Emulator frame pacing sleeps with `nanosleep` between
+  frames instead of the Linux layer's 1 ms poll loop, paused/minimized windows stop rendering,
+  Linux windows only repaint on `WRLDWIN_PRESENT`, and mGBA's per-frame logging and idle-loop
+  detection are tuned for speed. `C:\Samples\ROMs` has tiny public-domain test ROMs
   written for THE WRLD OS (the NES test plays a pulse tone); no commercial ROMs are included.
 - **WRLD Atari and WRLD ColecoVision** (Start menu > Games, or `start wrldatari` /
   `start wrldcoleco`, or the Linux-layer programs `wrldatari "C:\path\game.a26"` /
