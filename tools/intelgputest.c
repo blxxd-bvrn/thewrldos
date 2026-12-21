@@ -41,7 +41,7 @@ static int gfx_refresh_calls, cmd_flush_calls, cmd_invalidate_calls;
 static bool display_auto_flip;
 static int gmadr_read_calls, gmadr_write_calls, gmadr_bad;
 static bool cmd_sim_auto, cmd_sim_fail_once, cmd_reset_fail, cmd_gdrst_fail;
-static bool cmd_sim_ctx_ok, cmd_sim_wabb_ok, cmd_sim_csb_ok, cmd_sim_exec_ok;
+static bool cmd_sim_ctx_ok, cmd_sim_wabb_ok, cmd_sim_csb_ok, cmd_sim_exec_ok, cmd_sim_mocs_ok;
 static uint32_t cmd_sim_exec_marker, cmd_sim_exec_first;
 static int sim_elsp_writes, sim_elsp_count, sim_submissions;
 static uint32_t sim_elsp[4];
@@ -80,6 +80,7 @@ static void reset(void) {
     cmd_flush_calls = cmd_invalidate_calls = 0;
     cmd_sim_auto = true; cmd_sim_fail_once = false; cmd_reset_fail = false; cmd_gdrst_fail = false;
     cmd_sim_ctx_ok = cmd_sim_wabb_ok = cmd_sim_csb_ok = cmd_sim_exec_ok = false;
+    cmd_sim_mocs_ok = false;
     cmd_sim_exec_marker = cmd_sim_exec_first = 0;
     sim_elsp_writes = sim_elsp_count = sim_submissions = 0;
     memset(sim_elsp, 0, sizeof sim_elsp);
@@ -240,6 +241,25 @@ static void sim_elsp_submit(uint32_t ccid) {
     uint32_t wabb = *(uint32_t *)(p + 0x06C);
     if ((wabb & 0xFFFu) != 3u) ok = false;
     if (*(uint32_t *)(p + 0x10C) != 0x80000088u) ok = false;
+    /* Canonical Gen9 page-1 MOCS/L3CC context block. */
+    bool mocs_ok = true;
+    if (*(uint32_t *)(p + 0x600) != 0u || *(uint32_t *)(p + 0x604) != 0x1100108Bu) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x608) != 0xC800u || *(uint32_t *)(p + 0x60C) != 0x00000009u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x610) != 0xC804u || *(uint32_t *)(p + 0x614) != 0x00000030u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x618) != 0xC808u || *(uint32_t *)(p + 0x61C) != 0x0000003Bu) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x620) != 0xC80Cu || *(uint32_t *)(p + 0x624) != 0x00000030u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x608 + 63u * 8u) != 0xC8FCu ||
+        *(uint32_t *)(p + 0x60C + 63u * 8u) != 0x00000037u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x808) != 0x4DE0u || *(uint32_t *)(p + 0x80C) != 0u ||
+        *(uint32_t *)(p + 0x830) != 0x4DF4u || *(uint32_t *)(p + 0x834) != 0u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x850) != 0u || *(uint32_t *)(p + 0x854) != 0x1100103Fu) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x858) != 0xB020u || *(uint32_t *)(p + 0x85C) != 0x00300010u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x860) != 0xB024u || *(uint32_t *)(p + 0x864) != 0x00300030u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x858 + 31u * 8u) != 0xB09Cu ||
+        *(uint32_t *)(p + 0x85C + 31u * 8u) != 0x00100030u) mocs_ok = false;
+    if (*(uint32_t *)(p + 0x980) != 0x05000000u) mocs_ok = false;
+    cmd_sim_mocs_ok = mocs_ok;
+    if (!mocs_ok) ok = false;
     uint32_t pdlo = *(uint32_t *)(p + 0x09C);
     if (!pdlo) ok = false;
     for (int i = 0; i < 4; i++)
@@ -714,9 +734,10 @@ static void cmd_tests(void) {
     cmd_flush_calls = cmd_invalidate_calls = 0;
     check("RCS execlist probe passes", intelgpu_cmd_probe() && intelgpu_cmd_ready() && !intelgpu_cmd_wedged());
     check("RCS probe validated context/ring/WABB/batch and CSB",
-          cmd_sim_ctx_ok && cmd_sim_wabb_ok && cmd_sim_csb_ok &&
+          cmd_sim_ctx_ok && cmd_sim_wabb_ok && cmd_sim_csb_ok && cmd_sim_mocs_ok &&
           strstr(intelgpu_cmd_status(), "PASSED") && strstr(intelgpu_cmd_status(), "CSB done") &&
           intelgpu_cmd_rpcs() == 0x80000088u && sim_submissions == 1 && sim_elsp_writes == 4);
+    check("RCS context programs canonical Gen9 MOCS/L3CC tables", cmd_sim_mocs_ok);
     check("RCS probe flushed pages, released forcewake and cleaned GTT",
           cmd_flush_calls > 0 && cmd_invalidate_calls > 0 && regs[TEST_FW_RENDER / 4] == 0 &&
           !any_gtt_pte_present());

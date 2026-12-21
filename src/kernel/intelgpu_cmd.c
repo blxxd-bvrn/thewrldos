@@ -43,6 +43,11 @@
 #define RCS_SNB_GMCH         0x50u
 #define RCS_FUSE2            0x9120u
 #define RCS_EU_DISABLE(s)    (0x9134u + (uint32_t)(s) * 4u)
+#define RCS_MOCS_CTRL_BASE   0xC800u   /* GEN9_GFX_MOCS(0..63) */
+#define RCS_MOCS_L3CC_BASE   0xB020u   /* GEN9_LNCFCMOCS(0..31) */
+#define RCS_MOCS_COUNT       64u
+#define RCS_MOCS_L3CC_COUNT  32u
+#define RCS_LRI_POSTED(count) (0x11001000u | ((2u * (uint32_t)(count) - 1u) & 0xFFu))
 
 #define CTX_PAGES            22u
 #define CTX_BYTES            (CTX_PAGES * 4096u)
@@ -216,6 +221,53 @@ static void cmd_fill_wabb(uint32_t *w, uint32_t scratch_ggtt, bool pooled) {
     /* 48 dwords = 3 cachelines; loop above leaves padding as zero (MI_NOOP). */
 }
 
+/* Gen9 RCS MOCS/L3CC tables in the logical-context register-state page.
+ * Values follow Linux i915's skl_mocs_table: index 0 uncached (0x09),
+ * index 1 page-table (0x30), index 2 write-back (0x3B), 3..62 PTE fill,
+ * index 63 L3-evict (0x37).  The 3D backend uses index 2 (WB).  These live
+ * at the PRM's canonical page-1 offsets 0x600..0x980, after the 44-register
+ * CS GPR block used by gen9_rcs_offsets. */
+static void cmd_build_mocs(uint8_t *p) {
+#define CW(off, val) (*(uint32_t *)(p + (off)) = (uint32_t)(val))
+#define CREG(off, reg, val) do { CW((off), (reg)); CW((off) + 4u, (val)); } while (0)
+    uint32_t mocs[RCS_MOCS_COUNT];
+    for (uint32_t i = 0; i < RCS_MOCS_COUNT; i++) mocs[i] = 0x00000030u;
+    mocs[0] = 0x00000009u;      /* I915_MOCS_UNCACHED */
+    mocs[1] = 0x00000030u;      /* I915_MOCS_PTE */
+    mocs[2] = 0x0000003Bu;      /* I915_MOCS_CACHED (WB) */
+    mocs[63] = 0x00000037u;     /* L3 eviction entry */
+
+    static const uint32_t tr_regs[6] = {
+        0x4DE0u, 0x4DE4u, 0x4DE8u, 0x4DECu, 0x4DF0u, 0x4DF4u
+    };
+    CW(0x600, 0);                       /* MI_NOOP before LRI */
+    CW(0x604, RCS_LRI_POSTED(70));      /* 64 GFX_MOCS + 6 TR regs */
+    uint32_t off = 0x608u;
+    for (uint32_t i = 0; i < RCS_MOCS_COUNT; i++) {
+        CREG(off, RCS_MOCS_CTRL_BASE + i * 4u, mocs[i]);
+        off += 8u;
+    }
+    for (uint32_t k = 0; k < 6u; k++) {
+        CREG(off, tr_regs[k], 0u);
+        off += 8u;
+    }
+    /* 0x838..0x840 NOOPs, 0x844/0x848 left as NOOP (preserve L3CNTLREG). */
+    CW(0x850, 0);                       /* MI_NOOP before L3CC LRI */
+    CW(0x854, RCS_LRI_POSTED(RCS_MOCS_L3CC_COUNT));
+    uint32_t l3cc[RCS_MOCS_L3CC_COUNT];
+    for (uint32_t j = 0; j < RCS_MOCS_L3CC_COUNT; j++) l3cc[j] = 0x00300030u;
+    l3cc[0] = 0x00300010u;
+    l3cc[31] = 0x00100030u;
+    off = 0x858u;
+    for (uint32_t j = 0; j < RCS_MOCS_L3CC_COUNT; j++) {
+        CREG(off, RCS_MOCS_L3CC_BASE + j * 4u, l3cc[j]);
+        off += 8u;
+    }
+    CW(0x980, 0x05000000u);             /* MI_BATCH_BUFFER_END */
+#undef CREG
+#undef CW
+}
+
 static void cmd_build_context(intelgpu_gtt_obj_t *ctx, intelgpu_gtt_obj_t *ring, intelgpu_gtt_obj_t *wabb,
                               intelgpu_gtt_obj_t *pd, uint32_t rpcs) {
     memset(ctx->backing, 0, ctx->bytes);
@@ -267,6 +319,7 @@ static void cmd_build_context(intelgpu_gtt_obj_t *ctx, intelgpu_gtt_obj_t *ring,
     CREG(off, 0x2068, 0);
 #undef CREG
 #undef CW
+    cmd_build_mocs(p);
     memset(ring->backing, 0, ring->bytes);
     uint32_t *r = (uint32_t *)ring->backing;
     r[0] = 0x04000001u;                       /* MI_ARB_ON_OFF | ENABLE */

@@ -64,16 +64,19 @@ None of it has been verified on a physical machine by this project yet: a report
   `intelgpu=gtt` (display-safe GGTT allocation + PTE/GMADR self-test), `intelgpu=submit`
   (minimal Gen9 execlist no-op/fence probe with bounded reset/retry), `intelgpu=display`
   (same-mode linear primary-plane flip to a WRLD GGTT framebuffer with rollback), or
-  `intelgpu=all`. `intelgpu=3d`/`all` also enables a host-tested Gen9 EU/SM3 compiler and
-  minimal non-textured VS/PS 3D backend behind `gpu3d_backend_t` (textures, flow control,
-  unsupported formats/states and Gen9 LP fall back per draw to the CPU). RCS MOCS-table
-  initialization and real hardware pixel validation are still pending, full runtime
+  `intelgpu=all`. `intelgpu=3d`/`3dtest`/`all` also enables a host-tested Gen9 EU/SM3
+  compiler and minimal VS/PS + 2D-texture 3D backend behind `gpu3d_backend_t`; the LRC
+  context programs the canonical Gen9 MOCS/L3CC tables, staging objects (including
+  textures) are resident and reused, and backend init must pass a deterministic
+  colour+depth self-test before any user draw is allowed (flow control, border
+  addressing, mipmaps, unsupported formats/states and Gen9 LP fall back per draw to
+  the CPU). Real hardware pixel validation is still pending, full runtime
   modeset is not implemented, and any failed stage leaves the firmware framebuffer and
   WRLD Basic Display in charge. Safe mode, `video=basic` and `intelgpu=off` skip it.
   Unsupported Intel generations, AMD and NVIDIA keep the CPU-rendered Basic Display path.
-  `make check-intel` runs 118 driver-mock checks, 65 EU/SM3 compiler checks and 223 Gen9
-  3D state/backend checks; **physical Intel hardware validation is still required** before
-  relying on any opt-in stage.
+  `make check-intel` runs the driver-mock, EU/SM3 compiler and Gen9 3D state/backend
+  checks; **physical Intel hardware validation is still required** before relying on any
+  opt-in stage.
 - **Sound:** Intel HD Audio, AC'97, C-Media CMI8738, Ensoniq AudioPCI, Sound Blaster 16, USB audio
   (class 1 and 2, stereo or a wider stream with the stereo mix in the first two channels). The
   class is detected from the streaming interface's protocol and cross-checked with the control

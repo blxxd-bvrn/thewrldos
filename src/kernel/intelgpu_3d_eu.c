@@ -1,4 +1,6 @@
 /* Gen9 EU machine-code encoder and minimal legacy SM3 subset compiler.
+ * Hardware opcodes follow Mesa's pre-Xe table / Gen9 PRM (MOV=1, ADD=64,
+ * MUL=65, MATH=56, FRC=67, DP3=86, DP4=84, PLN=90, MAD=91, NOP=126, SEND=49).
  *
  * This file is deliberately self-contained and host-testable: the encoder is
  * pure bit packing and the compiler only needs memcpy/memset/snprintf.  It is
@@ -175,7 +177,7 @@ void intelgpu_eu_encode_send(uint32_t out[4], uint8_t sfid, uint8_t exec_size,
 
     if (dst) {
         w1 |= ((uint32_t)(dst->file & 3u)) << 3;
-        w1 |= ((uint32_t)(dst->hw_type & 0xFu)) << 5;
+        w1 |= ((uint32_t)(INTELGPU_EU_TYPE_UD & 0xFu)) << 5;  /* SEND dst is UD */
         w1 |= ((uint32_t)(dst->subreg & 0x1Fu)) << 16;
         w1 |= ((uint32_t)(dst->reg & 0xFFu)) << 21;
         w1 |= ((uint32_t)(dst->hstride & 3u)) << 29;
@@ -183,20 +185,20 @@ void intelgpu_eu_encode_send(uint32_t out[4], uint8_t sfid, uint8_t exec_size,
     }
     if (src0) {
         w1 |= ((uint32_t)(src0->file & 3u)) << 9;
-        w1 |= ((uint32_t)(src0->hw_type & 0xFu)) << 11;
+        w1 |= ((uint32_t)(INTELGPU_EU_TYPE_UD & 0xFu)) << 11; /* SEND src0 is UD */
         w2 |= (uint32_t)(src0->subreg & 0x1Fu);
         w2 |= ((uint32_t)(src0->reg & 0xFFu)) << 5;
-        w2 |= ((uint32_t)(src0->abs & 1u)) << 13;
-        w2 |= ((uint32_t)(src0->negate & 1u)) << 14;
+        /* bit 77 (abs) selects a register descriptor; we always use the
+         * immediate descriptor in bits 127:96, so it stays clear. */
         w2 |= ((uint32_t)(src0->address_mode & 1u)) << 15;
         w2 |= ((uint32_t)(src0->hstride & 3u)) << 16;
         w2 |= ((uint32_t)(src0->width & 7u)) << 18;
         w2 |= ((uint32_t)(src0->vstride & 0xFu)) << 21;
     }
-    /* Src1 is the immediate descriptor (file IMM, type D); bits 127:96 hold
+    /* Src1 is the immediate descriptor (file IMM, type UD); bits 127:96 hold
      * the descriptor with the EOT bit at bit 31. */
     w2 |= ((uint32_t)(INTELGPU_EU_FILE_IMM & 3u)) << 25;
-    w2 |= ((uint32_t)(INTELGPU_EU_TYPE_D & 0xFu)) << 27;
+    w2 |= ((uint32_t)(INTELGPU_EU_TYPE_UD & 0xFu)) << 27;
 
     out[0] = w0;
     out[1] = w1;
@@ -216,6 +218,18 @@ uint32_t intelgpu_eu_urb_write_desc(uint32_t slots)
 }
 uint32_t intelgpu_eu_rt_write_desc(void) { return INTELGPU_EU_RT_WRITE_DESC; }
 
+uint32_t intelgpu_eu_sampler_desc(uint32_t bti, uint32_t sampler, bool explicit_lod)
+{
+    uint32_t msg_type = explicit_lod ? 2u : 0u;   /* SAMPLE / SAMPLE_LOD */
+    uint32_t mlen = explicit_lod ? 3u : 2u;
+    return (bti & 0xFFu) |
+           ((sampler & 0xFu) << 8) |
+           ((msg_type & 0x1Fu) << 12) |
+           (1u << 17) |                           /* SIMD8 low bit */
+           (4u << 20) |                           /* response length = 4 GRFs */
+           ((mlen & 0xFu) << 25);                 /* message length */
+}
+
 /* ============================================================
  * 2. Compact SM3 IR and parser
  * ============================================================ */
@@ -230,7 +244,7 @@ uint32_t intelgpu_eu_rt_write_desc(void) { return INTELGPU_EU_RT_WRITE_DESC; }
 enum { OPK_TEMP, OPK_INPUT, OPK_CONST, OPK_OUTPUT, OPK_COLOR };
 enum {
     IR_MOV, IR_ADD, IR_SUB, IR_MUL, IR_MAD, IR_DP3, IR_DP4,
-    IR_RCP, IR_RSQ, IR_EXP, IR_LOG, IR_FRC
+    IR_RCP, IR_RSQ, IR_EXP, IR_LOG, IR_FRC, IR_TEX, IR_TEXL
 };
 
 typedef struct {
@@ -246,6 +260,7 @@ typedef struct {
 typedef struct {
     uint8_t op;
     uint8_t nsrc;
+    uint8_t sampler;   /* combined texture/sampler slot for IR_TEX/IR_TEXL */
     eu_op_t dst;
     eu_op_t src[3];
 } eu_ir_t;
@@ -258,6 +273,9 @@ typedef struct {
     int nir;
 
     bool input_decl[EU_MAX_INPUTS], input_used[EU_MAX_INPUTS];
+    bool sampler_decl[8], sampler_used[8];
+    int max_sampler;
+    bool has_tex;
     int ps_input_sem[EU_MAX_INPUTS];
     bool output_decl[EU_MAX_OUTPUTS], output_used[EU_MAX_OUTPUTS];
     int output_sem[EU_MAX_OUTPUTS];
@@ -282,6 +300,7 @@ typedef struct {
     int pos_block;
     int payload_mlen;
     uint32_t urb_desc;
+    int tex_payload_grf, tex_resp_grf;
     int scratch_imm0, scratch_imm1, scratch_t0, scratch_t1;
 } eu_state_t;
 
@@ -417,6 +436,12 @@ static bool parse_stage(eu_state_t *st, const gpu3d_stage_t *stage,
     for (int i = 0; i < EU_MAX_INPUTS; i++) st->ps_input_sem[i] = -1;
     for (int i = 0; i < EU_MAX_OUTPUTS; i++) st->output_sem[i] = -1;
     for (int i = 0; i < EU_MAX_SEMS; i++) st->sem_slot[i] = -1;
+    for (int i = 0; i < 8; i++) {
+        st->sampler_decl[i] = false;
+        st->sampler_used[i] = false;
+    }
+    st->max_sampler = -1;
+    st->has_tex = false;
     st->max_const_row = -1;
     st->max_const_used = -1;
 
@@ -462,7 +487,12 @@ static bool parse_stage(eu_state_t *st, const gpu3d_stage_t *stage,
                     st->output_used[0] = true;
                 } else if (rt == SMR_SAMPLER) {
                     if (idx < 0 || idx >= 8) { eu_why(why, why_cap, "sampler index out of range"); return false; }
-                    /* Accepted declaration; TEX/TEXL itself is rejected below. */
+                    /* D3D9 DCL sampler texture-type field: only 2D supported. */
+                    if ((usage & 0x78000000u) != (2u << 27)) {
+                        eu_why(why, why_cap, "unsupported sampler texture type");
+                        return false;
+                    }
+                    st->sampler_decl[idx] = true;
                 } else { eu_why(why, why_cap, "unsupported pixel DCL"); return false; }
             } else {
                 if (rt == SMR_INPUT) {
@@ -519,9 +549,8 @@ static bool parse_stage(eu_state_t *st, const gpu3d_stage_t *stage,
         case SMO_EXP: irop = IR_EXP; need = 2; break;
         case SMO_LOG: irop = IR_LOG; need = 2; break;
         case SMO_FRC: irop = IR_FRC; need = 2; break;
-        case SMO_TEX: case SMO_TEXL:
-            eu_why(why, why_cap, "unsupported SM3 TEX/TEXL");
-            return false;
+        case SMO_TEX: irop = IR_TEX; need = 3; break;
+        case SMO_TEXL: irop = IR_TEXL; need = 3; break;
         case SMO_IFC: case SMO_ELSE: case SMO_ENDIF:
             eu_why(why, why_cap, "unsupported SM3 flow control");
             return false;
@@ -536,10 +565,38 @@ static bool parse_stage(eu_state_t *st, const gpu3d_stage_t *stage,
         eu_ir_t ir;
         memset(&ir, 0, sizeof ir);
         ir.op = (uint8_t)irop;
-        ir.nsrc = (uint8_t)(need - 1);
         if (!parse_dst(st, w[pc + 1], &ir.dst, why, why_cap)) return false;
-        for (int i = 0; i < need - 1; i++)
-            if (!parse_src(st, w[pc + 2 + (uint32_t)i], &ir.src[i], why, why_cap)) return false;
+        if (irop == IR_TEX || irop == IR_TEXL) {
+            if (!st->pixel) { eu_why(why, why_cap, "vertex texture sampling unsupported"); return false; }
+            if (((t >> 16) & 0xFFu) != 0u) {
+                eu_why(why, why_cap, "unsupported TEX project/bias control");
+                return false;
+            }
+            if (!parse_src(st, w[pc + 2], &ir.src[0], why, why_cap)) return false;
+            uint32_t stok = w[pc + 3];
+            if (sm3_rtype(stok) != SMR_SAMPLER) {
+                eu_why(why, why_cap, "texture instruction missing sampler");
+                return false;
+            }
+            int slot = sm3_idx(stok);
+            if (slot < 0 || slot >= 8 || !st->sampler_decl[slot]) {
+                eu_why(why, why_cap, "undeclared sampler slot");
+                return false;
+            }
+            st->sampler_used[slot] = true;
+            if (slot > st->max_sampler) st->max_sampler = slot;
+            if (((stok >> 24) & 0xFu) != 0u || ((stok >> 16) & 0xFFu) != 0xE4u) {
+                eu_why(why, why_cap, "unsupported sampler swizzle/modifier");
+                return false;
+            }
+            ir.sampler = (uint8_t)slot;
+            ir.nsrc = 1;
+            st->has_tex = true;
+        } else {
+            ir.nsrc = (uint8_t)(need - 1);
+            for (int i = 0; i < need - 1; i++)
+                if (!parse_src(st, w[pc + 2 + (uint32_t)i], &ir.src[i], why, why_cap)) return false;
+        }
         if (ir.dst.saturate &&
             !(irop == IR_MOV || irop == IR_ADD || irop == IR_SUB || irop == IR_MUL ||
               irop == IR_MAD || irop == IR_DP3 || irop == IR_DP4)) {
@@ -646,6 +703,17 @@ static bool plan_grfs(eu_state_t *st, char *why, size_t why_cap)
         st->temp_grf_count += 4;
     }
     if (next > EU_BODY_GRF_LIMIT) { eu_why(why, why_cap, "temporary GRF budget exceeded"); return false; }
+    st->tex_payload_grf = st->tex_resp_grf = -1;
+    if (st->has_tex) {
+        /* SEND sampler payload (2-3 GRFs) and 4-GRF response scratch; both
+         * bases are 4-GRF aligned and stay below the EOT payload at g112. */
+        next = (next + 3) & ~3;
+        st->tex_payload_grf = next;
+        next += 4;
+        st->tex_resp_grf = next;
+        next += 4;
+        if (next > EU_BODY_GRF_LIMIT) { eu_why(why, why_cap, "texture GRF budget exceeded"); return false; }
+    }
     st->scratch_imm0 = next++;
     st->scratch_imm1 = next++;
     st->scratch_t0 = next++;
@@ -931,6 +999,44 @@ static bool lower_ir(eu_emit_t *e, const eu_ir_t *ir)
         }
         return true;
     }
+    case IR_TEX: case IR_TEXL: {
+        if (!st->pixel || st->tex_payload_grf < 0 || st->tex_resp_grf < 0) {
+            eu_fail(e, "texture sampling not planned for this stage");
+            return false;
+        }
+        /* Payload order: SAMPLE [U,V], SAMPLE_LOD [LOD,U,V].  SM3 TEXL takes
+         * the LOD from the coordinate source's swizzled w component. */
+        int comps[3];
+        int ncomp;
+        if (ir->op == IR_TEXL) {
+            comps[0] = 3; comps[1] = 0; comps[2] = 1; ncomp = 3;
+        } else {
+            comps[0] = 0; comps[1] = 1; ncomp = 2;
+        }
+        for (int k = 0; k < ncomp; k++) {
+            eu_src_t s;
+            if (!get_src_comp(st, &ir->src[0], comps[k], &s)) {
+                eu_fail(e, "unmapped texture coordinate");
+                return false;
+            }
+            intelgpu_eu_reg_t a, dd = reg_dst_grf(st->tex_payload_grf + k);
+            if (!prep_src(e, &s, st->scratch_imm0, &a)) return false;
+            emit_alu(e, INTELGPU_EU_OP_MOV, 0, &dd, &a, NULL, false);
+        }
+        intelgpu_eu_reg_t sdst = reg_dense_mod(st->tex_resp_grf, 0, 0);
+        intelgpu_eu_reg_t ssrc = reg_dense_mod(st->tex_payload_grf, 0, 0);
+        uint32_t desc = intelgpu_eu_sampler_desc((uint32_t)ir->sampler + 1u,
+                                                 (uint32_t)ir->sampler,
+                                                 ir->op == IR_TEXL);
+        uint32_t w[4];
+        intelgpu_eu_encode_send(w, 2, 3, &sdst, &ssrc, desc);
+        eu_put(e, w);
+        /* Copy only destination-masked components from the 4-GRF response. */
+        for (int d = 0; d < 4; d++) if (ir->dst.mask & (1 << d)) {
+            emit_copy(e, dbase + d, st->tex_resp_grf + d);
+        }
+        return true;
+    }
     default:
         eu_fail(e, "unknown IR instruction");
         return false;
@@ -1097,6 +1203,9 @@ bool intelgpu_eu_compile(const gpu3d_stage_t *stage, bool pixel,
             if (st.output_decl[i] || st.output_used[i]) meta->output_count++;
         for (int i = 0; i < EU_MAX_SEMS; i++)
             if (st.sem_used[i]) meta->semantic_count++;
+        for (int i = 0; i < 8; i++)
+            if (st.sampler_used[i]) meta->sampler_count++;
+        meta->max_sampler = st.max_sampler >= 0 ? (uint32_t)st.max_sampler + 1u : 0u;
         meta->constant_rows = st.max_const_row >= 0 ? (uint32_t)st.max_const_row + 1u : 0u;
         meta->constant_rows_used = st.max_const_used >= 0 ? (uint32_t)st.max_const_used + 1u : 0u;
         meta->temp_grfs = (uint32_t)st.temp_grf_count;

@@ -1,5 +1,6 @@
 /* Intel Gen9 (Skylake/Kaby/Coffee/Comet Lake) RCS 3D state encoder and minimal
- * gpu3d_backend_t front end for non-textured WRLD fixed-function / SM3 draws.
+ * gpu3d_backend_t front end for WRLD fixed-function / SM3 draws, including
+ * 2D RGBA8/BGRA8 textures with nearest/linear filtering and SM3 TEX/TEXL.
  *
  * The packet and memory-structure layouts below follow the public Gen9
  * (Skylake) command reference / Mesa gen9.xml layouts:
@@ -10,9 +11,8 @@
  *   - absolute GPU addresses are 32-bit GGTT VAs from intelgpu_gtt_alloc;
  *   - MOCS fields use the 7-bit MEMORY_OBJECT_CONTROL_STATE encoding
  *     (Index-to-MOCS-Tables in bits 6:1, i.e. index << 1).  The backend uses
- *     Gen9 i915 table index 4 (WB); the RCS context MOCS table entry 4 must
- *     be programmed by the context owner (pending hardware validation, see
- *     the note in the .c file).
+ *     the Gen9 i915 write-back table index 2 (0x3B), which the persistent
+ *     RCS context programs through the canonical page-1 MOCS/L3CC LRIs.
  *
  * All builders are pure functions with explicit capacities so they can be
  * exercised on the host without a GPU or a kernel runtime. */
@@ -33,7 +33,7 @@
 #define INTELGPU_3D_SUBMIT_TIMEOUT_MS  2000u
 
 /* ---- MOCS --------------------------------------------------------------- */
-#define INTELGPU_3D_MOCS_WB_INDEX      4u
+#define INTELGPU_3D_MOCS_WB_INDEX      2u
 #define INTELGPU_3D_MOCS_FIELD(index)  ((uint32_t)(((uint32_t)(index) & 0x3Fu) << 1))
 
 /* ---- Gen9 surface formats ----------------------------------------------- */
@@ -131,15 +131,16 @@
 
 /* ---- state / dynamic memory layout (offsets from state base) ------------ */
 #define INTELGPU_3D_RT_SURFACE_OFFSET      0u    /* 64B RENDER_SURFACE_STATE */
-#define INTELGPU_3D_PS_BINDING_TABLE_OFFSET 64u  /* 64B binding table (1 entry) */
+#define INTELGPU_3D_PS_BINDING_TABLE_OFFSET 64u  /* 64B binding table (16 entries) */
 #define INTELGPU_3D_VS_BINDING_TABLE_OFFSET 128u /* 64B empty binding table */
-#define INTELGPU_3D_SAMPLER_OFFSET         192u  /* 64B disabled SAMPLER_STATE */
-#define INTELGPU_3D_BLEND_OFFSET           256u  /* 64B BLEND_STATE (3 dwords) */
-#define INTELGPU_3D_CC_OFFSET              320u  /* 64B COLOR_CALC_STATE (6 dwords) */
-#define INTELGPU_3D_SF_VIEWPORT_OFFSET     384u  /* 64B SF_CLIP_VIEWPORT */
-#define INTELGPU_3D_SCISSOR_OFFSET         448u  /* 64B SCISSOR_RECT */
-#define INTELGPU_3D_CC_VIEWPORT_OFFSET     512u  /* 64B CC_VIEWPORT */
-#define INTELGPU_3D_STATE_TOTAL_BYTES      576u
+#define INTELGPU_3D_SAMPLER_OFFSET         192u  /* 8 * 16B SAMPLER_STATE */
+#define INTELGPU_3D_BLEND_OFFSET           320u  /* 64B BLEND_STATE (3 dwords) */
+#define INTELGPU_3D_CC_OFFSET              384u  /* 64B COLOR_CALC_STATE (6 dwords) */
+#define INTELGPU_3D_SF_VIEWPORT_OFFSET     448u  /* 64B SF_CLIP_VIEWPORT */
+#define INTELGPU_3D_SCISSOR_OFFSET         512u  /* 64B SCISSOR_RECT */
+#define INTELGPU_3D_CC_VIEWPORT_OFFSET     576u  /* 64B CC_VIEWPORT */
+#define INTELGPU_3D_TEX_SURFACE_OFFSET     640u  /* 8 * 64B texture RENDER_SURFACE_STATE */
+#define INTELGPU_3D_STATE_TOTAL_BYTES      1152u
 
 /* ---- PIPE_CONTROL flag words (second dword; packet bits 32..63) --------- */
 #define INTELGPU_3D_PIPE_DEPTH_FLUSH       (1u << 0)
@@ -185,10 +186,22 @@ typedef struct {
     uint32_t vs_sbe_read_offset;   /* VUE slots skipped (header + position) */
     uint32_t vs_sbe_read_length;   /* 32B units */
     uint32_t ps_sbe_read_length;   /* 32B units */
+    uint32_t ps_sampler_count;     /* distinct PS sampler slots used */
+    uint32_t ps_sampler_max;       /* highest PS sampler slot + 1 (0 = none) */
     bool has_varyings;
 } intelgpu_3d_program_t;
 
 /* ---- draw state description and GPU addresses --------------------------- */
+typedef struct {
+    uint32_t width, height;
+    uint32_t pitch;                /* staging linear pitch, padded to 64B */
+    uint32_t format;               /* Gen9 surface format (BGRA8/RGBA8) */
+    uint32_t address_u, address_v; /* D3D texture addressing 1..5; border (4) rejected */
+    uint32_t border;               /* packed RGBA border colour */
+    bool linear;                   /* true = bilinear, false = nearest */
+    bool bgra;
+} intelgpu_3d_texture_desc_t;
+
 typedef struct {
     uint32_t width, height;
     uint32_t color_pitch, depth_pitch; /* staging row pitch, padded to 64B */
@@ -205,6 +218,8 @@ typedef struct {
     uint32_t color_mask;           /* bit0 R, bit1 G, bit2 B, bit3 A */
     uint32_t src_blend, dst_blend, blend_op, src_alpha, dst_alpha, alpha_op;
     uint32_t input_slots, nvertices, nindices;
+    uint32_t ntextures;
+    intelgpu_3d_texture_desc_t texture[GPU3D_MAX_TEXTURES];
     intelgpu_3d_program_t prog;
 } intelgpu_3d_state_desc_t;
 
@@ -217,6 +232,7 @@ typedef struct {
     uint32_t instr_va;             /* InstructionBaseAddress */
     uint32_t state_pages;          /* 4KB units, >= 1 */
     uint32_t instr_pages;          /* 4KB units, >= 1 */
+    uint32_t texture_va[GPU3D_MAX_TEXTURES];
 } intelgpu_3d_gpu_layout_t;
 
 /* ---- packet writer ------------------------------------------------------ */
@@ -244,8 +260,14 @@ void intelgpu_3d_build_render_surface_state(intelgpu_3d_render_surface_state_t *
                                             uint32_t va, uint32_t width, uint32_t height,
                                             uint32_t pitch_bytes, uint32_t format,
                                             uint32_t mocs_index);
+void intelgpu_3d_build_texture_surface_state(intelgpu_3d_render_surface_state_t *s,
+                                             uint32_t va, uint32_t width, uint32_t height,
+                                             uint32_t pitch_bytes, uint32_t format,
+                                             uint32_t mocs_index);
 void intelgpu_3d_build_binding_table_entry(intelgpu_3d_binding_table_state_t *e,
                                            uint32_t surface_state_offset);
+void intelgpu_3d_build_sampler_state(intelgpu_3d_sampler_state_t *s, bool linear,
+                                     uint32_t address_u, uint32_t address_v);
 void intelgpu_3d_build_sampler_state_disabled(intelgpu_3d_sampler_state_t *s);
 void intelgpu_3d_build_blend_state(intelgpu_3d_blend_state_t *s, bool blend,
                                    uint32_t src_factor, uint32_t dst_factor,
@@ -399,5 +421,15 @@ extern const gpu3d_backend_t gpu3d_intel_backend;
 bool intelgpu_3d_available_internal(void);
 const char *intelgpu_3d_status_internal(void);
 void intelgpu_3d_diagnostics_internal(char *out, size_t cap);
+/* Deterministic hardware bring-up self-test: one full-target non-textured
+ * draw with a constant colour plus a depth-write check.  Runs once during
+ * backend init (and from host tests); any mismatch leaves the CPU fallback in
+ * charge. */
+bool intelgpu_3d_selftest_internal(void);
+bool intelgpu_3d_selftest_passed_internal(void);
+const char *intelgpu_3d_selftest_status_internal(void);
+/* Release resident staging objects (host tests / explicit teardown).  Never
+ * call while a batch may still reference them. */
+void intelgpu_3d_cache_release_internal(void);
 
 #endif

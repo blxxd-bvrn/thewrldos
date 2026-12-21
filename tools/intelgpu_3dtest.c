@@ -34,6 +34,7 @@ static float u2f(uint32_t v) { union { float f; uint32_t u; } u; u.u = v; return
 /* ---------------- mocked kernel / driver services ---------------- */
 void *kmalloc(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
+void klog(const char *fmt, ...) { (void)fmt; }
 
 typedef struct {
     uint32_t va;
@@ -50,7 +51,7 @@ static bool mock_ready = true, mock_wedged, mock_lp, mock_submit_result = true;
 static int mock_submit_calls;
 static uint32_t mock_last_batch_words, mock_batch_copy[2048];
 static bool mock_fill_on_submit;
-static int mock_fill_base;
+static int mock_fill_color_idx = -1, mock_fill_depth_idx = -1;
 static uint32_t mock_fill_color_word, mock_fill_depth_word;
 
 static void mock_reset_allocator(void) {
@@ -60,6 +61,8 @@ static void mock_reset_allocator(void) {
     mock_alloc_count = mock_live = mock_frees = mock_alloc_calls = 0;
     mock_fail_at = -1;
     mock_next_va = 0x00100000u;
+    mock_fill_on_submit = false;
+    mock_fill_color_idx = mock_fill_depth_idx = -1;
 }
 bool intelgpu_gtt_alloc(intelgpu_gtt_obj_t *obj, uint32_t bytes, uint32_t align) {
     if (!obj || !bytes) return false;
@@ -127,12 +130,13 @@ bool intelgpu_cmd_submit_batch(const uint32_t *words, uint32_t nwords, uint32_t 
     }
     if (!mock_ready || mock_wedged || !mock_submit_result) return false;
     if (mock_fill_on_submit) {
+        int idxs[2] = { mock_fill_color_idx, mock_fill_depth_idx };
+        uint32_t vals[2] = { mock_fill_color_word, mock_fill_depth_word };
         for (int k = 0; k < 2; k++) {
-            int ai = mock_fill_base + k;
+            int ai = idxs[k];
             if (ai < 0 || ai >= mock_alloc_count || !mock_allocs[ai].live) continue;
-            uint32_t value = k == 0 ? mock_fill_color_word : mock_fill_depth_word;
             uint32_t *p = (uint32_t *)(void *)mock_allocs[ai].backing;
-            for (uint32_t i = 0; i < mock_allocs[ai].bytes / 4u; i++) p[i] = value;
+            for (uint32_t i = 0; i < mock_allocs[ai].bytes / 4u; i++) p[i] = vals[k];
         }
     }
     return true;
@@ -145,7 +149,7 @@ enum { SMR_TEMP = 0, SMR_INPUT = 1, SMR_CONST = 2, SMR_OUTPUT = 6,
        SMR_COLOR = 8, SMR_SAMPLER = 10 };
 enum { SMO_MOV = 1, SMO_ADD = 2, SMO_SUB = 3, SMO_MAD = 4, SMO_MUL = 5,
        SMO_DP3 = 8, SMO_DP4 = 9, SMO_FRC = 19, SMO_DCL = 31, SMO_IFC = 41,
-       SMO_TEX = 66, SMO_DEF = 81 };
+       SMO_TEX = 66, SMO_DEF = 81, SMO_TEXL = 95 };
 #define SWZ_XYZW 0xE4u
 static void sb_put(sbuf_t *b, uint32_t v) { if (b->n < MAXW) b->w[b->n++] = v; }
 static void sb_ins(sbuf_t *b, uint32_t op, uint32_t nargs) {
@@ -220,6 +224,46 @@ static gpu3d_stage_t make_ps_const(sbuf_t *b) {
     sb_op1(b, SMO_MOV, SMR_COLOR, 0, 15, SMR_CONST, 0, SWZ_XYZW, 0);
     sb_end(b);
     return sb_stage(b);
+}
+static gpu3d_stage_t make_ps_tex(sbuf_t *b, uint32_t sem, int slot) {
+    sb_header(b, true);
+    sb_dcl(b, 0x80000005u | ((sem & 31u) << 16), SMR_INPUT, 0);
+    sb_dcl(b, 0x80000000u, SMR_COLOR, 0);
+    sb_dcl(b, 0x90000000u, SMR_SAMPLER, slot);
+    sb_ins(b, SMO_TEX, 3);
+    sb_put(b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(b, sb_src(SMR_SAMPLER, slot, SWZ_XYZW, 0));
+    sb_op1(b, SMO_MOV, SMR_COLOR, 0, 15, SMR_TEMP, 0, SWZ_XYZW, 0);
+    sb_end(b);
+    return sb_stage(b);
+}
+static gpu3d_stage_t make_ps_texl(sbuf_t *b, uint32_t sem, int slot) {
+    sb_header(b, true);
+    sb_dcl(b, 0x80000005u | ((sem & 31u) << 16), SMR_INPUT, 0);
+    sb_dcl(b, 0x80000000u, SMR_COLOR, 0);
+    sb_dcl(b, 0x90000000u, SMR_SAMPLER, slot);
+    sb_ins(b, SMO_TEXL, 3);
+    sb_put(b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(b, sb_src(SMR_SAMPLER, slot, SWZ_XYZW, 0));
+    sb_op1(b, SMO_MOV, SMR_COLOR, 0, 15, SMR_TEMP, 0, SWZ_XYZW, 0);
+    sb_end(b);
+    return sb_stage(b);
+}
+static uint8_t g_tex_pixels[8 * 8 * 4];
+static gpu3d_texture_t make_texture(void) {
+    for (uint32_t i = 0; i < ARRAY_LEN(g_tex_pixels); i++)
+        g_tex_pixels[i] = (uint8_t)(i * 7u + 3u);
+    gpu3d_texture_t t;
+    memset(&t, 0, sizeof t);
+    t.data = g_tex_pixels;
+    t.width = 8; t.height = 8; t.pitch = 8 * 4;
+    t.bgra = false; t.linear = true;
+    t.address_u = 1; /* WRAP */
+    t.address_v = 3; /* CLAMP */
+    t.border = 0;
+    return t;
 }
 
 /* ---------------- shared draw fixture ---------------- */
@@ -400,20 +444,20 @@ static void test_maps_and_memory(void) {
           !intelgpu_3d_map_blend_op(6, &g) && !intelgpu_3d_map_blend_op(0, &g));
 
     intelgpu_3d_render_surface_state_t ss;
-    intelgpu_3d_build_render_surface_state(&ss, 0x00123000u, 640, 480, 2560, 192, 4);
+    intelgpu_3d_build_render_surface_state(&ss, 0x00123000u, 640, 480, 2560, 192, 2);
     check("RSS 64B", sizeof ss == 64);
     check("RSS dword0 type/format/align/cache",
           ((ss.dw[0] >> 29) & 7u) == 1u && ((ss.dw[0] >> 18) & 0x3FFu) == 192u &&
           ((ss.dw[0] >> 16) & 3u) == 1u && ((ss.dw[0] >> 14) & 3u) == 1u &&
           ((ss.dw[0] >> 12) & 3u) == 0u && ((ss.dw[0] >> 8) & 1u) == 1u);
     check("RSS dword1 qpitch/MOCS", (ss.dw[1] & 0x7FFFu) == ((480u + 3u) & ~3u) / 4u &&
-          ((ss.dw[1] >> 24) & 0x7Fu) == 8u);
+          ((ss.dw[1] >> 24) & 0x7Fu) == 4u);
     check("RSS dword2 width/height", (ss.dw[2] & 0x3FFFu) == 639u &&
           ((ss.dw[2] >> 16) & 0x3FFFu) == 479u);
     check("RSS dword3 pitch", (ss.dw[3] & 0x3FFFFu) == 2559u);
     check("RSS dword7 SCS identity", ss.dw[7] == ((7u << 16) | (6u << 19) | (5u << 22) | (4u << 25)));
     check("RSS base address dwords", ss.dw[8] == 0x00123000u && ss.dw[9] == 0);
-    intelgpu_3d_build_render_surface_state(&ss, 0x00200000u, 16, 8, 64, 199, 4);
+    intelgpu_3d_build_render_surface_state(&ss, 0x00200000u, 16, 8, 64, 199, 2);
     check("RSS RGBA format 199", ((ss.dw[0] >> 18) & 0x3FFu) == 199u &&
           (ss.dw[2] & 0x3FFFu) == 15u && ((ss.dw[2] >> 16) & 0x3FFFu) == 7u);
 
@@ -427,6 +471,35 @@ static void test_maps_and_memory(void) {
     intelgpu_3d_build_sampler_state_disabled(&samp);
     check("disabled sampler state", (samp.dw[0] & 0x80000000u) != 0 &&
           samp.dw[1] == 0 && samp.dw[2] == 0 && samp.dw[3] == 0);
+    intelgpu_3d_build_sampler_state(&samp, false, 3, 3);
+    check("nearest clamp sampler", samp.dw[0] == 0x10000000u && samp.dw[1] == 0 &&
+          samp.dw[2] == 0 && samp.dw[3] == 0x00000092u);
+    intelgpu_3d_build_sampler_state(&samp, true, 1, 1);
+    check("bilinear wrap sampler", samp.dw[0] == 0x10024000u &&
+          samp.dw[3] == 0x0007E002u);
+    intelgpu_3d_build_sampler_state(&samp, true, 3, 3);
+    check("bilinear clamp sampler", samp.dw[3] == 0x0007E092u);
+    intelgpu_3d_build_sampler_state(&samp, false, 2, 5);
+    check("mirror / mirror-once sampler", samp.dw[3] == 0x0000006Au);
+
+    intelgpu_3d_render_surface_state_t tss;
+    intelgpu_3d_build_texture_surface_state(&tss, 0x00300000u, 64, 32, 256, 199, 2);
+    check("texture RSS 64B", sizeof tss == 64);
+    check("texture RSS dword0 type/array/format/align/linear/cache",
+          ((tss.dw[0] >> 29) & 7u) == 1u && ((tss.dw[0] >> 28) & 1u) == 1u &&
+          ((tss.dw[0] >> 18) & 0x3FFu) == 199u &&
+          ((tss.dw[0] >> 16) & 3u) == 1u && ((tss.dw[0] >> 14) & 3u) == 1u &&
+          ((tss.dw[0] >> 12) & 3u) == 0u && ((tss.dw[0] >> 8) & 1u) == 0u);
+    check("texture RSS qpitch/MOCS", (tss.dw[1] & 0x7FFFu) == 8u &&
+          ((tss.dw[1] >> 24) & 0x7Fu) == 4u);
+    check("texture RSS width/height", (tss.dw[2] & 0x3FFFu) == 63u &&
+          ((tss.dw[2] >> 16) & 0x3FFFu) == 31u);
+    check("texture RSS pitch", (tss.dw[3] & 0x3FFFFu) == 255u);
+    check("texture RSS SCS/base", tss.dw[7] == 0x09770000u &&
+          tss.dw[8] == 0x00300000u && tss.dw[9] == 0);
+    intelgpu_3d_build_texture_surface_state(&tss, 0x00400000u, 16, 16, 64, 192, 2);
+    check("texture RSS BGRA format 192", ((tss.dw[0] >> 18) & 0x3FFu) == 192u &&
+          (tss.dw[2] & 0x3FFFu) == 15u && ((tss.dw[2] >> 16) & 0x3FFFu) == 15u);
 
     intelgpu_3d_blend_state_t bs;
     intelgpu_3d_build_blend_state(&bs, true, 3, 19, 0, 3, 19, 0, false, 15);
@@ -488,21 +561,21 @@ static void test_packet_builders(void) {
     intelgpu_3d_writer_init(&w, b, ARRAY_LEN(b));
     intelgpu_3d_state_base_t sb = {
         0x00100000u, 0x00200000u, 0x00300000u, 0x00400000u, 0x00500000u,
-        2, 3, 4, 5, 4
+        2, 3, 4, 5, 2
     };
     intelgpu_3d_emit_state_base_address(&w, &sb);
     check("STATE_BASE_ADDRESS header/len", w.n == 19 && b[0] == 0x61010011u && !w.error);
     check("SBA general base + modify + MOCS",
-          b[1] == ((0x00100000u & 0xFFFFF000u) | 1u | (8u << 4)) && b[2] == 0);
-    check("SBA stateless MOCS", b[3] == (8u << 16));
-    check("SBA surface base", b[4] == ((0x00200000u & 0xFFFFF000u) | 1u | (8u << 4)) && b[5] == 0);
-    check("SBA dynamic base", b[6] == ((0x00300000u & 0xFFFFF000u) | 1u | (8u << 4)) && b[7] == 0);
-    check("SBA indirect base", b[8] == ((0x00400000u & 0xFFFFF000u) | 1u | (8u << 4)) && b[9] == 0);
-    check("SBA instruction base", b[10] == ((0x00500000u & 0xFFFFF000u) | 1u | (8u << 4)) && b[11] == 0);
+          b[1] == ((0x00100000u & 0xFFFFF000u) | 1u | (4u << 4)) && b[2] == 0);
+    check("SBA stateless MOCS", b[3] == (4u << 16));
+    check("SBA surface base", b[4] == ((0x00200000u & 0xFFFFF000u) | 1u | (4u << 4)) && b[5] == 0);
+    check("SBA dynamic base", b[6] == ((0x00300000u & 0xFFFFF000u) | 1u | (4u << 4)) && b[7] == 0);
+    check("SBA indirect base", b[8] == ((0x00400000u & 0xFFFFF000u) | 1u | (4u << 4)) && b[9] == 0);
+    check("SBA instruction base", b[10] == ((0x00500000u & 0xFFFFF000u) | 1u | (4u << 4)) && b[11] == 0);
     check("SBA buffer sizes/pages", b[12] == (1u | (2u << 12)) &&
           b[13] == (1u | (3u << 12)) && b[14] == (1u | (4u << 12)) &&
           b[15] == (1u | (5u << 12)));
-    check("SBA bindless disabled", b[16] == (1u | (8u << 4)) && b[17] == 0 && b[18] == 0);
+    check("SBA bindless disabled", b[16] == (1u | (4u << 4)) && b[17] == 0 && b[18] == 0);
 
     intelgpu_3d_writer_init(&w, b, ARRAY_LEN(b));
     intelgpu_3d_emit_urb_vs(&w, 64, 2, 0);
@@ -533,15 +606,15 @@ static void test_packet_builders(void) {
     intelgpu_3d_emit_vf_sgvs(&w);
     check("VF_SGVS header", w.n == 2 && b[0] == 0x784A0000u && b[1] == 0);
 
-    intelgpu_3d_vertex_buffer_t vb = { 0x00300000u, 0x1000u, 32u, 0u, 4u };
+    intelgpu_3d_vertex_buffer_t vb = { 0x00300000u, 0x1000u, 32u, 0u, 2u };
     intelgpu_3d_writer_init(&w, b, ARRAY_LEN(b));
     intelgpu_3d_emit_vertex_buffers(&w, &vb, 1);
     check("VERTEX_BUFFERS header/len/state", w.n == 5 && b[0] == 0x78080003u &&
-          (b[1] & 0xFFFu) == 32u && ((b[1] >> 16) & 0x7Fu) == 8u &&
+          (b[1] & 0xFFFu) == 32u && ((b[1] >> 16) & 0x7Fu) == 4u &&
           ((b[1] >> 26) & 0x3Fu) == 0u && b[2] == 0x00300000u && b[3] == 0 && b[4] == 0x1000u);
     intelgpu_3d_vertex_buffer_t vbs2[2] = {
-        { 0x00300000u, 0x1000u, 16u, 0u, 4u },
-        { 0x00301000u, 0x2000u, 32u, 1u, 4u }
+        { 0x00300000u, 0x1000u, 16u, 0u, 2u },
+        { 0x00301000u, 0x2000u, 32u, 1u, 2u }
     };
     intelgpu_3d_writer_init(&w, b, ARRAY_LEN(b));
     intelgpu_3d_emit_vertex_buffers(&w, vbs2, 2);
@@ -568,9 +641,9 @@ static void test_packet_builders(void) {
     check("VERTEX_ELEMENTS n=2 header len", w.n == 5 && b[0] == 0x78090003u);
 
     intelgpu_3d_writer_init(&w, b, ARRAY_LEN(b));
-    intelgpu_3d_emit_index_buffer(&w, 0x00400000u, 12u, 1u, 4u);
+    intelgpu_3d_emit_index_buffer(&w, 0x00400000u, 12u, 1u, 2u);
     check("INDEX_BUFFER header/fields", w.n == 5 && b[0] == 0x780A0003u &&
-          (b[1] & 0x7Fu) == 8u && ((b[1] >> 8) & 3u) == 1u &&
+          (b[1] & 0x7Fu) == 4u && ((b[1] >> 8) & 3u) == 1u &&
           b[2] == 0x00400000u && b[3] == 0 && b[4] == 12u);
 
     intelgpu_3d_vs_state_t vs;
@@ -653,7 +726,7 @@ static void test_packet_builders(void) {
     intelgpu_3d_emit_sample_mask(&w, 1);
     check("SAMPLE_MASK header/mask", w.n == 2 && b[0] == 0x78180000u && b[1] == 1u);
 
-    intelgpu_3d_depth_state_t ds = { true, 0x00200000u, 16, 8, 64, 4 };
+    intelgpu_3d_depth_state_t ds = { true, 0x00200000u, 16, 8, 64, 2 };
     intelgpu_3d_writer_init(&w, b, ARRAY_LEN(b));
     intelgpu_3d_emit_depth_buffer(&w, &ds);
     check("DEPTH_BUFFER header/len", w.n == 8 && b[0] == 0x78050006u);
@@ -662,7 +735,7 @@ static void test_packet_builders(void) {
           ((b[1] >> 29) & 7u) == 1u);
     check("DEPTH_BUFFER base", b[2] == 0x00200000u && b[3] == 0);
     check("DEPTH_BUFFER extent", ((b[4] >> 4) & 0x3FFFu) == 15u &&
-          ((b[4] >> 18) & 0x3FFFu) == 7u && (b[5] & 0x7Fu) == 8u &&
+          ((b[4] >> 18) & 0x3FFFu) == 7u && (b[5] & 0x7Fu) == 4u &&
           (b[7] & 0x7FFFu) == 2u);
     intelgpu_3d_depth_state_t null_ds;
     memset(&null_ds, 0, sizeof null_ds);
@@ -788,15 +861,17 @@ static void test_state_and_batch(void) {
     memset(state, 0xCC, INTELGPU_3D_STATE_TOTAL_BYTES + 16);
     check("fill_state_memory succeeds",
           intelgpu_3d_fill_state_memory(&desc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
-    check("state total fits 576 bytes", INTELGPU_3D_STATE_TOTAL_BYTES == 576u &&
-          INTELGPU_3D_CC_VIEWPORT_OFFSET + 64u == INTELGPU_3D_STATE_TOTAL_BYTES);
+    check("state total fits 1152 bytes", INTELGPU_3D_STATE_TOTAL_BYTES == 1152u &&
+          INTELGPU_3D_CC_VIEWPORT_OFFSET + 64u == INTELGPU_3D_TEX_SURFACE_OFFSET &&
+          INTELGPU_3D_TEX_SURFACE_OFFSET + GPU3D_MAX_TEXTURES * 64u ==
+              INTELGPU_3D_STATE_TOTAL_BYTES);
     const uint8_t *st = state;
     const intelgpu_3d_render_surface_state_t *rss =
         (const intelgpu_3d_render_surface_state_t *)(const void *)(st + INTELGPU_3D_RT_SURFACE_OFFSET);
     check("state RT surface VA/format", rss->dw[8] == gpu.color_va &&
           ((rss->dw[0] >> 18) & 0x3FFu) == 192u && (rss->dw[2] & 0x3FFFu) == 15u &&
           ((rss->dw[2] >> 16) & 0x3FFFu) == 7u && (rss->dw[3] & 0x3FFFFu) == 63u &&
-          ((rss->dw[1] >> 24) & 0x7Fu) == 8u);
+          ((rss->dw[1] >> 24) & 0x7Fu) == 4u);
     const intelgpu_3d_binding_table_state_t *psbt =
         (const intelgpu_3d_binding_table_state_t *)(const void *)(st + INTELGPU_3D_PS_BINDING_TABLE_OFFSET);
     check("state PS BTI 0 points at RT surface", psbt->dw[0] == INTELGPU_3D_RT_SURFACE_OFFSET);
@@ -907,9 +982,9 @@ static void test_state_and_batch(void) {
     const uint32_t *sba_p = batch + 6 + 1 + 6;
     check("batch SBA pointers match layout",
           sba_p[0] == 0x61010011u &&
-          sba_p[4] == (gpu.state_va | 1u | (8u << 4)) &&
-          sba_p[6] == (gpu.state_va | 1u | (8u << 4)) &&
-          sba_p[10] == (gpu.instr_va | 1u | (8u << 4)));
+          sba_p[4] == (gpu.state_va | 1u | (4u << 4)) &&
+          sba_p[6] == (gpu.state_va | 1u | (4u << 4)) &&
+          sba_p[10] == (gpu.instr_va | 1u | (4u << 4)));
     /* 3DPRIMITIVE is the packet right before final PIPE_CONTROL. */
     const uint32_t *prim = batch + nwords - 6 - 7;
     check("batch primitive fields", prim[0] == 0x7B000005u &&
@@ -1039,6 +1114,193 @@ static void test_state_and_batch(void) {
     }
 }
 
+/* ---------------- texture state / batch tests ---------------- */
+static void test_texture_state_and_batch(void) {
+    char why[128];
+    gpu3d_draw_t d = make_draw(true);
+    d.ntextures = 1;
+    d.texture[0] = make_texture();
+    d.ps = make_ps_tex(&g_psb, 4, 0);
+    check("texture draw validates", intelgpu_3d_validate_draw(&d, why, sizeof why));
+
+    intelgpu_3d_program_t prog;
+    bool ok = intelgpu_3d_compile_program(&d, g_vs_words, ARRAY_LEN(g_vs_words),
+                                          g_ps_words, ARRAY_LEN(g_ps_words),
+                                          &prog, why, sizeof why);
+    check("texture shader compiles with sampler metadata",
+          ok && prog.ps_sampler_count == 1 && prog.ps_sampler_max == 1);
+    if (!ok) return;
+
+    intelgpu_3d_state_desc_t desc;
+    intelgpu_3d_desc_from_draw(&d, &prog, &desc);
+    check("texture desc metadata",
+          desc.ntextures == 1 && desc.texture[0].width == 8 && desc.texture[0].height == 8 &&
+          desc.texture[0].pitch == 64u && desc.texture[0].format == 199u &&
+          desc.texture[0].address_u == 1u && desc.texture[0].address_v == 3u &&
+          desc.texture[0].linear && !desc.texture[0].bgra);
+
+    intelgpu_3d_gpu_layout_t gpu;
+    memset(&gpu, 0, sizeof gpu);
+    gpu.color_va = 0x00100000u;
+    gpu.depth_va = 0x00200000u;
+    gpu.vbo_va = 0x00300000u;
+    gpu.ibo_va = 0x00400000u;
+    gpu.state_va = 0x00500000u;
+    gpu.instr_va = 0x00600000u;
+    gpu.state_pages = 1u;
+    gpu.instr_pages = 4u;
+    gpu.texture_va[0] = 0x00700000u;
+
+    static uint32_t state_words[(INTELGPU_3D_STATE_TOTAL_BYTES + 16 + 3) / 4]
+        __attribute__((aligned(64)));
+    uint8_t *state = (uint8_t *)state_words;
+    memset(state, 0xCC, INTELGPU_3D_STATE_TOTAL_BYTES + 16);
+    check("texture state memory fills",
+          intelgpu_3d_fill_state_memory(&desc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
+    const intelgpu_3d_binding_table_state_t *psbt =
+        (const intelgpu_3d_binding_table_state_t *)(const void *)(state + INTELGPU_3D_PS_BINDING_TABLE_OFFSET);
+    check("texture binding table BTI0 RT, BTI1 texture",
+          psbt[0].dw[0] == INTELGPU_3D_RT_SURFACE_OFFSET &&
+          psbt[1].dw[0] == INTELGPU_3D_TEX_SURFACE_OFFSET &&
+          psbt[2].dw[0] == 0);
+    const intelgpu_3d_render_surface_state_t *ts =
+        (const intelgpu_3d_render_surface_state_t *)(const void *)(state + INTELGPU_3D_TEX_SURFACE_OFFSET);
+    check("texture surface state VA/format/dims/pitch/MOCS",
+          ts->dw[8] == gpu.texture_va[0] && ((ts->dw[0] >> 18) & 0x3FFu) == 199u &&
+          (ts->dw[2] & 0x3FFFu) == 7u && ((ts->dw[2] >> 16) & 0x3FFFu) == 7u &&
+          (ts->dw[3] & 0x3FFFFu) == 63u && ((ts->dw[1] >> 24) & 0x7Fu) == 4u);
+    const intelgpu_3d_sampler_state_t *samp =
+        (const intelgpu_3d_sampler_state_t *)(const void *)(state + INTELGPU_3D_SAMPLER_OFFSET);
+    check("texture sampler 0 enabled (bilinear wrap/clamp)",
+          samp[0].dw[0] == 0x10024000u && samp[0].dw[3] == 0x0007E012u);
+    check("unused sampler slots remain disabled",
+          (samp[1].dw[0] & 0x80000000u) != 0 && (samp[7].dw[0] & 0x80000000u) != 0);
+
+    /* Missing/misaligned texture VA is rejected by state fill and batch. */
+    intelgpu_3d_gpu_layout_t badgpu = gpu;
+    badgpu.texture_va[0] = 0;
+    check("state memory rejects missing texture VA",
+          !intelgpu_3d_fill_state_memory(&desc, &badgpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
+    badgpu.texture_va[0] = gpu.texture_va[0] | 4u;
+    check("state memory rejects misaligned texture VA",
+          !intelgpu_3d_fill_state_memory(&desc, &badgpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
+    intelgpu_3d_state_desc_t baddesc = desc;
+    baddesc.texture[0].address_u = 4;
+    check("state memory rejects border sampler",
+          !intelgpu_3d_fill_state_memory(&baddesc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
+    baddesc = desc; baddesc.texture[0].pitch = 0x40001u;
+    check("state memory rejects oversized texture pitch",
+          !intelgpu_3d_fill_state_memory(&baddesc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
+
+    static uint32_t batch[INTELGPU_3D_MAX_BATCH_WORDS] __attribute__((aligned(64)));
+    uint32_t nwords = 0;
+    ok = intelgpu_3d_build_draw_batch(&desc, &gpu, batch, ARRAY_LEN(batch),
+                                      &nwords, why, sizeof why);
+    check("texture batch builds", ok && nwords > 100 && why[0] == 0);
+    if (ok) {
+        bool ps_ok = false, ptr_ok = false;
+        for (uint32_t i = 0; i + 12 <= nwords; ) {
+            uint32_t hdr = batch[i];
+            if (hdr == 0x7820000Au) {
+                ps_ok = (batch[i + 3] == ((2u << 18) | (1u << 27)));
+                i += 12;
+            } else if (hdr == 0x782F0000u) {
+                ptr_ok = (batch[i + 1] == INTELGPU_3D_SAMPLER_OFFSET);
+                i += 2;
+            } else if (hdr == 0x782A0000u) {
+                if (batch[i + 1] != INTELGPU_3D_PS_BINDING_TABLE_OFFSET) ptr_ok = false;
+                i += 2;
+            } else if (hdr == 0x7A000004u) i += 6;
+            else if (hdr == 0x69040300u) i += 1;
+            else if (hdr == 0x61010011u) i += 19;
+            else if (hdr == 0x78100007u) i += 9;
+            else if (hdr == 0x781F0004u) i += 6;
+            else if (hdr == 0x78510009u) i += 11;
+            else if (hdr == 0x78150009u || hdr == 0x78170009u) i += 11;
+            else if (hdr == 0x78080003u || hdr == 0x780A0003u) i += 5;
+            else if (hdr == 0x784E0002u || hdr == 0x78130002u || hdr == 0x78120002u) i += 4;
+            else if (hdr == 0x78050006u) i += 8;
+            else if (hdr == (0x78090000u | (2u * desc.input_slots - 1u))) i += 1u + 2u * desc.input_slots;
+            else if (hdr == 0x78490001u) i += 3;
+            else if (hdr == 0x7B000005u) i += 7;
+            else if (hdr == 0x78500003u || hdr == 0x78060003u) i += 5;
+            else if (hdr == 0x79000002u) i += 4;
+            else if (hdr == 0x78130002u || hdr == 0x78120002u) i += 4;
+            else if (hdr == 0x78300000u || hdr == 0x78310000u || hdr == 0x78320000u ||
+                     hdr == 0x78330000u || hdr == 0x780C0000u || hdr == 0x784B0000u ||
+                     hdr == 0x784A0000u || hdr == 0x78210000u || hdr == 0x78230000u ||
+                     hdr == 0x780F0000u || hdr == 0x780E0000u || hdr == 0x78240000u ||
+                     hdr == 0x78260000u || hdr == 0x784F0000u || hdr == 0x784D0000u ||
+                     hdr == 0x78140000u || hdr == 0x780D0000u || hdr == 0x78180000u) i += 2;
+            else { ps_ok = ptr_ok = false; break; }
+        }
+        check("texture batch 3DSTATE_PS binding=2 sampler bucket=1", ps_ok);
+        check("texture batch sampler/binding pointers", ptr_ok);
+    }
+
+    /* BGRA texture format is carried through the descriptor. */
+    gpu3d_draw_t bd = d;
+    bd.texture[0] = make_texture();
+    bd.texture[0].bgra = true;
+    intelgpu_3d_state_desc_t bdesc;
+    intelgpu_3d_desc_from_draw(&bd, &prog, &bdesc);
+    check("BGRA texture descriptor format 192", bdesc.texture[0].format == 192u &&
+          bdesc.texture[0].bgra);
+
+    /* A shader that samples slot 0 is rejected when the draw has no textures. */
+    gpu3d_draw_t nd = d;
+    nd.ntextures = 0;
+    check("sampler use without textures rejected at compile",
+          !intelgpu_3d_compile_program(&nd, g_vs_words, ARRAY_LEN(g_vs_words),
+                                       g_ps_words, ARRAY_LEN(g_ps_words),
+                                       &prog, why, sizeof why));
+    intelgpu_3d_state_desc_t ndesc;
+    intelgpu_3d_compile_program(&d, g_vs_words, ARRAY_LEN(g_vs_words),
+                                g_ps_words, ARRAY_LEN(g_ps_words), &prog, why, sizeof why);
+    intelgpu_3d_desc_from_draw(&d, &prog, &ndesc);
+    ndesc.ntextures = 0;
+    uint32_t nb = 0;
+    check("batch rejects sampler use beyond draw textures",
+          !intelgpu_3d_build_draw_batch(&ndesc, &gpu, batch, ARRAY_LEN(batch),
+                                        &nb, why, sizeof why) && nb == 0);
+
+    /* TEXL uses explicit LOD; metadata still counts the used sampler. */
+    d.ps = make_ps_texl(&g_psb, 4, 1);
+    d.ntextures = 2;
+    d.texture[1] = make_texture();
+    d.texture[1].address_u = 2;
+    d.texture[1].address_v = 5;
+    ok = intelgpu_3d_compile_program(&d, g_vs_words, ARRAY_LEN(g_vs_words),
+                                     g_ps_words, ARRAY_LEN(g_ps_words),
+                                     &prog, why, sizeof why);
+    check("two-texture TEXL sampler slot 1 metadata",
+          ok && prog.ps_sampler_count == 1 && prog.ps_sampler_max == 2);
+    if (ok) {
+        intelgpu_3d_state_desc_t ldesc;
+        intelgpu_3d_desc_from_draw(&d, &prog, &ldesc);
+        intelgpu_3d_gpu_layout_t lgpu = gpu;
+        lgpu.texture_va[1] = 0x00800000u;
+        memset(state, 0xCC, INTELGPU_3D_STATE_TOTAL_BYTES + 16);
+        bool filled = intelgpu_3d_fill_state_memory(&ldesc, &lgpu, state, INTELGPU_3D_STATE_TOTAL_BYTES);
+        const intelgpu_3d_sampler_state_t *ls =
+            (const intelgpu_3d_sampler_state_t *)(const void *)(state + INTELGPU_3D_SAMPLER_OFFSET);
+        check("second texture sampler mirror/mirror-once state",
+              filled && ls[0].dw[0] == 0x10024000u && ls[0].dw[3] == 0x0007E012u &&
+              ls[1].dw[0] == 0x10024000u && ls[1].dw[3] == 0x0007E06Au &&
+              (ls[2].dw[0] & 0x80000000u) != 0);
+        uint32_t lb = 0;
+        bool lbok = intelgpu_3d_build_draw_batch(&ldesc, &lgpu, batch, ARRAY_LEN(batch),
+                                                 &lb, why, sizeof why);
+        bool lbps = false;
+        if (lbok) {
+            for (uint32_t i = 0; i + 12 <= lb; i++)
+                if (batch[i] == 0x7820000Au &&
+                    batch[i + 3] == ((3u << 18) | (1u << 27))) { lbps = true; break; }
+        }
+        check("two-texture batch binding=3 sampler bucket=1", lbok && lbps);
+    }
+}
+
 /* ---------------- validation rejection tests ---------------- */
 static void test_validation_rejections(void) {
     char why[128];
@@ -1046,8 +1308,30 @@ static void test_validation_rejections(void) {
     check("base draw valid", intelgpu_3d_validate_draw(&base, why, sizeof why));
     gpu3d_draw_t d;
 
-    d = base; d.ntextures = 1;
-    check("reject textures", !intelgpu_3d_validate_draw(&d, why, sizeof why) && why[0]);
+    d = base; d.ntextures = 1; d.texture[0] = make_texture();
+    check("accept 2D RGBA8 texture", intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0].bgra = true;
+    check("accept 2D BGRA8 texture", intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0].address_u = 4;
+    check("reject border address U", !intelgpu_3d_validate_draw(&d, why, sizeof why) && why[0]);
+    d.texture[0] = make_texture(); d.texture[0].address_v = 4;
+    check("reject border address V", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].address_u = 0;
+    check("reject zero address mode", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].address_u = 6;
+    check("reject address mode >5", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].data = NULL;
+    check("reject null texture data", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].width = 0;
+    check("reject zero texture width", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].height = 0;
+    check("reject zero texture height", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].pitch = 8 * 4 - 1;
+    check("reject small texture pitch", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].width = 2049; d.texture[0].pitch = 2049 * 4;
+    check("reject oversized texture width", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0] = make_texture(); d.texture[0].height = 2049;
+    check("reject oversized texture height", !intelgpu_3d_validate_draw(&d, why, sizeof why));
     d = base; d.ntextures = GPU3D_MAX_TEXTURES + 1;
     check("reject excessive textures", !intelgpu_3d_validate_draw(&d, why, sizeof why));
     d = base; d.width = 0;
@@ -1112,10 +1396,29 @@ static void test_validation_rejections(void) {
 }
 
 /* ---------------- backend front-end host tests ---------------- */
+static bool mock_init_backend(void) {
+    mock_fill_on_submit = true;
+    mock_fill_color_idx = mock_alloc_count;
+    mock_fill_depth_idx = mock_alloc_count + 6;
+    mock_fill_color_word = 0xFFC08040u;   /* R=0.25 G=0.5 B=0.75 A=1.0 */
+    mock_fill_depth_word = f2u(0.5f);
+    bool ok = gpu3d_intel_backend.init();
+    mock_fill_on_submit = false;
+    mock_fill_color_idx = mock_fill_depth_idx = -1;
+    return ok;
+}
+static void mock_cleanup_backend(void) {
+    intelgpu_3d_cache_release_internal();
+    mock_reset_allocator();
+    mock_submit_calls = 0;
+    mock_last_batch_words = 0;
+}
+
 static void test_backend_frontend(void) {
     mock_reset_allocator();
+    intelgpu_3d_cache_release_internal();
     mock_ready = false; mock_wedged = false; mock_lp = false; mock_submit_result = true;
-    mock_submit_calls = 0; mock_fill_on_submit = false;
+    mock_submit_calls = 0;
     check("backend name present", gpu3d_intel_backend.name && gpu3d_intel_backend.name[0]);
     check("init rejects not ready", !gpu3d_intel_backend.init() &&
           !gpu3d_intel_backend.available() && !gpu3d_intel_backend.float_depth());
@@ -1126,11 +1429,44 @@ static void test_backend_frontend(void) {
     check("init rejects wedged RCS", !gpu3d_intel_backend.init() &&
           !gpu3d_intel_backend.available());
     mock_wedged = false;
-    check("init accepts ready big-core Gen9", gpu3d_intel_backend.init() &&
-          gpu3d_intel_backend.available() && gpu3d_intel_backend.float_depth());
-    check("initial completed draws zero", gpu3d_intel_backend.completed_draws() == 0);
 
-    /* Successful draw with color + depth simulated readback. */
+    /* Selftest failure: the GPU does not return the expected colour. */
+    mock_fill_on_submit = false;
+    check("selftest rejects missing/wrong colour readback",
+          !gpu3d_intel_backend.init() && !gpu3d_intel_backend.available() &&
+          !intelgpu_3d_selftest_passed_internal() &&
+          strstr(intelgpu_3d_selftest_status_internal(), "FAILED") &&
+          strstr(intelgpu_3d_selftest_status_internal(), "colour"));
+    check("failed selftest leaves diagnostic status",
+          strstr(intelgpu_3d_status_internal(), "self-test") != NULL);
+    mock_cleanup_backend();
+
+    /* Selftest failure: colour is right but depth write is wrong. */
+    mock_fill_on_submit = true;
+    mock_fill_color_idx = 0;
+    mock_fill_depth_idx = 6;
+    mock_fill_color_word = 0xFFC08040u;
+    mock_fill_depth_word = f2u(0.25f);
+    check("selftest rejects wrong depth readback",
+          !gpu3d_intel_backend.init() && !intelgpu_3d_selftest_passed_internal() &&
+          strstr(intelgpu_3d_selftest_status_internal(), "FAILED") &&
+          strstr(intelgpu_3d_selftest_status_internal(), "depth"));
+    mock_cleanup_backend();
+
+    /* Deterministic selftest passes with simulated colour + depth write. */
+    check("init accepts ready big-core Gen9 after selftest",
+          mock_init_backend() && gpu3d_intel_backend.available() &&
+          gpu3d_intel_backend.float_depth() && intelgpu_3d_selftest_passed_internal());
+    check("selftest status reports PASSED with fence",
+          strstr(intelgpu_3d_selftest_status_internal(), "PASSED") &&
+          strstr(intelgpu_3d_selftest_status_internal(), "fence="));
+    check("selftest allocates 7 resident objects and submits twice",
+          mock_alloc_count == 7 && mock_live == 7 && mock_frees == 0 &&
+          mock_submit_calls == 2);
+    check("selftest is not counted as a user completed draw",
+          gpu3d_intel_backend.completed_draws() == 0);
+
+    /* Successful draw reuses the resident selftest objects. */
     gpu3d_draw_t d = make_draw(true);
     uint8_t color_before[sizeof g_color];
     float depth_before[ARRAY_LEN(g_depth)];
@@ -1138,15 +1474,16 @@ static void test_backend_frontend(void) {
     memcpy(depth_before, g_depth, sizeof g_depth);
     int base = mock_alloc_count;
     mock_fill_on_submit = true;
-    mock_fill_base = base;
+    mock_fill_color_idx = 0;
+    mock_fill_depth_idx = 6;
     mock_fill_color_word = 0x11223344u;
     mock_fill_depth_word = f2u(0.25f);
     int submits_before = mock_submit_calls;
     bool ok = gpu3d_intel_backend.draw(&d);
     check("backend draw succeeds", ok);
     check("backend draw submitted once", mock_submit_calls == submits_before + 1);
-    check("backend draw allocates 7 GTT objects and frees them",
-          mock_alloc_count - base == 7 && mock_live == 0 && mock_frees == 7);
+    check("backend draw reuses resident GTT objects",
+          mock_alloc_count == base && mock_live == 7 && mock_frees == 0);
     check("backend draw increments completed", gpu3d_intel_backend.completed_draws() == 1);
     check("backend draw batch matches builder length/copy",
           mock_last_batch_words > 100 && mock_batch_copy[0] == 0x7A000004u &&
@@ -1170,18 +1507,19 @@ static void test_backend_frontend(void) {
     check("backend color readback respects width/pitch", color_rows_ok && color_tail_ok);
     check("backend depth readback respects width/pitch", depth_rows_ok && depth_tail_ok);
 
-    /* Depth-null draw: six GTT objects, null depth state, color readback only. */
+    /* Depth-null draw reuses the same resident objects and skips depth. */
     gpu3d_draw_t nd = make_draw(false);
     uint8_t nd_color_before[sizeof g_color];
     memcpy(nd_color_before, g_color, sizeof g_color);
     int base_nd = mock_alloc_count;
     mock_fill_on_submit = true;
-    mock_fill_base = base_nd;
+    mock_fill_color_idx = 0;
+    mock_fill_depth_idx = -1;
     mock_fill_color_word = 0xAABBCCDDu;
     bool ndok = gpu3d_intel_backend.draw(&nd);
     check("backend depth-null draw succeeds", ndok);
-    check("depth-null draw allocates 6 GTT objects and frees them",
-          mock_alloc_count - base_nd == 6 && mock_live == 0 && mock_frees == 13);
+    check("depth-null draw reuses resident GTT objects",
+          mock_alloc_count == base_nd && mock_live == 7 && mock_frees == 0);
     check("backend completed draws increments for depth-null", gpu3d_intel_backend.completed_draws() == 2);
     bool nd_rows_ok = true, nd_tail_ok = true;
     for (uint32_t y = 0; y < nd.height; y++) {
@@ -1193,18 +1531,133 @@ static void test_backend_frontend(void) {
                 nd_color_before[(size_t)y * nd.color_pitch + x]) nd_tail_ok = false;
     }
     check("depth-null color readback respects width/pitch", nd_rows_ok && nd_tail_ok);
+
+    /* Textured draw: allocates one resident texture slot, uploads 64B-padded
+     * rows, programs sampler/surface state and PS binding/sampler counts. */
+    gpu3d_draw_t td = make_draw(true);
+    td.ntextures = 1;
+    td.texture[0] = make_texture();
+    td.ps = make_ps_tex(&g_psb, 4, 0);
+    int tex_idx = mock_alloc_count;
+    mock_fill_color_idx = 0;
+    mock_fill_depth_idx = 6;
+    mock_fill_color_word = 0x12345678u;
+    mock_fill_depth_word = f2u(0.5f);
+    int pre_submits_tex = mock_submit_calls;
+    bool texok = gpu3d_intel_backend.draw(&td);
+    check("textured draw succeeds and allocates texture slot",
+          texok && mock_alloc_count == tex_idx + 1 && mock_live == 8 &&
+          mock_frees == 0 && mock_submit_calls == pre_submits_tex + 1 &&
+          gpu3d_intel_backend.completed_draws() == 3);
+    if (texok && mock_alloc_count == tex_idx + 1) {
+        bool upload_ok = true;
+        const uint8_t *tb = mock_allocs[tex_idx].backing;
+        for (uint32_t y = 0; y < 8; y++) {
+            for (uint32_t x = 0; x < 8 * 4; x++)
+                if (tb[y * 64u + x] != g_tex_pixels[y * 8 * 4 + x]) upload_ok = false;
+            for (uint32_t x = 8 * 4; x < 64; x++)
+                if (tb[y * 64u + x] != 0) upload_ok = false;
+        }
+        check("texture rows uploaded with 64B staging pitch", upload_ok);
+        const uint8_t *st = mock_allocs[4].backing;
+        const intelgpu_3d_render_surface_state_t *ts =
+            (const intelgpu_3d_render_surface_state_t *)(const void *)(st + INTELGPU_3D_TEX_SURFACE_OFFSET);
+        const intelgpu_3d_sampler_state_t *samp =
+            (const intelgpu_3d_sampler_state_t *)(const void *)(st + INTELGPU_3D_SAMPLER_OFFSET);
+        const intelgpu_3d_binding_table_state_t *psbt =
+            (const intelgpu_3d_binding_table_state_t *)(const void *)(st + INTELGPU_3D_PS_BINDING_TABLE_OFFSET);
+        check("textured draw state surface/sampler/binding",
+              ts->dw[8] == mock_allocs[tex_idx].va &&
+              ((ts->dw[0] >> 18) & 0x3FFu) == 199u &&
+              (ts->dw[3] & 0x3FFFFu) == 63u &&
+              samp->dw[0] == 0x10024000u && samp->dw[3] == 0x0007E012u &&
+              psbt[1].dw[0] == INTELGPU_3D_TEX_SURFACE_OFFSET);
+        bool ps_ok = false;
+        for (uint32_t i = 0; i + 12 <= mock_last_batch_words; i++) {
+            if (mock_batch_copy[i] == 0x7820000Au &&
+                mock_batch_copy[i + 3] == ((2u << 18) | (1u << 27))) { ps_ok = true; break; }
+        }
+        check("textured draw batch 3DSTATE_PS counts", ps_ok);
+    }
     mock_fill_on_submit = false;
 
-    /* Unsupported texture draw: caller buffers untouched, no alloc/submit. */
+    /* Resident cache growth: larger target, VBO and IBO reallocate only the
+     * slots whose capacity is too small, then smaller draws reuse them. */
+    static float big_verts[65][4][4];
+    static uint16_t big_idx[4098];
+    static uint8_t big_color[48 * 48 * 4];
+    static float big_depth[48 * 48];
+    for (int v = 0; v < 65; v++)
+        for (int s = 0; s < 4; s++)
+            for (int c = 0; c < 4; c++)
+                big_verts[v][s][c] = (float)(v + 1) * 0.01f + (float)c * 0.05f + (float)s;
+    for (int i = 0; i < 4098; i++) big_idx[i] = (uint16_t)(i % 65);
+    for (int i = 0; i < (int)ARRAY_LEN(big_depth); i++) big_depth[i] = 0.5f;
+    gpu3d_draw_t big = make_draw(true);
+    big.width = 48; big.height = 48; big.color_pitch = 192; big.depth_pitch = 192;
+    big.color = big_color; big.depth = big_depth;
+    big.vertices = &big_verts[0][0][0]; big.nvertices = 65;
+    big.input_slots = 4; big.input_mask = 0xFu;
+    big.indices = big_idx; big.nindices = 4098;
+    big.vx = 0; big.vy = 0; big.vw = 48; big.vh = 48;
+    int base_big = mock_alloc_count;
+    mock_fill_on_submit = true;
+    mock_fill_color_idx = base_big;
+    mock_fill_depth_idx = base_big + 1;
+    mock_fill_color_word = 0x55667788u;
+    mock_fill_depth_word = f2u(0.5f);
+    int pre_submits_big = mock_submit_calls;
+    bool bigok = gpu3d_intel_backend.draw(&big);
+    check("large draw grows resident colour/depth/VBO/IBO slots", bigok &&
+          mock_alloc_count - base_big == 4 && mock_live == 8 && mock_frees == 4 &&
+          mock_submit_calls == pre_submits_big + 1 &&
+          gpu3d_intel_backend.completed_draws() == 4);
+    bool big_color_ok = true, big_depth_ok = true;
+    for (int i = 0; i < 48 * 48; i++) {
+        if (((const uint32_t *)(const void *)big_color)[i] != 0x55667788u) big_color_ok = false;
+        if (!(big_depth[i] >= 0.49f && big_depth[i] <= 0.51f)) big_depth_ok = false;
+    }
+    check("large draw colour/depth readback", big_color_ok && big_depth_ok);
+    gpu3d_draw_t small = make_draw(true);
+    memcpy(color_before, g_color, sizeof g_color);
+    memcpy(depth_before, g_depth, sizeof g_depth);
+    mock_fill_color_idx = base_big;
+    mock_fill_depth_idx = base_big + 1;
+    mock_fill_color_word = 0x99AABBCCu;
+    mock_fill_depth_word = f2u(0.25f);
+    int base_small = mock_alloc_count;
+    int pre_submits_small = mock_submit_calls;
+    bool smallok = gpu3d_intel_backend.draw(&small);
+    check("small draw reuses grown resident slots", smallok &&
+          mock_alloc_count == base_small && mock_live == 8 && mock_frees == 4 &&
+          mock_submit_calls == pre_submits_small + 1 &&
+          gpu3d_intel_backend.completed_draws() == 5);
+    bool small_color_ok = true, small_depth_ok = true;
+    for (uint32_t y = 0; y < small.height; y++) {
+        const uint32_t *row = (const uint32_t *)(g_color + (size_t)y * small.color_pitch);
+        const float *zrow = (const float *)(const void *)((const uint8_t *)g_depth +
+                                                           (size_t)y * small.depth_pitch);
+        for (uint32_t x = 0; x < small.width; x++) {
+            if (row[x] != 0x99AABBCCu) small_color_ok = false;
+            if (zrow[x] != 0.25f) small_depth_ok = false;
+        }
+    }
+    check("small draw after growth readback", small_color_ok && small_depth_ok);
+    mock_fill_on_submit = false;
+
+    /* Unsupported texture draw (border addressing not implemented): caller
+     * buffers untouched, no alloc/submit. */
     gpu3d_draw_t bad = make_draw(true);
     bad.ntextures = 1;
-    bad.texture[0].width = 1; bad.texture[0].height = 1;
+    bad.texture[0] = make_texture();
+    bad.texture[0].address_u = 4; /* D3D BORDER */
+    bad.ps = make_ps_tex(&g_psb, 4, 0);
     memcpy(color_before, g_color, sizeof g_color);
     memcpy(depth_before, g_depth, sizeof g_depth);
     int allocs_before = mock_alloc_calls;
     submits_before = mock_submit_calls;
     uint32_t done_before = gpu3d_intel_backend.completed_draws();
-    check("texture draw rejected", !gpu3d_intel_backend.draw(&bad));
+    check("border texture draw rejected", !gpu3d_intel_backend.draw(&bad));
     check("rejected texture draw leaves buffers untouched",
           memcmp(color_before, g_color, sizeof g_color) == 0 &&
           memcmp(depth_before, g_depth, sizeof g_depth) == 0);
@@ -1228,34 +1681,35 @@ static void test_backend_frontend(void) {
     check("rejected shader makes no GTT allocation/submit",
           mock_alloc_calls == allocs_before && mock_submit_calls == submits_before);
 
-    /* GTT allocation failure at every step frees prior objects, no submit. */
+    /* GTT allocation failure at every growth step leaves caller buffers
+     * untouched, submits nothing, and leaves the cache usable afterwards. */
+    uint32_t done_before_alloc = gpu3d_intel_backend.completed_draws();
     bool alloc_fail_ok = true;
     for (int fail = 0; fail < 7; fail++) {
-        mock_reset_allocator();
+        mock_cleanup_backend();
         mock_ready = true; mock_wedged = false; mock_lp = false; mock_submit_result = true;
         mock_fill_on_submit = false;
-        if (!gpu3d_intel_backend.init()) { alloc_fail_ok = false; break; }
         gpu3d_draw_t fd = make_draw(true);
         memcpy(color_before, g_color, sizeof g_color);
         memcpy(depth_before, g_depth, sizeof g_depth);
         int pre_submits = mock_submit_calls;
         mock_fail_at = fail;
         check("allocation-failure draw returns false", !gpu3d_intel_backend.draw(&fd));
-        if (mock_live != 0 || mock_frees != fail || mock_submit_calls != pre_submits ||
-            gpu3d_intel_backend.completed_draws() != 2 ||
+        if (mock_live != fail || mock_alloc_count != fail || mock_frees != 0 ||
+            mock_submit_calls != pre_submits || gpu3d_intel_backend.completed_draws() != done_before_alloc ||
             memcmp(color_before, g_color, sizeof g_color) != 0 ||
             memcmp(depth_before, g_depth, sizeof g_depth) != 0) {
             alloc_fail_ok = false;
             break;
         }
     }
-    check("GTT failure at each stage cleans up and preserves caller buffers", alloc_fail_ok);
-    mock_reset_allocator();
+    check("GTT failure at each stage preserves caller buffers and cache accounting", alloc_fail_ok);
+    mock_cleanup_backend();
     mock_ready = true; mock_wedged = false; mock_lp = false; mock_submit_result = true;
-    mock_fill_on_submit = false;
-    check("re-init after allocation failure tests", gpu3d_intel_backend.init());
 
-    /* Submit failure: caller buffers untouched, GTT objects pinned, backend faulted. */
+    /* Submit failure: caller buffers untouched, resident objects pinned and
+     * backend faulted; a later init clears the fault without re-running the
+     * self-test. */
     gpu3d_draw_t sd = make_draw(true);
     memcpy(color_before, g_color, sizeof g_color);
     memcpy(depth_before, g_depth, sizeof g_depth);
@@ -1266,11 +1720,12 @@ static void test_backend_frontend(void) {
     check("submit failure leaves caller buffers untouched",
           memcmp(color_before, g_color, sizeof g_color) == 0 &&
           memcmp(depth_before, g_depth, sizeof g_depth) == 0);
-    check("submit failure pins all 7 GTT objects", mock_alloc_count - base2 == 7 &&
-          mock_live == 7 && mock_frees == 0);
+    check("submit failure pins all 7 resident GTT objects", mock_alloc_count - base2 == 7 &&
+          mock_live == 7 && mock_frees == 0 &&
+          strstr(intelgpu_3d_status_internal(), "pinned") != NULL);
     check("submit failure increments failed count and faults backend",
           mock_submit_calls == submits_before + 1 && !gpu3d_intel_backend.available() &&
-          gpu3d_intel_backend.completed_draws() == 2);
+          gpu3d_intel_backend.completed_draws() == done_before_alloc);
     allocs_before = mock_alloc_calls;
     submits_before = mock_submit_calls;
     check("faulted backend refuses further draws without allocation/submit",
@@ -1301,18 +1756,17 @@ static void test_backend_frontend(void) {
     /* Status/diagnostics helpers are bounded and NUL terminated. */
     const char *status = intelgpu_3d_status_internal();
     check("status helper returns text", status && status[0] && status != NULL);
-    char diag[256];
+    char diag[512], tiny[8];
     memset(diag, 0, sizeof diag);
     intelgpu_3d_diagnostics_internal(diag, sizeof diag);
-    check("diagnostics contain state/completed/pinned",
-          contains(diag, "Intel 3D:") && contains(diag, "completed=") &&
-          contains(diag, "pinned_objects="));
-    char tiny[8];
-    memset(tiny, 0x55, sizeof tiny);
-    intelgpu_3d_diagnostics_internal(tiny, 8);
+    check("diagnostics include selftest/cache/pinned state",
+          strstr(diag, "Intel 3D:") && strstr(diag, "selftest=") &&
+          strstr(diag, "cache_live=") && strstr(diag, "pinned_objects="));
+    memset(tiny, 0x7F, sizeof tiny);
+    intelgpu_3d_diagnostics_internal(tiny, sizeof tiny);
     check("diagnostics truncates safely", tiny[7] == 0 && tiny[6] != 0);
     intelgpu_3d_diagnostics_internal(NULL, 0); /* must be a safe no-op */
-    mock_reset_allocator();
+    mock_cleanup_backend();
 }
 
 int main(void) {
@@ -1320,6 +1774,7 @@ int main(void) {
     test_maps_and_memory();
     test_packet_builders();
     test_state_and_batch();
+    test_texture_state_and_batch();
     test_validation_rejections();
     test_backend_frontend();
     printf("intelgpu 3D backend tests: %d checks, %d failures\n", checks, failures);

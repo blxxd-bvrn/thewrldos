@@ -4,9 +4,9 @@
  * uncompacted Align1 instructions.  Unsupported SM3 constructs return false
  * so the caller can keep the draw on the CPU renderer.
  *
- * Opcode values and field locations follow the task's Gen9 EU encoding table:
- *   MOV=2 ADD=53 MUL=54 MATH=52 FRC=56 DP4=72 DP3=74 PLN=78 MAD=79
- *   NOP=83 SEND=48
+ * Opcode values are the Gen9 hardware opcodes (Mesa pre-Xe / PRM Vol 7):
+ *   MOV=1 ADD=64 MUL=65 MATH=56 FRC=67 DP4=84 DP3=86 PLN=90 MAD=91
+ *   NOP=126 SEND=49 (SEND with SFID 2 = sampler messages).
  * Align1, SIMD8 (exec size field 3 at bits 23:21), 32-bit float data.
  *
  * GRF/register conventions used by the compiler:
@@ -52,18 +52,18 @@
 #include "types.h"
 #include "gpu3d.h"
 
-/* Hardware opcode numbers used by this encoder. */
-#define INTELGPU_EU_OP_SEND 48u
-#define INTELGPU_EU_OP_MATH 52u
-#define INTELGPU_EU_OP_ADD  53u
-#define INTELGPU_EU_OP_MUL  54u
-#define INTELGPU_EU_OP_FRC  56u
-#define INTELGPU_EU_OP_DP4  72u
-#define INTELGPU_EU_OP_DP3  74u
-#define INTELGPU_EU_OP_PLN  78u
-#define INTELGPU_EU_OP_MAD  79u
-#define INTELGPU_EU_OP_NOP  83u
-#define INTELGPU_EU_OP_MOV  2u
+/* Hardware opcode numbers used by this encoder (Gen9 / pre-Xe). */
+#define INTELGPU_EU_OP_SEND 49u
+#define INTELGPU_EU_OP_MATH 56u
+#define INTELGPU_EU_OP_ADD  64u
+#define INTELGPU_EU_OP_MUL  65u
+#define INTELGPU_EU_OP_FRC  67u
+#define INTELGPU_EU_OP_DP4  84u
+#define INTELGPU_EU_OP_DP3  86u
+#define INTELGPU_EU_OP_PLN  90u
+#define INTELGPU_EU_OP_MAD  91u
+#define INTELGPU_EU_OP_NOP  126u
+#define INTELGPU_EU_OP_MOV  1u
 
 /* Gen9 register-file encodings. */
 #define INTELGPU_EU_FILE_ARF 0u
@@ -123,6 +123,8 @@ typedef struct {
     uint32_t grf_used;          /* high-water GRF count incl. EOT payload */
     uint32_t grf_limit;         /* 128 (EOT payload starts at 112) */
     uint32_t temp_grfs;         /* GRFs allocated for SM3 temporaries */
+    uint32_t sampler_count;     /* distinct PS sampler slots used */
+    uint32_t max_sampler;       /* highest PS sampler slot + 1 (0 = none) */
     uint32_t instruction_count; /* emitted 128-bit instructions */
     bool pixel;
     bool error;
@@ -158,9 +160,11 @@ void intelgpu_eu_encode_pln(uint32_t out[4], const intelgpu_eu_reg_t *dst,
                             const intelgpu_eu_reg_t *src1);
 void intelgpu_eu_encode_nop(uint32_t out[4]);
 
-/* SEND instruction.  descriptor includes the EOT bit (bit 31 of the value is
- * instruction bit 127); bits 30:0 go to the descriptor field bits 126:96.
- * sfid goes to bits 27:24.  src0 is the message payload base GRF/operand. */
+/* SEND instruction (hardware opcode 49).  descriptor includes the EOT bit
+ * (bit 31 of the value is instruction bit 127); bits 30:0 go to the
+ * descriptor field bits 126:96.  sfid goes to bits 27:24.  src0 is the
+ * message payload base GRF/operand.  dst/src0 use UD type and the descriptor
+ * source is IMM/UD, matching Mesa's pre-Xe SEND encoding. */
 void intelgpu_eu_encode_send(uint32_t out[4], uint8_t sfid, uint8_t exec_size,
                              const intelgpu_eu_reg_t *dst,
                              const intelgpu_eu_reg_t *src0,
@@ -171,6 +175,11 @@ void intelgpu_eu_encode_send(uint32_t out[4], uint8_t sfid, uint8_t exec_size,
  * (must be 1..3 so mlen <= 13 and the payload fits g112..g127). */
 uint32_t intelgpu_eu_urb_write_desc(uint32_t slots);
 uint32_t intelgpu_eu_rt_write_desc(void);
+/* Gen9 sampling-engine message descriptor for SEND SFID 2: SIMD8, 32-bit
+ * return, 4-GRF response, no header.  bti is the surface binding-table index
+ * (render target is BTI 0, texture slot s uses BTI s+1); explicit_lod selects
+ * SAMPLE_LOD (payload [LOD,U,V], mlen 3) instead of SAMPLE ([U,V], mlen 2). */
+uint32_t intelgpu_eu_sampler_desc(uint32_t bti, uint32_t sampler, bool explicit_lod);
 
 /* ---------------- SM3 subset compiler ---------------- */
 

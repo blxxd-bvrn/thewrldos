@@ -284,7 +284,13 @@ static void instruction(build_t *b,const ins_t *I,int pc) {
         if(I->op==OP_SAMPLE&&b->depth) { bad(b,"implicit texture gradients in dynamic flow"); return; }
         int slot=sample_slot(b,o[2],o[3]);
         uint32_t coord=a[0];
-        if(I->op==OP_SAMPLE_L) { unary(b,SM_MOV,dst(R_TEMP,28,3,false),coord); unary(b,SM_MOV,dst(R_TEMP,28,8,false),zero); coord=src(R_TEMP,28); }
+        if(I->op==OP_SAMPLE_L) {
+            uint32_t lod=zero;
+            if(I->nops>4) { if(!numeric(b,o[4],1)) return; lod=lane(source(b,o[4]),0); }
+            unary(b,SM_MOV,dst(R_TEMP,28,3,false),coord);
+            unary(b,SM_MOV,dst(R_TEMP,28,8,false),lod);
+            coord=src(R_TEMP,28);
+        }
         uint32_t x[]={dst(R_TEMP,29,15,false),coord,src(R_SAMPLER,slot)};
         ins(b,I->op==OP_SAMPLE_L?SM_TEXL:SM_TEX,3,x);
         uint32_t result=reg(R_TEMP,29); for(int i=0;i<4;i++) result|=(uint32_t)o[2]->swz[i]<<(16+2*i);

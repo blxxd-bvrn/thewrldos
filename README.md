@@ -1032,24 +1032,32 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         framebuffer, copy the current image, write only `PLANE_SURF`, wait for
         `PLANE_SURFLIVE`, redirect `fb_info` and roll back on timeout. No CDCLK/PLL/DDI/
         transcoder/watermark/power writes and no runtime modeset yet.
-      - **3D (`intelgpu=3d` or `all`):** `intelgpu_3d_eu.c` compiles the non-textured
-        SM3 subset (MOV/ADD/SUB/MUL/MAD-lowered/DP3/DP4/RCP/RSQ/EXP/LOG/FRC, VS URB-write
-        and PS render-target-write SEND payloads, half-pixel undo, PLN varying prolog) to
-        uncompacted Gen9 SIMD8 EU code; `intelgpu_3d_backend.c` builds the Gen9 state
-        (`RENDER_SURFACE_STATE`, binding tables, blend/depth/viewport/scissor/VF/URB and
-        `3DSTATE_*` packets, `3DPRIMITIVE`) and registers `gpu3d_intel_backend` in
-        `gpu3d.c` only when RCS is ready and `3d`/`all` was requested. It stages colour,
-        optional D32 depth, VBO/IBO and state in GTT memory, submits through the persistent
-        execlist executor and copies results back only after a confirmed fence; unsupported
-        textures, flow control, formats/states and Gen9 LP return false for per-draw CPU
-        fallback. The RCS MOCS table initialization and real hardware pixel validation are
-        still pending, and per-draw staging/readback is synchronous.
+      - **3D (`intelgpu=3d`, `3dtest`, `selftest` or `all`):** `intelgpu_3d_eu.c` compiles
+        the SM3 subset (MOV/ADD/SUB/MUL/MAD-lowered/DP3/DP4/RCP/RSQ/EXP/LOG/FRC and 2D
+        `TEX`/`TEXL` sampling, with Gen9 hardware opcodes, VS URB-write and PS render-target-
+        write SEND payloads, half-pixel undo, PLN varying prolog) to uncompacted Gen9 SIMD8
+        EU code; `intelgpu_3d_backend.c` builds the Gen9 state (`RENDER_SURFACE_STATE` for
+        render targets and linear 2D RGBA8/BGRA8 textures, PS binding table BTI 0 + textures,
+        16-byte `SAMPLER_STATE`s for nearest/bilinear and wrap/mirror/clamp/mirror-once,
+        `3DSTATE_PS` binding/sampler counts, blend/depth/viewport/scissor/VF/URB and
+        `3DSTATE_*` packets, `3DPRIMITIVE`) and registers `gpu3d_intel_backend` in `gpu3d.c`
+        only when RCS is ready and the option was requested. The LRC context now programs the
+        canonical Gen9 MOCS/L3CC tables (`GFX_MOCS_0..63`, `LNCFCMOCS_0..31`) at page-1
+        offsets `0x600..0x980`, and the backend uses i915 MOCS index 2 (WB). Backend init
+        runs a deterministic `16x16` colour+depth self-test before any user draw is allowed;
+        only a matching readback marks 3D ready. Staging objects (colour, depth, VBO/IBO,
+        shaders, state, batch and up to eight textures) are resident in the GGTT and reused
+        across draws, growing only when needed, with results copied back only after a
+        confirmed fence; unsupported border addressing, mipmaps, flow control, formats/states
+        and Gen9 LP return false for per-draw CPU fallback. Real hardware pixel validation is
+        still pending, and per-draw upload/readback remains synchronous.
       Safe mode, `video=basic` and `intelgpu=off` skip everything; failed stages leave
       Basic Display and CPU rendering in charge. No physical Intel hardware validation has
       been performed yet, which is why mutating/submitting stages are opt-in.
-      `make check-intel` runs 118 driver-mock checks, 65 EU/SM3 compiler checks and 223
-      Gen9 3D state/backend checks; `display` prints stage, BAR, forcewake, GTT, display,
-      RCS and 3D diagnostics. See [Intel GPU bring-up](docs/INTEL_GPU.md).
+      `make check-intel` runs the driver-mock, EU/SM3 compiler and Gen9 3D state/backend
+      checks (including MOCS/L3CC context, self-test, resident-cache and 2D texture paths); `display`
+      prints stage, BAR, forcewake, GTT, display, RCS and 3D diagnostics. See
+      [Intel GPU bring-up](docs/INTEL_GPU.md).
     - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
       `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
@@ -1902,9 +1910,12 @@ device manager's job is to say what the computer has and which driver runs it.
         physical GPU drivers. The **Intel Gen9 bring-up driver** now has opt-in
         display-safe GTT allocation/self-test, an RCS execlist submission/reset probe and
         persistent batch executor, a same-mode WRLD GGTT scanout flip, and a Gen9 EU/SM3
-        compiler plus non-textured 3D state/backend behind `gpu3d_backend_t` in addition
-        to the default forcewake probe. Still ahead: RCS MOCS-table initialization and
-        hardware validation/performance tuning for the 3D path, full runtime modeset
+        compiler plus 3D state/backend (with minimal 2D RGBA8/BGRA8 textures, nearest/
+        bilinear filtering and SM3 TEX/TEXL) behind `gpu3d_backend_t` in addition
+        to the default forcewake probe. The LRC context now initializes the canonical Gen9
+        MOCS/L3CC tables and backend init runs a deterministic colour+depth self-test;
+        still ahead: mipmaps/border-colour samplers, hardware validation/performance tuning
+        for the 3D path, full runtime modeset
         (CDCLK/PLL/DDI/transcoder/watermarks/panel power), and physical-hardware
         validation of every stage. AMD and NVIDIA still need their own PCI/MMIO/DMA/IOMMU/
         firmware/modeset and command-submission drivers; the backend table in `gpu3d.c` is

@@ -1,13 +1,12 @@
 /* Intel Gen9 integrated-graphics driver (Skylake, Kaby Lake, Coffee Lake,
  * Comet Lake and Gen9 LP). The default boot is a read-only probe: PCI/BAR0
  * mapping, render forcewake and RCS ring diagnostics. Opt-in command-line
- * stages (intelgpu=gtt|submit|display|all) add a display-safe GGTT allocator
- * and PTE/GMADR self-test, a minimal execlist submission/reset probe, and a
- * same-mode primary-plane flip to a WRLD-owned GGTT framebuffer with rollback.
- * A Gen9 EU/SM3 shader compiler exists in intelgpu_3d_eu.c, but the 3D state
- * and submission backend is not wired yet; GPU draws stay on the CPU fallback.
- * Firmware scanout/WRLD Basic Display remain available throughout, and any
- * failed or unsupported stage leaves them in charge. */
+ * stages (intelgpu=gtt|submit|display|3d|3dtest|all) add a display-safe GGTT
+ * allocator and PTE/GMADR self-test, a minimal execlist submission/reset probe,
+ * a same-mode primary-plane flip to a WRLD-owned GGTT framebuffer with
+ * rollback, and a Gen9 EU/SM3 3D backend (including 2D textures) behind a
+ * deterministic colour+depth self-test. Firmware scanout/WRLD Basic Display remain available
+ * throughout, and any failed or unsupported stage leaves them in charge. */
 #ifndef INTELGPU_H
 #define INTELGPU_H
 #include "kernel.h"

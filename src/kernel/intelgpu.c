@@ -138,8 +138,10 @@ static uint32_t fw_last_ack;
 static int fw_last_stage;      /* 0 = stale ack, 1 = request ack, 2 = release ack */
 static uint32_t reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail, reg_mode, reg_mi_mode;
 
-/* Boot options: intelgpu=off|probe|gtt|submit|display|3d|all (comma-separated
- * values after '=' are accepted; default is the read-only stage-1 probe). */
+/* Boot options: intelgpu=off|probe|gtt|submit|display|3d|3dtest|all
+ * (comma-separated values after '=' are accepted; default is the read-only
+ * stage-1 probe).  3d/3dtest/all run the deterministic 3D self-test at
+ * backend init before any user draw is allowed. */
 typedef struct { bool off, gtt, submit, display, d3d; } intelgpu_options_t;
 static intelgpu_options_t active_options;
 bool intelgpu_option_3d(void) { return active_options.d3d; }
@@ -161,6 +163,8 @@ static intelgpu_options_t intelgpu_options(void) {
                 else if (l == 6 && !strncmp(v, "submit", 6)) { o.gtt = o.submit = true; }
                 else if (l == 7 && !strncmp(v, "display", 7)) { o.gtt = o.display = true; }
                 else if (l == 2 && !strncmp(v, "3d", 2)) { o.gtt = o.submit = o.d3d = true; }
+                else if (l == 6 && !strncmp(v, "3dtest", 6)) { o.gtt = o.submit = o.d3d = true; }
+                else if (l == 8 && !strncmp(v, "selftest", 8)) { o.gtt = o.submit = o.d3d = true; }
                 else if (l == 3 && !strncmp(v, "all", 3)) { o.gtt = o.submit = o.display = o.d3d = true; }
                 v = c < ve ? c + 1 : ve;
             }
@@ -375,7 +379,7 @@ bool intelgpu_probe(const pci_dev_t *p) {
             }
             if (opts.d3d) {
                 if (intelgpu_cmd_ready())
-                    klog("intelgpu: Gen9 3D backend requested (non-textured VS/PS subset; MOCS init pending hw validation; unsupported draws use CPU fallback)");
+                    klog("intelgpu: Gen9 3D backend requested (deterministic self-test runs at backend init; MOCS/L3CC programmed in LRC; unsupported draws use CPU fallback)");
                 else
                     klog("intelgpu: Gen9 3D backend unavailable (RCS submission not ready); GPU draws keep the CPU fallback");
             }

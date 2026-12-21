@@ -30,7 +30,7 @@ enum {
 enum {
     SMO_MOV = 1, SMO_ADD = 2, SMO_SUB = 3, SMO_MAD = 4, SMO_MUL = 5,
     SMO_DP3 = 8, SMO_DP4 = 9, SMO_FRC = 19, SMO_DCL = 31, SMO_IFC = 41,
-    SMO_TEX = 66, SMO_DEF = 81
+    SMO_TEX = 66, SMO_DEF = 81, SMO_TEXL = 95
 };
 #define SWZ_XYZW 0xE4u
 
@@ -170,16 +170,17 @@ static void test_encoder(void)
      *   file/type: dst GRF/F in dword1 bits 3/5, src0 GRF/F in dword1 bits 9/11,
      *   src1 GRF/F in dword2 bits 25/27; dense region vstride=4,width=3,
      *   hstride=1; subreg in bytes.
-     * MOV g5, g2      = 00600002 20a03ae8 008d0040 00000000
-     * ADD g5, g2, g3  = 00600035 20a03ae8 3a8d0040 008d0060
-     * MUL g5, g2, g3  = 00600036 20a03ae8 3a8d0040 008d0060
-     * PLN g10, g4<0;1,0>, g2<8;8,1> = 0060004e 21403ae8 3a000080 008d0040 */
-    static const uint32_t exp_mov[4] = { 0x00600002u, 0x20A03AE8u, 0x008D0040u, 0x00000000u };
-    static const uint32_t exp_add[4] = { 0x00600035u, 0x20A03AE8u, 0x3A8D0040u, 0x008D0060u };
-    static const uint32_t exp_mul[4] = { 0x00600036u, 0x20A03AE8u, 0x3A8D0040u, 0x008D0060u };
-    static const uint32_t exp_pln[4] = { 0x0060004Eu, 0x21403AE8u, 0x3A000080u, 0x008D0040u };
-    static const uint32_t exp_pln_s1[4] = { 0x0060004Eu, 0x21403AE8u, 0x3A0000B0u, 0x008D0040u };
-    static const uint32_t exp_send_rt[4] = { 0x05600030u, 0x20003AE0u, 0x0E8D0E00u, 0x88031400u };
+     * MOV g5, g2      = 00600001 20a03ae8 008d0040 00000000
+     * ADD g5, g2, g3  = 00600040 20a03ae8 3a8d0040 008d0060
+     * MUL g5, g2, g3  = 00600041 20a03ae8 3a8d0040 008d0060
+     * PLN g10, g4<0;1,0>, g2<8;8,1> = 0060005a 21403ae8 3a000080 008d0040 */
+    static const uint32_t exp_mov[4] = { 0x00600001u, 0x20A03AE8u, 0x008D0040u, 0x00000000u };
+    static const uint32_t exp_add[4] = { 0x00600040u, 0x20A03AE8u, 0x3A8D0040u, 0x008D0060u };
+    static const uint32_t exp_mul[4] = { 0x00600041u, 0x20A03AE8u, 0x3A8D0040u, 0x008D0060u };
+    static const uint32_t exp_pln[4] = { 0x0060005Au, 0x21403AE8u, 0x3A000080u, 0x008D0040u };
+    static const uint32_t exp_pln_s1[4] = { 0x0060005Au, 0x21403AE8u, 0x3A0000B0u, 0x008D0040u };
+    /* SEND (opcode 49) uses UD types for dst/src0 and the IMM descriptor. */
+    static const uint32_t exp_send_rt[4] = { 0x05600031u, 0x20000200u, 0x068D0E00u, 0x88031400u };
 
     intelgpu_eu_encode_mov(w, &d5, &s2);
     check("encoding MOV", words_eq(w, exp_mov, 4));
@@ -194,7 +195,7 @@ static void test_encoder(void)
 
     /* Field-level checks for MOV. */
     intelgpu_eu_encode_mov(w, &d5, &s2);
-    check("MOV opcode 2", iw_op(w) == INTELGPU_EU_OP_MOV);
+    check("MOV opcode 1", iw_op(w) == INTELGPU_EU_OP_MOV);
     check("MOV exec SIMD8 field 3", iw_exec(w) == 3);
     check("MOV Align1 bit8 clear", (w[0] & (1u << 8)) == 0);
     check("MOV dst GRF file/type", iw_dst_file(w) == 1 && ((w[1] >> 5) & 0xFu) == 7);
@@ -209,11 +210,11 @@ static void test_encoder(void)
     /* SEND RT write EOT: SFID 5, SIMD8, payload g112, descriptor 0x88031400. */
     intelgpu_eu_encode_send(w, 5, 3, &nul, &d112, intelgpu_eu_rt_write_desc());
     check("encoding SEND RT", words_eq(w, exp_send_rt, 4));
-    check("SEND opcode 48 / exec 3 / SFID 5",
-          iw_op(w) == 48 && iw_exec(w) == 3 && iw_sfid(w) == 5);
+    check("SEND opcode 49 / exec 3 / SFID 5",
+          iw_op(w) == 49 && iw_exec(w) == 3 && iw_sfid(w) == 5);
     check("SEND payload GRF 112 dense", iw_src0_reg(w) == 112 && iw_src0_file(w) == 1 &&
           iw_src0_hstride(w) == 1 && iw_src0_width(w) == 3 && iw_src0_vstride(w) == 4);
-    check("SEND null dest ARF/F", iw_dst_file(w) == 0 && ((w[1] >> 5) & 0xFu) == 7);
+    check("SEND null dest ARF/UD", iw_dst_file(w) == 0 && ((w[1] >> 5) & 0xFu) == 0);
     check("SEND descriptor EOT/mlen/header/rt",
           iw_desc(w) == 0x88031400u &&
           (iw_desc(w) & 0x80000000u) != 0 &&
@@ -229,7 +230,7 @@ static void test_encoder(void)
           intelgpu_eu_urb_write_desc(4) == 0);
     check("URB desc slots=1", intelgpu_eu_urb_write_desc(1) == 0x8A080017u);
     intelgpu_eu_encode_nop(w);
-    check("NOP encoding", w[0] == 83u && w[1] == 0 && w[2] == 0 && w[3] == 0);
+    check("NOP encoding", w[0] == 126u && w[1] == 0 && w[2] == 0 && w[3] == 0);
 }
 
 static void test_vs_passthrough(void)
@@ -428,6 +429,188 @@ static void test_alu_subset(void)
     }
 }
 
+static void build_tex_stage(sbuf_t *b, int op, uint32_t sampler_swz, uint32_t tex_ctl)
+{
+    sb_header(b, true);
+    sb_dcl(b, 0x80000005u | (0u << 16), SMR_INPUT, 0);
+    sb_dcl(b, 0x80000000u, SMR_COLOR, 0);
+    sb_dcl(b, 0x90000000u, SMR_SAMPLER, 0);
+    sb_put(b, ((uint32_t)op & 0xFFFFu) | (3u << 24) | tex_ctl);
+    sb_put(b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(b, sb_src(SMR_SAMPLER, 0, sampler_swz, 0));
+    sb_op1(b, SMO_MOV, SMR_COLOR, 0, 15, SMR_TEMP, 0, SWZ_XYZW, 0);
+    sb_end(b);
+}
+
+static void test_texture_sampling(void)
+{
+    sbuf_t b;
+    uint32_t out[512];
+    char why[128];
+    intelgpu_eu_meta_t meta;
+    uint32_t nw = 0;
+
+    build_tex_stage(&b, SMO_TEX, SWZ_XYZW, 0);
+    gpu3d_stage_t st = sb_stage(&b);
+    bool ok = intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why);
+    check("SM3 TEX compiles", ok && !meta.error && meta.sampler_count == 1 && meta.max_sampler == 1);
+    bool tex_send = false, payload_copy = false, resp_copy = false;
+    uint32_t payload_grf = 0, resp_grf = 0;
+    if (ok) {
+        for (uint32_t i = 0; i + 4 <= nw; i += 4) {
+            const uint32_t *w = &out[i];
+            if (iw_op(w) == INTELGPU_EU_OP_SEND && iw_sfid(w) == 2 &&
+                iw_exec(w) == 3 && iw_desc(w) == 0x04420001u &&
+                (iw_dst_reg(w) & 3u) == 0 && iw_dst_reg(w) < 112 &&
+                iw_src0_reg(w) < 112) {
+                tex_send = true;
+                resp_grf = iw_dst_reg(w);
+                payload_grf = iw_src0_reg(w);
+            }
+        }
+        if (tex_send) {
+            for (uint32_t i = 0; i + 4 <= nw; i += 4) {
+                const uint32_t *w = &out[i];
+                if (iw_op(w) == INTELGPU_EU_OP_MOV && iw_src0_file(w) == INTELGPU_EU_FILE_GRF) {
+                    if (iw_dst_reg(w) >= payload_grf && iw_dst_reg(w) < payload_grf + 2)
+                        payload_copy = true;
+                    if (iw_dst_reg(w) < 112 &&
+                        !(iw_dst_reg(w) >= resp_grf && iw_dst_reg(w) < resp_grf + 4) &&
+                        iw_src0_reg(w) >= resp_grf && iw_src0_reg(w) < resp_grf + 4)
+                        resp_copy = true;
+                }
+            }
+        }
+    }
+    check("TEX emits sampler SEND (SFID 2, BTI 1, SIMD8, mlen 2/rlen 4)",
+          tex_send && payload_grf + 2 <= resp_grf && resp_grf + 4 <= 112);
+    check("TEX builds U/V payload and copies response components", payload_copy && resp_copy);
+
+    build_tex_stage(&b, SMO_TEXL, SWZ_XYZW, 0);
+    st = sb_stage(&b);
+    ok = intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why);
+    check("SM3 TEXL compiles", ok && !meta.error && meta.sampler_count == 1 && meta.max_sampler == 1);
+    bool texl_send = false;
+    if (ok) {
+        for (uint32_t i = 0; i + 4 <= nw; i += 4) {
+            const uint32_t *w = &out[i];
+            if (iw_op(w) == INTELGPU_EU_OP_SEND && iw_sfid(w) == 2 &&
+                iw_desc(w) == 0x06422001u && iw_exec(w) == 3) texl_send = true;
+        }
+    }
+    check("TEXL emits SAMPLE_LOD descriptor (mlen 3, msg type 2)", texl_send);
+    bool lod_order = false;
+    uint32_t lod_src[3] = { 0, 0, 0 };
+    if (ok) {
+        for (uint32_t i = 0; i + 4 <= nw; i += 4) {
+            const uint32_t *w = &out[i];
+            if (iw_op(w) == INTELGPU_EU_OP_SEND && iw_sfid(w) == 2 && iw_desc(w) == 0x06422001u) {
+                uint32_t pg = iw_src0_reg(w);
+                bool seen[3] = { false, false, false };
+                for (uint32_t k = 0; k + 4 <= nw; k += 4) {
+                    const uint32_t *m = &out[k];
+                    if (iw_op(m) != INTELGPU_EU_OP_MOV || iw_src0_file(m) != INTELGPU_EU_FILE_GRF)
+                        continue;
+                    uint32_t dr = iw_dst_reg(m);
+                    if (dr >= pg && dr < pg + 3) {
+                        lod_src[dr - pg] = iw_src0_reg(m);
+                        seen[dr - pg] = true;
+                    }
+                }
+                /* SAMPLE_L payload order is [LOD, U, V]; with XYZW input,
+                 * LOD is the w component (base+3), U base+0, V base+1. */
+                lod_order = seen[0] && seen[1] && seen[2] &&
+                            lod_src[0] == lod_src[2] + 2u &&
+                            lod_src[1] == lod_src[2] - 1u;
+            }
+        }
+    }
+    check("TEXL payload order is LOD(w), U(x), V(y)", lod_order);
+    check("sampler descriptor fields",
+          intelgpu_eu_sampler_desc(1, 0, false) == 0x04420001u &&
+          intelgpu_eu_sampler_desc(2, 1, false) == 0x04420102u &&
+          intelgpu_eu_sampler_desc(2, 1, true) == 0x06422102u);
+
+    /* Unused declared samplers do not inflate metadata. */
+    sb_header(&b, true);
+    sb_dcl(&b, 0x80000005u, SMR_INPUT, 0);
+    sb_dcl(&b, 0x80000000u, SMR_COLOR, 0);
+    sb_dcl(&b, 0x90000000u, SMR_SAMPLER, 0);
+    sb_dcl(&b, 0x90000000u, SMR_SAMPLER, 1);
+    sb_ins(&b, SMO_TEX, 3);
+    sb_put(&b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(&b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(&b, sb_src(SMR_SAMPLER, 0, SWZ_XYZW, 0));
+    sb_op1(&b, SMO_MOV, SMR_COLOR, 0, 15, SMR_TEMP, 0, SWZ_XYZW, 0);
+    sb_end(&b);
+    st = sb_stage(&b);
+    ok = intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why);
+    check("unused sampler DCL excluded from metadata",
+          ok && meta.sampler_count == 1 && meta.max_sampler == 1);
+
+    /* Using sampler slot 1 reports max_sampler 2. */
+    sb_header(&b, true);
+    sb_dcl(&b, 0x80000005u, SMR_INPUT, 0);
+    sb_dcl(&b, 0x80000000u, SMR_COLOR, 0);
+    sb_dcl(&b, 0x90000000u, SMR_SAMPLER, 0);
+    sb_dcl(&b, 0x90000000u, SMR_SAMPLER, 1);
+    sb_ins(&b, SMO_TEX, 3);
+    sb_put(&b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(&b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(&b, sb_src(SMR_SAMPLER, 1, SWZ_XYZW, 0));
+    sb_op1(&b, SMO_MOV, SMR_COLOR, 0, 15, SMR_TEMP, 0, SWZ_XYZW, 0);
+    sb_end(&b);
+    st = sb_stage(&b);
+    ok = intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why);
+    bool slot1_send = false;
+    if (ok) {
+        for (uint32_t i = 0; i + 4 <= nw; i += 4)
+            if (iw_op(&out[i]) == INTELGPU_EU_OP_SEND && iw_sfid(&out[i]) == 2 &&
+                iw_desc(&out[i]) == 0x04420102u) slot1_send = true;
+    }
+    check("sampler slot 1 uses BTI 2 / sampler index 1",
+          ok && meta.sampler_count == 1 && meta.max_sampler == 2 && slot1_send);
+
+    /* Rejections: project/bias control bits, wrong sampler type, undeclared
+     * sampler and non-identity sampler swizzle must not touch output. */
+    build_tex_stage(&b, SMO_TEX, SWZ_XYZW, 1u << 16);
+    st = sb_stage(&b);
+    check("TEX project control rejected",
+          !intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why));
+
+    sb_header(&b, true);
+    sb_dcl(&b, 0x80000005u, SMR_INPUT, 0);
+    sb_dcl(&b, 0x80000000u, SMR_COLOR, 0);
+    sb_dcl(&b, 0x98000000u, SMR_SAMPLER, 0);   /* 3D sampler type */
+    sb_ins(&b, SMO_TEX, 3);
+    sb_put(&b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(&b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(&b, sb_src(SMR_SAMPLER, 0, SWZ_XYZW, 0));
+    sb_end(&b);
+    st = sb_stage(&b);
+    check("non-2D sampler DCL rejected",
+          !intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why));
+
+    build_tex_stage(&b, SMO_TEX, 0x00u, 0);
+    st = sb_stage(&b);
+    check("non-identity sampler swizzle rejected",
+          !intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why));
+
+    /* Undeclared sampler slot: no DCL sampler. */
+    sb_header(&b, true);
+    sb_dcl(&b, 0x80000005u, SMR_INPUT, 0);
+    sb_dcl(&b, 0x80000000u, SMR_COLOR, 0);
+    sb_ins(&b, SMO_TEX, 3);
+    sb_put(&b, sb_dst(SMR_TEMP, 0, 15, 0));
+    sb_put(&b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
+    sb_put(&b, sb_src(SMR_SAMPLER, 0, SWZ_XYZW, 0));
+    sb_end(&b);
+    st = sb_stage(&b);
+    check("undeclared sampler slot rejected",
+          !intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why));
+}
+
 static void test_unsupported_and_limits(void)
 {
     sbuf_t b;
@@ -449,22 +632,6 @@ static void test_unsupported_and_limits(void)
     bool untouched = true;
     for (uint32_t i = 0; i < ARRAY_LEN(out); i++) if (out[i] != 0xDEADBEEFu) untouched = false;
     check("flow control leaves output untouched", untouched);
-
-    /* TEX token must be rejected without writing output. */
-    for (uint32_t i = 0; i < ARRAY_LEN(out); i++) out[i] = 0x12345678u;
-    sb_header(&b, true);
-    sb_dcl(&b, 0x90000000u, SMR_SAMPLER, 0);
-    sb_ins(&b, SMO_TEX, 3);
-    sb_put(&b, sb_dst(SMR_TEMP, 0, 15, 0));
-    sb_put(&b, sb_src(SMR_INPUT, 0, SWZ_XYZW, 0));
-    sb_put(&b, sb_src(SMR_SAMPLER, 0, SWZ_XYZW, 0));
-    sb_end(&b);
-    st = sb_stage(&b);
-    ok = intelgpu_eu_compile(&st, true, NULL, out, (uint32_t)ARRAY_LEN(out), &nw, &meta, why, sizeof why);
-    check("SM3 TEX rejected", !ok && meta.error);
-    untouched = true;
-    for (uint32_t i = 0; i < ARRAY_LEN(out); i++) if (out[i] != 0x12345678u) untouched = false;
-    check("TEX leaves output untouched", untouched);
 
     /* Small capacity fails cleanly and leaves the buffer untouched. */
     sb_header(&b, false);
@@ -562,6 +729,7 @@ int main(void)
     test_vs_passthrough();
     test_alu_subset();
     test_ps_shader();
+    test_texture_sampling();
     test_unsupported_and_limits();
     printf("intelgpu EU tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

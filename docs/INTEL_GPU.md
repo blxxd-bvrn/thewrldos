@@ -13,7 +13,7 @@ opt-ins because none of them has been validated on physical Intel hardware yet.
 | 2. Global GTT | `intelgpu=gtt` | GGTT geometry, BAR2 sizing/mapping, display-safe reservation, zero-PTE allocation, PTE+GMADR self-test |
 | 3. RCS execlist | `intelgpu=submit` | Minimal Gen9 LRC + WABB + ring + batch submission with completion fence, timeout diagnostics, bounded reset and one retry |
 | 4. Display | `intelgpu=display` | Read-only display guard probe + same-mode linear primary-plane flip to a WRLD-owned GGTT framebuffer, with rollback |
-| 5. 3D | `intelgpu=3d` | Opt-in minimal non-textured VS/PS Gen9 3D backend (`intelgpu_3d_backend.c` + `intelgpu_3d_eu.c`) selected by `gpu3d.c` when RCS is ready; unsupported draws use CPU fallback |
+| 5. 3D | `intelgpu=3d` | Opt-in minimal VS/PS + 2D-texture Gen9 3D backend (`intelgpu_3d_backend.c` + `intelgpu_3d_eu.c`) selected by `gpu3d.c` when RCS is ready; unsupported draws use CPU fallback |
 
 Options can be combined (`intelgpu=gtt,display` or `intelgpu=all`; later stages
 imply GTT); `intelgpu=off` declines the adapter. `video=basic`/`basicdisplay`
@@ -73,6 +73,13 @@ the CPU renderers remain available throughout.
   workaround batch with `MI_ARB_ON_OFF`, coherent-L3 flush, `PIPE_CONTROL`,
   provoking-vertex LRI and optional pooled-EU block), HWSP page and one
   batch/data/completion page.
+- Programs the canonical Gen9 page-1 MOCS/L3CC context block at offsets
+  `0x600..0x980` (i915 `skl_mocs_table`): `GFX_MOCS_0..63` via `LRI(70,
+  POSTED)` (index 0 uncached `0x09`, index 1 PTE `0x30`, index 2 WB `0x3B`,
+  index 63 L3-evict `0x37`, the six TR registers in the same LRI) and
+  `LNCFCMOCS_0..31` via `LRI(32, POSTED)` (`0x00300010` at index 0,
+  `0x00300030` for 1..30, `0x00100030` at 31). The 3D backend encodes MOCS
+  index 2 (WB) in its state structures.
 - Ring: `MI_ARB_ON_OFF|ENABLE`, `MI_BATCH_BUFFER_START` (GGTT, bit 8 clear),
   `MI_ARB_ON_OFF|DISABLE`. Batch: `MI_STORE_DWORD_IMM_GEN4|GGTT` data marker,
   `PIPE_CONTROL` flushes, `PIPE_CONTROL` 64-bit GGTT completion write
@@ -127,38 +134,57 @@ Selected only with `intelgpu=3d` or `intelgpu=all` and only after the stage-3 RC
 probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
 `init`; Gen9 LP and wedged engines are refused).
 
-- **EU/SM3 compiler (`intelgpu_3d_eu.c`)**: parses the non-textured SM3 subset
+- **EU/SM3 compiler (`intelgpu_3d_eu.c`)**: parses the SM3 subset
   (MOV/ADD/SUB/MUL/MAD lowered to MUL+ADD/DP3/DP4/RCP/RSQ/EXP/LOG/FRC + DCL/DEF,
-  up to 3 VS varying slots) into uncompacted Align1 Gen9 SIMD8 instructions with
+  up to 3 VS varying slots, and 2D `TEX`/`TEXL` sampling) into uncompacted
+  Align1 Gen9 SIMD8 instructions with the Gen9 hardware opcodes (MOV=1, ADD=64,
+  MUL=65, MATH=56, FRC=67, DP3=86, DP4=84, PLN=90, MAD=91, NOP=126, SEND=49),
   VS URB-write and PS render-target-write SEND payloads in g112+, half-pixel
-  undo and a PLN varying prolog. Textures, flow control, malformed tokens and
-  budget overflows return false without touching output.
+  undo and a PLN varying prolog. `TEX` lowers to a sampler `SEND` (SFID 2,
+  SIMD8, BTI `s+1`, sampler `s`) with a `[U,V]` payload and implicit LOD;
+  `TEXL` uses `SAMPLE_LOD` with `[LOD,U,V]` taken from the coordinate source's
+  swizzled `w`. Responses are staged in a 4-GRF scratch block and copied only
+  for the destination writemask. Flow control, malformed tokens, non-2D sampler
+  declarations, project/bias TEX control, non-identity sampler swizzles,
+  undeclared sampler slots and budget overflows return false without touching
+  output.
 - **State encoder (`intelgpu_3d_backend.c`)**: RENDER_SURFACE_STATE (BGRA8/RGBA8
-  and D32_FLOAT linear), binding tables, sampler/blend/CC/viewport/scissor
-  memory states, and Gen9 `PIPE_CONTROL`, `PIPELINE_SELECT`, `STATE_BASE_ADDRESS`,
-  URB/VF/vertex/index/VS/PS/WM/SF/CLIP/SBE/SBE_SWIZ/RASTER/MULTISAMPLE/depth/
-  stencil/drawing-rectangle/pointer/constant/`3DPRIMITIVE` packets. Draw
-  validation enforces dimensions, pitches, input slots, triangle list/strip,
-  uint16 indices, no textures, BGRA8/RGBA8 linear target, optional D32 depth,
-  cull/color-mask/blend mappings.
-- **Draw path**: allocates per-draw GTT staging for colour (padded pitch),
-  optional depth, VBO/IBO, shader code, state/dynamic memory and batch; copies
-  inputs; compiles shaders before any GTT allocation; fills state; submits via
-  `intelgpu_cmd_submit_batch` (persistent 22-page LRC + executor, appended
-  `PIPE_CONTROL` fence) and copies staged colour/depth back only after the fence
-  is observed. On allocation/build failure objects are freed and caller buffers
-  remain untouched; on unconfirmed submit staging objects stay pinned and the
-  backend faults until re-init to avoid GPU use-after-free.
-- **Known limitations**: RCS MOCS table initialization (index 4 WB) is documented
-  but not yet programmed in the context; textures/mipmaps/samplers beyond a
-  disabled entry, SM3 flow control, multiple render targets, stencil, MSAA,
-  scissored/sub-viewport optimisations and any real-hardware pixel validation
-  remain; per-draw staging/readback is synchronous. Unsupported draws keep the
+  and D32_FLOAT linear), sampled 2D linear texture RENDER_SURFACE_STATE
+  (RGBA8 format 199 / BGRA8 format 192, `SurfaceArray=1`, MOCS WB index 2),
+  8-entry PS binding table (BTI 0 render target, BTI 1..8 textures), up to 8
+  16-byte SAMPLER_STATEs (nearest or bilinear filtering; D3D WRAP/MIRROR/CLAMP/
+  MIRROR_ONCE mapped to Gen9 TCM; border colour rejected to CPU fallback),
+  blend/CC/viewport/scissor memory states, and Gen9 `PIPE_CONTROL`,
+  `PIPELINE_SELECT`, `STATE_BASE_ADDRESS`, URB/VF/vertex/index/VS/PS/WM/SF/CLIP/
+  SBE/SBE_SWIZ/RASTER/MULTISAMPLE/depth/stencil/drawing-rectangle/pointer/
+  constant/`3DPRIMITIVE` packets. `3DSTATE_PS` carries binding-table and sampler
+  counts. Draw validation enforces dimensions, pitches, input slots, triangle
+  list/strip, uint16 indices, 2D RGBA8/BGRA8 texture dimensions/pitch/addressing,
+  BGRA8/RGBA8 linear target, optional D32 depth, cull/color-mask/blend mappings.
+- **Self-test**: the first successful backend init runs a deterministic
+  `16x16` full-target triangle with a constant SM3 colour and then a second
+  draw with a D32 depth write. Both colour and depth readbacks must match the
+  expected values within tolerance; only then is the backend marked ready.
+  Failure leaves the CPU renderer in charge and records the exact failing
+  stage/pixel in diagnostics (`intelgpu=3d`, `3dtest`, `selftest`, `all`).
+- **Resident staging cache**: colour (padded pitch), optional depth, VBO, IBO,
+  shader code, state/dynamic memory, batch and texture objects (64B-aligned
+  staging pitch plus one cacheline tail padding) stay mapped in the GGTT
+  and are reused by later draws, growing only when a draw needs more capacity.
+  Inputs are still copied per draw and outputs copied back only after the
+  persistent executor's fence is observed. On allocation/build failure caller
+  buffers stay untouched; on an unconfirmed submit the whole resident set is
+  pinned and the backend faults until re-init, so the GPU can never see freed
+  pages.
+- **Known limitations**: mipmaps/cube/3D textures, border-colour samplers,
+  SM3 flow control, multiple render targets, stencil, MSAA, scissored/
+  sub-viewport optimisations and any real-hardware pixel validation remain;
+  per-draw upload/readback is still synchronous. Unsupported draws keep the
   existing CPU fallback.
 
 ## Validation
 
-- `make check-intel`: **118 host checks** against the real driver sources with
+- `make check-intel`: **119 host checks** against the real driver sources with
   mocked PCI/MMIO/GGTT/GMADR/time/allocators, including:
   - 93-ID matching/family names, 64-bit BARs, forcewake timeouts, dead MMIO,
     `intelgpu=off`, safe fallback;
@@ -168,20 +194,25 @@ probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
   - display guards (FBC, PSR, power, DBUF, tiling, pending flip, offset,
     scaling, mask/channel, LP), flip write ordering/latch/handoff, firmware
     PTE preservation, timeout rollback and self-test prerequisite;
-  - RCS simulator validating the context LRI template, WABB, ring, batch,
-    ELSP four-dword order/descriptor, RPCS, completion store and CSB pointer;
+  - RCS simulator validating the context LRI template, canonical Gen9 page-1
+    MOCS/L3CC tables (`GFX_MOCS_0..63`, TR registers, `LNCFCMOCS_0..31`,
+    `MI_BATCH_BUFFER_END`), WABB, ring, batch, ELSP four-dword order/descriptor,
+    RPCS, completion store and CSB pointer;
     timeout→reset→retry success, reset/GDRST failure wedging, invalid fuses
     and active-execlist refusal; combined `intelgpu=all` ordering.
-- `make check-intel` also runs `tools/intelgpu_eutest.c`: **65 checks** for the Gen9
-  EU encoder/SM3-subset compiler (exact MOV/ADD/MUL/PLN/SEND encodings, VS pass-through
-  and half-pixel undo, URB-write and PS RT-write payloads, ALU/DP3/DP4/MAD lowering,
-  PLN varying prolog, unsupported flow-control/TEX rejection and capacity/malformed-input
-  failures), and `tools/intelgpu_3dtest.c`: **223 checks** for the 3D state/backend
-  encoder (command headers/lengths, state-base addresses, surface/binding/sampler/blend/
-  depth/viewport/scissor/packet layouts, shader alignment, staged draw validation,
-  unsupported-draw rejection with untouched caller buffers, capacity/failure paths).
+- `make check-intel` also runs `tools/intelgpu_eutest.c`: **76 checks** for the Gen9
+  EU encoder/SM3-subset compiler (exact MOV/ADD/MUL/PLN/SEND encodings with Gen9
+  hardware opcodes, VS pass-through and half-pixel undo, URB-write and PS RT-write
+  payloads, ALU/DP3/DP4/MAD lowering, PLN varying prolog, TEX/TEXL sampler SEND
+  lowering and payload order, sampler metadata, unsupported flow-control/TEX control
+  rejection and capacity/malformed-input failures), and `tools/intelgpu_3dtest.c`:
+  **278 checks** for the 3D state/backend encoder (command headers/lengths, state-base
+  addresses, render-target and texture surface/sampler/binding state, 3DSTATE_PS
+  sampler counts, blend/depth/viewport/scissor/packet layouts, shader alignment,
+  staged draw validation, textured draw upload/state/batch/cache paths, unsupported
+  border-texture rejection with untouched caller buffers, capacity/failure paths).
   The driver suite also covers the persistent executor's batch fence, incrementing
-  markers, reset/retry and wedged paths (118 checks).
+  markers, reset/retry and wedged paths (119 checks).
 - `build64/svgatest` (in `make check-shaders`): **45 checks** including the
   `video.c` claim/fallback/safe-mode/`video=basic` integration.
 - All changed kernel files compile warning-free with kernel flags for x86_64
@@ -197,11 +228,11 @@ dmesg), then one opt-in stage at a time.
 
 ## Remaining work
 
-1. **3D hardware validation and expansion** — program/validate the RCS MOCS
-   table and run a real GPU-rendered triangle/depth/blend self-test on Gen9
-   hardware; add a resident/batched resource path instead of per-draw staging
-   and readback, plus textures/samplers, SM3 flow control, scissor/sub-viewport
-   GPU draws and broader state coverage. Unsupported draws stay on the CPU.
+1. **3D hardware validation and expansion** - validate the MOCS/L3CC context,
+   deterministic colour+depth self-test, resident staging cache and textured
+   TEX/TEXL draws on Gen9 hardware; add mipmaps, border-colour samplers, SM3
+   flow control, scissor/sub-viewport GPU draws and broader state coverage.
+   Unsupported draws stay on the CPU.
 2. **Runtime modeset** — CDCLK/PLL/DDI/transcoder/plane/watermark programming,
    sink/EDID/VBT handling and panel power, with firmware rollback.
 3. **Physical hardware validation** — confirm forcewake, GGTT/self-test, RCS
