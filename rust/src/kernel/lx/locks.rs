@@ -50,6 +50,7 @@ unsafe fn clear(node: *mut Vnode, kind: Kind, owner: usize, s: u64, e: u64) {
         false
     });
     ls.extend(add);
+    super::wake_events();
 }
 /// Take a lock, waiting for it when `wait` is set.
 unsafe fn set(node: *mut Vnode, kind: Kind, owner: usize, pid: i32, s: u64, e: u64, ty: i16, wait: bool) -> i64 {
@@ -59,7 +60,7 @@ unsafe fn set(node: *mut Vnode, kind: Kind, owner: usize, pid: i32, s: u64, e: u
         if conflict(node, kind, owner, s, e, wr).is_none() { break; }
         if !wait { return -EAGAIN; }
         if super::sig::interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
     clear(node, kind, owner, s, e);
     locks().push(Lock { node, kind, owner, pid, start: s, end: e, wr });

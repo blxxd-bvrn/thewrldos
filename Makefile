@@ -641,8 +641,15 @@ $(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-wpe/wrldweb.c samples/linux
 	  $$($(WPE_PKG_CONFIG) --libs-only-l $(WPE_PKGS) | sed 's/-lWPEWebKit-2.0//;s/-lwpe-1.0//') -lm
 	@mkdir -p $(LXROOT)/Linux/usr/share/wrld && python3 tools/gen_adblock_rules.py rust/src/adblock.rs $(LXROOT)/Linux/usr/share/wrld/adblock.json $(LXROOT)/Linux/usr/share/wrld/adblock-hosts.txt
 	@# The SDK is relocatable: its libraries and helper processes use $$ORIGIN RPATHs.
-	cp -a $(WPE_PREFIX)/lib $(LXROOT)/Linux/opt/wpe/
-	@if [ -d $(WPE_PREFIX)/share ]; then cp -a $(WPE_PREFIX)/share $(LXROOT)/Linux/opt/wpe/; fi
+	@# Stage only what runs: libWPEWebKit-2.0.so and .so.1.11.5 are identical copies of
+	@# .so.1, and pkgconfig/ and share/doc are build-time only. Copying the whole lib
+	@# directory shipped ~220 MB of duplicates in the initrd and RAM-backed VFS.
+	@rm -rf $(LXROOT)/Linux/opt/wpe/lib $(LXROOT)/Linux/opt/wpe/share
+	@mkdir -p $(LXROOT)/Linux/opt/wpe/lib $(LXROOT)/Linux/opt/wpe/share
+	cp -L $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so.1 $(LXROOT)/Linux/opt/wpe/lib/
+	@if [ -d $(WPE_PREFIX)/lib/wpe ]; then cp -a $(WPE_PREFIX)/lib/wpe $(LXROOT)/Linux/opt/wpe/lib/; fi
+	@if [ -d $(WPE_PREFIX)/lib/wpe-webkit-2.0 ]; then cp -a $(WPE_PREFIX)/lib/wpe-webkit-2.0 $(LXROOT)/Linux/opt/wpe/lib/; fi
+	@if [ -d $(WPE_PREFIX)/share/wpe-webkit-2.0 ]; then cp -a $(WPE_PREFIX)/share/wpe-webkit-2.0 $(LXROOT)/Linux/opt/wpe/share/; fi
 	cp -L /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules/
 	@for lib in $$(ldd $@ $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so.1 $(WPE_HELPERS)/WPE*Process $(WPE_PREFIX)/lib/wpe-webkit-2.0/injected-bundle/*.so \
 	    /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so 2>/dev/null | awk '/=> \// { print $$3 }' | sort -u); do \

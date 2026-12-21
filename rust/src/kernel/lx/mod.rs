@@ -68,6 +68,7 @@ pub struct Task {
     pub kind: c_int,
     pub lx: *mut c_void,
     pub next: *mut Task,
+    pub wait_chan: *mut c_void,
 }
 
 /// smp_cpu_info_t (src/include/smp.h)
@@ -119,6 +120,8 @@ extern "C" {
     pub fn task_create(name: *const c_char, entry: unsafe extern "C" fn(*mut c_void), arg: *mut c_void, stack: u32) -> *mut Task;
     pub fn task_yield();
     pub fn task_sleep(ms: u32);
+    pub fn task_sleep_event(ms: u32);
+    pub fn task_wake_events();
     pub fn task_exit(code: c_int) -> !;
     pub fn task_kill(pid: c_int) -> CBool;
     pub fn task_current() -> *mut Task;
@@ -313,6 +316,11 @@ pub struct LxThread {
 /// A zero-filled `T` from the C allocator; every structure here is valid all-zero.
 pub unsafe fn znew<T>() -> *mut T { kzalloc(core::mem::size_of::<T>()) as *mut T }
 pub unsafe fn zfree<T>(p: *mut T) { kfree(p as *mut c_void) }
+/// Sleep until a Linux-layer event or `ms` milliseconds (0: no caller timeout;
+/// the kernel still uses a short safety timeout and the caller rechecks).
+#[inline] pub unsafe fn wait_event(ms: u32) { task_sleep_event(ms); }
+/// Wake tasks blocked in poll/epoll/futex/read/write on the Linux layer.
+#[inline] pub unsafe fn wake_events() { task_wake_events(); }
 
 /// The Linux thread a task runs, if any.
 #[inline] pub unsafe fn lx_of(t: *mut Task) -> *mut LxThread { if t.is_null() { core::ptr::null_mut() } else { (*t).lx as *mut LxThread } }

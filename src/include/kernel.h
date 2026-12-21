@@ -179,6 +179,7 @@ typedef struct task {
     int kind;                   /* 0 kernel, 1 shell, 2 win32, 3 app, 4 linux */
     void *lx;                   /* Linux thread (src/linux) if any */
     struct task *next;
+    void *wait_chan;            /* event wait channel (task_sleep_event), or NULL for timed sleep */
 } task_t;
 void task_init(void);
 task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size);
@@ -189,6 +190,10 @@ extern task_t *gui_task;
 void task_set_gui_task(task_t *t);
 extern bool setup_text_active;      /* Setup owns the screen; its long formats are not a GUI hang */
 void task_sleep(uint32_t ms);
+/* Wait for a Linux-layer event (or a short safety timeout): the caller loops and
+ * rechecks its condition, and task_wake_events() makes it runnable immediately. */
+void task_sleep_event(uint32_t ms);
+void task_wake_events(void);
 void task_exit(int code);
 bool task_kill(int pid);
 int task_exit_code(int pid);

@@ -389,7 +389,7 @@ pub unsafe fn lx_fork_ex(r: *mut Regs, stack: u64, set_tls: bool, tls: u64, flag
     let cpid = (*c).pid;
     lxlog!("linux: pid {} {} pid {}", (*p).pid, if vfork { "vforked" } else { "forked" }, cpid);
     /* vfork: the parent goes on once the child has its own memory (execve) or has ended */
-    while vfork && vfork_child_running(cpid) { task_sleep(1); }
+    while vfork && vfork_child_running(cpid) { super::wait_event(0); }
     cpid as i64
 }
 
@@ -488,6 +488,7 @@ pub unsafe fn lx_execve(r: *mut Regs, upath: u64, uargv: u64, uenvp: u64) -> i64
     let exe = (*p).exe;
     setstr(&mut (*self_).name, basename(&exe));
     *r = nr;
+    super::wake_events();
     0
 }
 
@@ -532,7 +533,7 @@ pub unsafe fn lx_wait4(p: *mut LxProc, pid: c_int, ustatus: u64, options: c_int,
         if !child_exists(p, pid) { return -ECHILD; }
         if nohang { return 0; }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
 }
 
@@ -621,6 +622,7 @@ pub unsafe fn lx_thread_exit(code: c_int) -> ! {
     /* run on the kernel's own address space from here: the process may be freed */
     set_cr3(paging_kernel_root());
     (*t).cr3 = paging_kernel_root();
+    super::wake_events();
     task_exit(code)
 }
 pub unsafe fn lx_exit_group(p: *mut LxProc, code: c_int) {
@@ -635,6 +637,7 @@ pub unsafe fn lx_exit_group(p: *mut LxProc, code: c_int) {
     }
     let sl = lx_of(self_);
     if !sl.is_null() && (*sl).proc_ == p { lx_thread_exit(code); }
+    super::wake_events();
 }
 
 /// Before every return to ring 3.

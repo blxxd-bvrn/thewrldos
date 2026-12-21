@@ -10,6 +10,10 @@ static task_t *zombies;
 void (*task_kill_hook)(task_t *t);
 static struct { int pid, code; } exit_ring[32];
 static int exit_ring_pos;
+/* Linux-layer waiters sleep on this channel; an event wakes all of them. The
+ * short timeout in task_sleep_event is a safety net so a missed wakeup can
+ * delay a waiter, never hang it. */
+static int lx_event_chan;
 static void record_exit(task_t *t) { exit_ring[exit_ring_pos].pid = t->pid; exit_ring[exit_ring_pos].code = t->exit_code; exit_ring_pos = (exit_ring_pos + 1) % 32; }
 int task_exit_code(int pid) { for (int i = 0; i < 32; i++) if (exit_ring[i].pid == pid) return exit_ring[i].code; return -1; }
 
@@ -99,7 +103,11 @@ static void schedule(void) {
     uint32_t now = timer_ticks();
     for (;;) {
         t = t->next ? t->next : tasks;
-        if (t->state == TASK_SLEEPING && (int32_t)(now - t->wake_at) >= 0) t->state = TASK_READY;
+        if (t->state == TASK_SLEEPING) {
+            if (t->wait_chan) {
+                if ((int32_t)(now - t->wake_at) >= 0) { t->state = TASK_READY; t->wait_chan = NULL; }
+            } else if ((int32_t)(now - t->wake_at) >= 0) t->state = TASK_READY;
+        }
         if (t->state == TASK_READY) break;
         if (t == start) {
             if (start->state == TASK_READY) break;
@@ -152,6 +160,27 @@ void task_sleep(uint32_t ms) {
     current->wake_at = timer_ticks() + ms;
     current->state = TASK_SLEEPING;
     schedule();
+    irq_restore(f);
+}
+void task_sleep_event(uint32_t ms) {
+    if (current == &task0) { task_sleep(ms); return; }
+    uint32_t cap = ms ? ms : 100;
+    if (cap > 100) cap = 100;
+    uint32_t f = irq_save();
+    current->wait_chan = &lx_event_chan;
+    current->wake_at = timer_ticks() + cap;
+    current->state = TASK_SLEEPING;
+    schedule();
+    current->wait_chan = NULL;
+    irq_restore(f);
+}
+void task_wake_events(void) {
+    uint32_t f = irq_save();
+    for (task_t *t = tasks; t; t = t->next)
+        if (t->state == TASK_SLEEPING && t->wait_chan == &lx_event_chan) {
+            t->state = TASK_READY;
+            t->wait_chan = NULL;
+        }
     irq_restore(f);
 }
 void task_exit(int code) {

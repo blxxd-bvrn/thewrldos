@@ -1,8 +1,8 @@
 //! Pipes, sockets, epoll, eventfd and timerfd (was src/linux/ipc.c).
 //!
-//! Everything here is polled from the cooperative scheduler: a call that would block sleeps
-//! for a millisecond and looks again. That is enough for an event loop, and it keeps the
-//! kernel free of wait queues for now.
+//! Blocking calls sleep on the Linux-layer event channel (`wait_event`); the kernel
+//! wakes them when a pipe, socket, eventfd, futex, signal or window event arrives,
+//! and a short safety timeout rechecks anything that was not signalled.
 //!
 //! AF_UNIX sockets are local to this machine and move messages, not bytes, so SOCK_STREAM
 //! reads may return less than was written; SOCK_DGRAM and SOCK_SEQPACKET keep boundaries.
@@ -121,7 +121,7 @@ unsafe fn pipe_read(pp: *mut Pipe, d: *mut u8, n: u64, nb: bool) -> i64 {
             if (*pp).writers == 0 { return got as i64; }
             if nb { return if got != 0 { got as i64 } else { -EAGAIN }; }
             if interrupted() { return -EINTR; }
-            task_sleep(1);
+            super::wait_event(0);
         }
         let mut kk = (n - got).min((*pp).len as u64) as u32;
         let tail = (*pp).cap - (*pp).head;
@@ -131,6 +131,7 @@ unsafe fn pipe_read(pp: *mut Pipe, d: *mut u8, n: u64, nb: bool) -> i64 {
         (*pp).len -= kk;
         got += kk as u64;
     }
+    if got != 0 { super::wake_events(); }
     got as i64
 }
 unsafe fn pipe_write(pp: *mut Pipe, s: *const u8, n: u64, nb: bool) -> i64 {
@@ -140,7 +141,7 @@ unsafe fn pipe_write(pp: *mut Pipe, s: *const u8, n: u64, nb: bool) -> i64 {
             if (*pp).readers == 0 { return if done != 0 { done as i64 } else { -EPIPE }; }
             if nb { return if done != 0 { done as i64 } else { -EAGAIN }; }
             if interrupted() { return -EINTR; }
-            task_sleep(1);
+            super::wait_event(0);
         }
         if (*pp).readers == 0 { return if done != 0 { done as i64 } else { -EPIPE }; }
         let widx = ((*pp).head + (*pp).len) % (*pp).cap;
@@ -151,6 +152,7 @@ unsafe fn pipe_write(pp: *mut Pipe, s: *const u8, n: u64, nb: bool) -> i64 {
         (*pp).len += kk;
         done += kk as u64;
     }
+    if done != 0 { super::wake_events(); }
     done as i64
 }
 
@@ -174,7 +176,9 @@ unsafe fn q_push(s: *mut Sock, m: *mut Msg) {
     if !(*s).qtail.is_null() { (*(*s).qtail).next = m; } else { (*s).qhead = m; }
     (*s).qtail = m;
     (*s).qlen = (*s).qlen.wrapping_add((*m).len);
+    super::wake_events();
 }
+/* q_push is used by sockets and UDP input; it wakes all event waiters. */
 unsafe fn q_clear(s: *mut Sock) {
     /* Detach the whole queue before dropping any SCM_RIGHTS references. Closing one of
      * those files can release another socket and clear its queue recursively. */
@@ -225,7 +229,7 @@ unsafe fn sock_recv(s: *mut Sock, d: *mut u8, n: u64, nb: bool, peek: bool) -> i
             if (*s).peer_gone || (*s).peer.is_null() { return got as i64; }
             if nb { return if got != 0 { got as i64 } else { -EAGAIN }; }
             if interrupted() { return -EINTR; }
-            task_sleep(1);
+            super::wait_event(0);
             continue;
         }
         let avail = (*m).len - (*m).off;
@@ -239,6 +243,7 @@ unsafe fn sock_recv(s: *mut Sock, d: *mut u8, n: u64, nb: bool, peek: bool) -> i
         else { (*s).qhead = m; (*s).qlen = (*s).qlen.wrapping_add((*m).len - (*m).off); if (*s).qtail.is_null() { (*s).qtail = m; } }
         if kk == 0 { break; }
     }
+    if got != 0 { super::wake_events(); }
     got as i64
 }
 unsafe fn sock_send(s: *mut Sock, src: *const u8, n: u64, nb: bool, fds: &[*mut LxFile]) -> i64 {
@@ -246,7 +251,7 @@ unsafe fn sock_send(s: *mut Sock, src: *const u8, n: u64, nb: bool, fds: &[*mut 
     while (*(*s).peer).qlen > SOCK_QLEN {
         if nb { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
     let m = msg_new(src, n);
     if m.is_null() { return -ENOMEM; }
@@ -346,7 +351,7 @@ unsafe fn inet_tcp_send(s: *mut Sock, buf: *const u8, n: u64, nb: bool) -> i64 {
         if nb { return -EAGAIN; }
         while k::tcp_status((*s).tcb) == 0 {
             if interrupted() { return -EINTR; }
-            task_sleep(1);
+            super::wait_event(0);
         }
         inet_sync(s);
     }
@@ -358,7 +363,7 @@ unsafe fn inet_tcp_send(s: *mut Sock, buf: *const u8, n: u64, nb: bool) -> i64 {
         if r == 0 {
             if nb { return if done != 0 { done as i64 } else { -EAGAIN }; }
             if interrupted() { return if done != 0 { done as i64 } else { -EINTR }; }
-            task_sleep(1);
+            super::wait_event(0);
             continue;
         }
         done += r as u64;
@@ -373,6 +378,7 @@ unsafe fn inet_tcp_recv(s: *mut Sock, buf: *mut u8, n: u64, peek: bool) -> i64 {
     }
     let m = n.min(0x7FFF_FFFF) as u32;
     let r = if peek { k::tcp_peek((*s).tcb, buf, m) } else { k::tcp_recv((*s).tcb, buf, m, 0) };
+    if r > 0 && !peek { super::wake_events(); }                /* TCP window may have opened */
     if r == -2 { return -EAGAIN; }
     if r < 0 {
         let e = k::tcp_error((*s).tcb);
@@ -403,7 +409,7 @@ unsafe fn inet_read(s: *mut Sock, buf: *mut u8, n: u64, nb: bool, sip: &mut u32,
         if r != -EAGAIN { return r; }
         if nb { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
 }
 unsafe fn inet_write(s: *mut Sock, buf: *const u8, n: u64, nb: bool, dip: u32, dport: u16, have_dest: bool) -> i64 {
@@ -467,6 +473,19 @@ pub unsafe fn lx_ipc_ready(f: *mut LxFile, want: u32) -> bool {
         _ => false,
     }
 }
+/// Milliseconds until a polled descriptor needs a wakeup even without an event:
+/// a timerfd's deadline, or a short poll for /dev/dsp whose room is drained by the
+/// mixer's timer interrupt (which has no Linux-layer wake hook).
+pub unsafe fn lx_ipc_timeout(f: *mut LxFile) -> u32 {
+    if f.is_null() { return 0; }
+    if (*f).ty == FD_DSP { return 2; }
+    if (*f).ty != FD_TIMERFD { return 0; }
+    let t = (*f).obj as *mut TFd;
+    tfd_tick(t);
+    if !(*t).armed { return 0; }
+    let left = (*t).next.wrapping_sub(timer_ticks()) as i32;
+    if left <= 0 { 1 } else { left as u32 }
+}
 
 pub unsafe fn lx_ipc_read(f: *mut LxFile, dst: *mut u8, n: u64, nonblock: bool) -> i64 {
     match (*f).ty {
@@ -482,17 +501,25 @@ pub unsafe fn lx_ipc_read(f: *mut LxFile, dst: *mut u8, n: u64, nonblock: bool) 
             while (*e).count == 0 {
                 if nonblock { return -EAGAIN; }
                 if interrupted() { return -EINTR; }
-                task_sleep(1);
+                super::wait_event(0);
             }
             let v = if (*e).sem { 1 } else { (*e).count };
             if (*e).sem { (*e).count -= 1; } else { (*e).count = 0; }
             ptr::write_unaligned(dst as *mut u64, v);
+            super::wake_events();
             8
         }
         FD_TIMERFD => {
             let t = (*f).obj as *mut TFd;
             if n < 8 { return -EINVAL; }
-            loop { tfd_tick(t); if (*t).exp != 0 { break; } if nonblock { return -EAGAIN; } if interrupted() { return -EINTR; } task_sleep(1); }
+            loop {
+                tfd_tick(t);
+                if (*t).exp != 0 { break; }
+                if nonblock { return -EAGAIN; }
+                if interrupted() { return -EINTR; }
+                let left = if (*t).armed { (*t).next.wrapping_sub(timer_ticks()) as i32 } else { 0 };
+                super::wait_event(if left > 0 { left as u32 } else { 0 });
+            }
             let v = (*t).exp; (*t).exp = 0;
             ptr::write_unaligned(dst as *mut u64, v);
             8
@@ -514,6 +541,7 @@ pub unsafe fn lx_ipc_write(f: *mut LxFile, src: *const u8, n: u64, nonblock: boo
             if v == !0 { return -EINVAL; }
             if (*e).count.wrapping_add(v) < (*e).count { return -EAGAIN; }
             (*e).count += v;
+            super::wake_events();
             return 8;
         }
         FD_TIMERFD => return -EINVAL,
@@ -528,6 +556,7 @@ pub unsafe fn lx_ipc_write(f: *mut LxFile, src: *const u8, n: u64, nonblock: boo
 
 pub unsafe fn lx_ipc_release(f: *mut LxFile) {
     if f.is_null() || (*f).obj.is_null() { return; }
+    super::wake_events();
     let o = (*f).obj as *mut Obj;
     match (*f).ty {
         FD_PIPE => {
@@ -538,6 +567,7 @@ pub unsafe fn lx_ipc_release(f: *mut LxFile) {
             else { if (*pp).readers > 0 { (*pp).readers -= 1; } if (*pp).writers > 0 { (*pp).writers -= 1; } }
             (*o).refs -= 1;
             if (*o).refs <= 0 { kfree((*pp).ring as *mut c_void); zfree(pp); }
+            super::wake_events();
         }
         FD_SOCKET => {
             let s = (*f).obj as *mut Sock;
@@ -556,12 +586,14 @@ pub unsafe fn lx_ipc_release(f: *mut LxFile) {
                 }
                 q_clear(s);
                 zfree(s);
+                super::wake_events();
                 return;
             }
             if (*s).bound { sock_unregister(s); (*s).bound = false; }
             if !(*s).peer.is_null() && (*(*s).peer).peer == s { (*(*s).peer).peer = null_mut(); (*(*s).peer).peer_gone = true; }
             q_clear(s);
             zfree(s);
+            super::wake_events();
         }
         _ => { (*o).refs -= 1; if (*o).refs <= 0 { zfree(o); } }
     }
@@ -719,8 +751,9 @@ unsafe fn do_connect(p: *mut LxProc, fd: c_int, uaddr: u64, len: c_int) -> i64 {
         let t0 = timer_ticks();
         while k::tcp_status(t) == 0 {
             if interrupted() { k::tcp_close(t); (*s).tcb = null_mut(); return -EINTR; }
-            if timer_ticks().wrapping_sub(t0) > 30000 { k::tcp_close(t); (*s).tcb = null_mut(); return -ETIMEDOUT; }
-            task_sleep(2);
+            let elapsed = timer_ticks().wrapping_sub(t0);
+            if elapsed > 30000 { k::tcp_close(t); (*s).tcb = null_mut(); return -ETIMEDOUT; }
+            super::wait_event((30000 - elapsed).min(100));
         }
         if k::tcp_status(t) < 0 {
             let e = inet_map_error(k::tcp_error(t));
@@ -743,6 +776,7 @@ unsafe fn do_connect(p: *mut LxProc, fd: c_int, uaddr: u64, len: c_int) -> i64 {
     (*srv).accept_next = null_mut();
     if (*l).accept_head.is_null() { (*l).accept_head = srv; }
     else { let mut q = (*l).accept_head; while !(*q).accept_next.is_null() { q = (*q).accept_next; } (*q).accept_next = srv; }
+    super::wake_events();
     0
 }
 unsafe fn put_sun(p: *mut LxProc, uaddr: u64, ualen: u64, src: *mut Sock) {
@@ -790,7 +824,7 @@ unsafe fn do_accept(p: *mut LxProc, fd: c_int, uaddr: u64, ualen: u64, flags: c_
         if !(*s).listening { return -EINVAL; }
         if nb { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
 }
 unsafe fn do_sendto(p: *mut LxProc, fd: c_int, buf: u64, mut n: u64, flags: c_int, uaddr: u64, ulen: u64) -> i64 {
@@ -957,7 +991,7 @@ unsafe fn do_recvmsg(p: *mut LxProc, fd: c_int, umsg: u64, flags: c_int) -> i64 
         if (*s).peer_gone || (*s).peer.is_null() { mh.flags = 0; mh.controllen = 0; put(p, umsg, &mh, 52); return 0; }
         if nb { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
     let m = (*s).qhead;
     let peek = flags & MSG_PEEK != 0;
@@ -1014,6 +1048,7 @@ unsafe fn do_recvmsg(p: *mut LxProc, fd: c_int, umsg: u64, flags: c_int) -> i64 
         if (*m).off >= (*m).len { (*s).qhead = (*m).next; if (*s).qhead.is_null() { (*s).qtail = null_mut(); } msg_free(m); }
         for &f in &fds[..nfds as usize] { if !f.is_null() { lx_file_put(f); } }
     }
+    if copied != 0 { super::wake_events(); }
     copied as i64
 }
 unsafe fn do_shutdown(p: *mut LxProc, fd: c_int, how: c_int) -> i64 {
@@ -1027,6 +1062,7 @@ unsafe fn do_shutdown(p: *mut LxProc, fd: c_int, how: c_int) -> i64 {
     }
     if how == 1 || how == 2 { (*s).peer_gone = true; }
     if (how == 0 || how == 2) && !(*s).peer.is_null() { (*(*s).peer).peer_gone = true; }
+    super::wake_events();
     0
 }
 unsafe fn do_getname(p: *mut LxProc, fd: c_int, uaddr: u64, ualen: u64, peer: bool) -> i64 {
@@ -1235,6 +1271,7 @@ unsafe fn do_epoll_wait(p: *mut LxProc, epfd: c_int, uevents: u64, maxevents: c_
     loop {
         let mut n = 0i32;
         let mut i = 0usize;
+        let mut wake_at = 0u32;
         while i < (*e).n as usize && n < maxevents {
             let it = (*e).items[i];
             i += 1;
@@ -1247,6 +1284,8 @@ unsafe fn do_epoll_wait(p: *mut LxProc, epfd: c_int, uevents: u64, maxevents: c_
                 if lx_ipc_ready(f, POLLHUP) { got |= POLLHUP; }
                 else if (*f).ty == FD_PIPE && (*((*f).obj as *mut Pipe)).writers == 0 { got |= POLLHUP; }
                 else if (*f).ty == FD_SOCKET && (*((*f).obj as *mut Sock)).peer_gone { got |= POLLHUP; }
+                let tt = lx_ipc_timeout(f);
+                if tt != 0 && (wake_at == 0 || tt < wake_at) { wake_at = tt; }
             }
             if got == 0 { continue; }
             if got & it.events == 0 && got & (POLLERR | POLLHUP | POLLNVAL) == 0 { continue; }
@@ -1257,9 +1296,13 @@ unsafe fn do_epoll_wait(p: *mut LxProc, epfd: c_int, uevents: u64, maxevents: c_
         }
         if n != 0 { return n as i64; }
         if timeout == 0 { return 0; }
-        if timeout > 0 && timer_ticks().wrapping_sub(deadline) as i32 >= 0 { return 0; }
+        if timeout > 0 {
+            let left = deadline.wrapping_sub(timer_ticks()) as i32;
+            if left <= 0 { return 0; }
+            if wake_at == 0 || (left as u32) < wake_at { wake_at = left as u32; }
+        }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(wake_at);
     }
 }
 

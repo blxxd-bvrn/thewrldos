@@ -86,8 +86,11 @@ Already working, and not on the list below:
   `src/linux/ipc.c`; abstract socket names are not.
 - `epoll`, `eventfd` and `timerfd` exist and are level-triggered; `EPOLLET`, `EPOLLONESHOT`,
   `signalfd`, `inotify`, `memfd_create` and shared memory do not.
-- `poll()` and `epoll_wait()` now ask the object behind each descriptor (`lx_ipc_ready`); they
-  sleep in 1 ms steps between checks, because the scheduler has no wait queues.
+- `poll()` and `epoll_wait()` ask the object behind each descriptor (`lx_ipc_ready`); blocking
+  calls sleep on the Linux-layer event channel (`wait_event`/`task_wake_events` in
+  `src/kernel/task.c`) that wakes on pipe, socket, eventfd, futex, signal, window and network
+  events, with a short safety timeout instead of 1 ms polling. Timerfds and `/dev/dsp` keep their
+  own deadlines.
 - Blocking: WebKit's architecture is `AF_UNIX` plus `epoll` plus descriptor passing between its
   UI, Web and Network processes.
 
@@ -353,8 +356,11 @@ Already working, and not on the list below:
    (video, big JavaScript apps) are still untested. `resolve` checks name lookups the way GLib
    makes them.
 4. **Memory.** The native WPE frontend removes GTK, the browser's Wayland compositor and Mesa,
-   disables WebGL and uses the document-viewer cache model. The root file system still lives in
-   RAM; loading the WPE libraries from disk instead would reduce the requirement further.
+   disables WebGL and uses the document-viewer cache model. Only the runtime WPE library and
+   helpers are staged (the SDK's identical `.so`/`.so.1.11.5` copies and docs are left out, about
+   220 MB less in the initrd and RAM-backed VFS), and the active page frame goes straight into the
+   shared window buffer. The root file system still lives in RAM; loading the WPE libraries from
+   disk instead would reduce the requirement further.
 
 ## Milestones
 

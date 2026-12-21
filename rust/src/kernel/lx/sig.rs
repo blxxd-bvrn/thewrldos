@@ -115,10 +115,10 @@ pub unsafe fn lx_proc_by_pid(pid: c_int) -> *mut LxProc {
 }
 pub unsafe fn lx_sig_reset(p: *mut LxProc) { if !p.is_null() { (*p).acts = [SigAction::default(); LX_NSIG as usize]; } }
 pub unsafe fn lx_signal_raise(p: *mut LxProc, sig: c_int) {
-    if !p.is_null() && (1..=LX_NSIG).contains(&sig) { (*p).sig_pending |= sig_bit(sig); }
+    if !p.is_null() && (1..=LX_NSIG).contains(&sig) { (*p).sig_pending |= sig_bit(sig); super::wake_events(); }
 }
 pub unsafe fn lx_signal_raise_thread(th: *mut LxThread, sig: c_int) {
-    if !th.is_null() && (1..=LX_NSIG).contains(&sig) { (*th).sig_pending |= sig_bit(sig); }
+    if !th.is_null() && (1..=LX_NSIG).contains(&sig) { (*th).sig_pending |= sig_bit(sig); super::wake_events(); }
 }
 /// SIGCHLD for a parent that is still around; the pid and status go into the siginfo.
 pub unsafe fn lx_signal_child_exit(p: *mut LxProc, pid: c_int, status: c_int) {
@@ -412,7 +412,7 @@ pub unsafe fn lx_signal_sigsuspend(uset: u64, setsize: u64) -> i64 {
     loop {
         if (*(*th).proc_).exiting { return -EINTR; }
         if lx_signal_check(th) { return -EINTR; }    /* the handler runs on the way back */
-        task_sleep(1);
+        super::wait_event(0);
     }
 }
 pub unsafe fn lx_signal_sigtimedwait(p: *mut LxProc, uset: u64, uinfo: u64, utime: u64, setsize: u64) -> i64 {
@@ -448,6 +448,6 @@ pub unsafe fn lx_signal_sigtimedwait(p: *mut LxProc, uset: u64, uinfo: u64, utim
         if !timed { return -EAGAIN; }
         if (*p).exiting { return -EINTR; }
         if lx_signal_check(th) { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(if timed { deadline.wrapping_sub(timer_ticks()) } else { 0 });
     }
 }

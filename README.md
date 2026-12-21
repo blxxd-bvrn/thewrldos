@@ -417,7 +417,8 @@ You can also start Setup from the **Install THE WRLD OS** icon on the live deskt
   the ROM as `.sav`. The NES core (Agnes) now includes the NES APU (two pulse channels,
   triangle, noise and DMC) for stereo sound, and WRLD Snes9x runs the libretro Snes9x core
   with linear DSP resampling for speed. Emulator frame pacing sleeps with `nanosleep` between
-  frames instead of the Linux layer's 1 ms poll loop, paused/minimized windows stop rendering,
+  frames; blocking Linux-layer waits wake on events instead of polling every millisecond,
+  paused/minimized windows stop rendering,
   Linux windows only repaint on `WRLDWIN_PRESENT`, and mGBA's per-frame logging and idle-loop
   detection are tuned for speed. `C:\Samples\ROMs` has tiny public-domain test ROMs
   written for THE WRLD OS (the NES test plays a pulse tone); no commercial ROMs are included.
@@ -1366,7 +1367,9 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   retain whole documents or a back/forward page cache. Memory-pressure settings release caches
   before a process can exhaust the system: the limit is a quarter of installed memory, at least
   256 MB and at most 1 GB per process. Background views are unmapped, and WebGL and the legacy
-  libwpe, Wayland, DRM, AVIF and JPEG XL integrations are left out of the browser's SDK.
+  libwpe, Wayland, DRM, AVIF and JPEG XL integrations are left out of the browser's SDK. The
+  image stages only the WPE runtime library and helpers (not the SDK's duplicate `.so` copies,
+  docs or pkgconfig), and the active page frame is copied once into the window buffer.
 - **Browser speed.** Setting a `timerfd` clears its unread expirations, as on Linux: the
   compositor and WebKit re-arm timers without reading them, and a stale count kept their event
   loops spinning (948,000 system calls in 79 seconds while showing a page, now 52,000, and the
@@ -1417,8 +1420,12 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
     is set), merges the results one from each in turn without duplicates, and shows them on
     its own page; when neither answers it offers links to search on either site directly.
   - **Shared-memory rendering:** WPE composites each page off screen and hands the native
-    frontend an ARGB shared-memory buffer. The browser copies the page pixels into the desktop
-    window below the native WRLD OS chrome. `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` and CPU Skia
+    frontend an ARGB shared-memory buffer. For the active tab at the window size the browser
+    copies the page pixels once, straight into the desktop window below the native WRLD OS chrome
+    (inactive tabs keep a snapshot for switching, and the full-window background clear is
+    skipped). Only the runtime `libWPEWebKit-2.0.so.1` and helpers are staged: the SDK's
+    identical `.so` and `.so.1.11.5` copies and its docs/pkgconfig are left out, saving about
+    220 MB in the initrd and RAM-backed file system. `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` and CPU Skia
     rendering keep the
     default path off GPU and Mesa; WebGL is disabled in the lightweight SDK. Video and audio
     remain enabled through GStreamer, including Media Source Extensions.

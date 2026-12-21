@@ -49,6 +49,8 @@ typedef struct {
 static int winfd = -1, W = 960, H = 660, running = 1, dirty = 1;
 static uint32_t *winpx;
 static size_t map_len;
+static gboolean win_live;        /* the current tab's latest frame is already in winpx */
+static int win_live_w, win_live_h, win_live_cy;   /* where that frame sits in winpx */
 static WPEDisplay *display;
 static WebKitNetworkSession *session;
 static WebKitSettings *wsettings;
@@ -100,6 +102,7 @@ static void set_status(const char *s) { snprintf(status_text, sizeof status_text
 static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean show);
 static void close_tab(WebKitWebView *v);
 static void resize_views(void);
+static void snapshot_win_to_tab(tab_t *t);
 static gboolean wants_mobile(const char *uri);
 
 /* ---------------- phone versions ---------------- */
@@ -311,6 +314,18 @@ static void frame_rendered(WPEView *wpe, WPEBuffer *buffer, gpointer data) {
     }
     int bw = wpe_buffer_get_width(buffer), bh = wpe_buffer_get_height(buffer);
     if (src && bw > 0 && bh > 0 && stride >= (gsize)bw * 4 && size >= stride * (gsize)bh) {
+        /* The active tab at the exact window geometry goes straight into the shared
+         * window buffer: one copy per frame instead of buffer->tab->window. Other tabs
+         * (and transitional sizes) keep their own snapshot for tab switches/scaling. */
+        if (curtab >= 0 && curtab < ntabs && t == &tabs[curtab] && winpx && bw == W && bh == content_h()) {
+            int cy = content_y();
+            for (int y = 0; y < bh; y++)
+                memcpy(winpx + (size_t)(cy + y) * W, src + (size_t)y * stride, (size_t)bw * 4);
+            win_live = TRUE;
+            win_live_w = W; win_live_h = bh; win_live_cy = cy;
+            invalidate();
+            return;
+        }
         if (t->pw != bw || t->ph != bh) {
             uint32_t *p = realloc(t->pixels, (size_t)bw * bh * 4);
             if (p) { t->pixels = p; t->pw = bw; t->ph = bh; }
@@ -318,6 +333,7 @@ static void frame_rendered(WPEView *wpe, WPEBuffer *buffer, gpointer data) {
         if (t->pixels) {
             for (int y = 0; y < bh; y++) memcpy(t->pixels + (size_t)y * bw, src + (size_t)y * stride, (size_t)bw * 4);
         }
+        if (curtab >= 0 && curtab < ntabs && t == &tabs[curtab]) win_live = FALSE;
         invalidate();
     }
 }
@@ -628,6 +644,10 @@ static void chrome_sync(void) {
  * touch hints and viewport meta so they use their lighter responsive stylesheet. */
 static void resize_views(void) {
     int vw = MAX(1, W), vh = MAX(1, content_h());
+    /* Keep the current tab's direct-to-window frame as its snapshot before the layout
+     * changes (the window buffer still holds it at its old geometry). */
+    if (curtab >= 0 && curtab < ntabs) snapshot_win_to_tab(&tabs[curtab]);
+    win_live = FALSE;
     for (int i = 0; i < ntabs; i++) {
         tabs[i].vw = vw; tabs[i].vh = vh;
         wpe_view_resized(tabs[i].wpe, vw, vh);
@@ -637,8 +657,23 @@ static void resize_views(void) {
     }
     invalidate();
 }
+/* Capture the current tab's direct-to-window frame before switching away from it. */
+static void snapshot_win_to_tab(tab_t *t) {
+    if (!win_live || !t || !winpx) return;
+    int lw = win_live_w, lh = win_live_h, cy = win_live_cy;
+    if (lw <= 0 || lh <= 0) { win_live = FALSE; return; }
+    if (t->pw != lw || t->ph != lh) {
+        uint32_t *p = realloc(t->pixels, (size_t)lw * lh * 4);
+        if (!p) { win_live = FALSE; return; }
+        t->pixels = p; t->pw = lw; t->ph = lh;
+    }
+    for (int y = 0; y < lh; y++)
+        memcpy(t->pixels + (size_t)y * lw, winpx + (size_t)(cy + y) * lw, (size_t)lw * 4);
+    win_live = FALSE;
+}
 static void select_tab(int i) {
     if (i < 0 || i >= ntabs) return;
+    if (curtab >= 0 && curtab < ntabs) snapshot_win_to_tab(&tabs[curtab]);
     curtab = i;
     const char *u = webkit_web_view_get_uri(current());
     set_tab_mobile(current(), wants_mobile(u));
@@ -654,6 +689,7 @@ static void close_tab(WebKitWebView *v) {
     for (int i = 0; i < ntabs; i++) if (tabs[i].view == v) { at = i; break; }
     if (at < 0) return;
     if (ntabs == 1) { running = 0; return; }
+    if (at == curtab) win_live = FALSE;
     wpe_view_unmap(tabs[at].wpe);
     g_object_unref(tabs[at].view);
     free(tabs[at].pixels);
@@ -808,10 +844,10 @@ static void do_action(int action, const char *arg) {
 /* ---------------- page image only (native WRLD OS chrome is drawn over it) ---------------- */
 static void draw_frame(void) {
     if (!winpx) return;
-    const uint32_t bg = 0xFFF4F7FB;
-    for (size_t i = 0; i < (size_t)W * H; i++) winpx[i] = bg;
     int cy = content_y(), ch = content_h();
-    if (curtab >= 0 && tabs[curtab].pixels) {
+    if (win_live && curtab >= 0 && curtab < ntabs) {
+        /* frame_rendered already wrote the page pixels into the shared window buffer */
+    } else if (curtab >= 0 && tabs[curtab].pixels) {
         tab_t *t = &tabs[curtab];
         if (t->pw == W && t->ph == ch) {
             for (int y = 0; y < ch; y++)
@@ -826,6 +862,13 @@ static void draw_frame(void) {
                     dr[x] = sr[sx] | 0xFF000000u;
                 }
             }
+        }
+    } else if (ch > 0) {
+        /* No page frame yet: clear just the page area; native chrome covers the rest. */
+        const uint32_t bg = 0xFFF4F7FB;
+        for (int y = 0; y < ch; y++) {
+            uint32_t *dr = winpx + (size_t)(cy + y) * W;
+            for (int x = 0; x < W; x++) dr[x] = bg;
         }
     }
     ioctl(winfd, WRLDWIN_PRESENT, 0);
@@ -968,6 +1011,8 @@ static void window_event(struct wrldwin_event *ev) {
     case WRLDWIN_EV_RESIZE: {
         struct wrldwin_size sz = { MAX(320, ev->x), MAX(240, ev->y) };
         if (ioctl(winfd, WRLDWIN_RESIZE, &sz) == 0) {
+            if (curtab >= 0 && curtab < ntabs) snapshot_win_to_tab(&tabs[curtab]);
+            win_live = FALSE;
             munmap(winpx, map_len); W = sz.width; H = sz.height; map_len = (size_t)W * H * 4;
             winpx = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, winfd, 0);
             if (winpx == MAP_FAILED) { running = 0; break; }

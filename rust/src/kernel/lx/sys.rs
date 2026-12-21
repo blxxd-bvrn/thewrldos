@@ -78,7 +78,7 @@ unsafe fn sleep_ns(ns: u64) -> i64 {
     while end.wrapping_sub(timer_ticks()) as i32 > 0 {
         if interrupted() { return -EINTR; }
         let left = end.wrapping_sub(timer_ticks());
-        task_sleep(left.min(50));
+        wait_event(left);
     }
     0
 }
@@ -87,11 +87,13 @@ unsafe fn sleep_ns(ns: u64) -> i64 {
 struct FWait { p: *mut LxProc, addr: u64, _t: *mut Task, woken: bool, bitset: u32, next: *mut FWait }
 static mut FWAITERS: *mut FWait = null_mut();
 pub unsafe fn lx_futex_wake(p: *mut LxProc, a: u64, mut n: i32) {
+    let mut woke = 0;
     let mut w = FWAITERS;
     while !w.is_null() && n > 0 {
-        if (*w).p == p && (*w).addr == a && !(*w).woken { (*w).woken = true; n -= 1; }
+        if (*w).p == p && (*w).addr == a && !(*w).woken { (*w).woken = true; n -= 1; woke += 1; }
         w = (*w).next;
     }
+    if woke > 0 { wake_events(); }
 }
 unsafe fn sys_futex(p: *mut LxProc, uaddr: u64, op: c_int, val: u32, utime: u64, uaddr2: u64, val3: u32) -> i64 {
     let cmd = op & 0x7F;
@@ -120,8 +122,11 @@ unsafe fn sys_futex(p: *mut LxProc, uaddr: u64, op: c_int, val: u32, utime: u64,
             while !(*w).woken {
                 if (*p).exiting { break; }
                 if interrupted() { r = -EINTR; break; }
-                if timed && timer_ticks().wrapping_sub(deadline) as i32 >= 0 { r = -ETIMEDOUT; break; }
-                task_sleep(1);
+                if timed {
+                    let left = deadline.wrapping_sub(timer_ticks()) as i32;
+                    if left <= 0 { r = -ETIMEDOUT; break; }
+                    wait_event(left as u32);
+                } else { wait_event(0); }
             }
             let mut pp: *mut *mut FWait = ptr::addr_of_mut!(FWAITERS);
             while !(*pp).is_null() { if *pp == w { *pp = (*w).next; break; } pp = ptr::addr_of_mut!((**pp).next); }
@@ -135,6 +140,7 @@ unsafe fn sys_futex(p: *mut LxProc, uaddr: u64, op: c_int, val: u32, utime: u64,
                 if (*w).p == p && (*w).addr == uaddr && !(*w).woken && (cmd == 1 || (*w).bitset & val3 != 0) { (*w).woken = true; n += 1; }
                 w = (*w).next;
             }
+            if n > 0 { wake_events(); }
             n as i64
         }
         3 | 4 => {                                               /* FUTEX_REQUEUE, FUTEX_CMP_REQUEUE */
@@ -148,6 +154,7 @@ unsafe fn sys_futex(p: *mut LxProc, uaddr: u64, op: c_int, val: u32, utime: u64,
                 }
                 w = (*w).next;
             }
+            if n > 0 || moved > 0 { wake_events(); }
             n as i64
         }
         _ => -ENOSYS,
@@ -391,6 +398,7 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
             loop {
                 let mut ready = 0i64;
                 let mut i = 0u64;
+                let mut wake_at: u32 = 0;                        /* 0: only an event or the safety timeout */
                 while i < a1 && i < 1024 {
                     let Some(mut pf) = uget::<[i16; 4]>(vm, a0.wrapping_add(i * 8)) else { return -EFAULT };
                     let fd = (pf[0] as u16 as u32 | (pf[1] as u16 as u32) << 16) as i32;
@@ -407,6 +415,8 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
                             if rd(f, 0x008) { rev |= 0x008; }
                             if rd(f, 0x010) { rev |= 0x010; }
                             rev &= ev | 0x018;
+                            let tt = super::ipc::lx_ipc_timeout(f);
+                            if tt != 0 && (wake_at == 0 || tt < wake_at) { wake_at = tt; }
                         }
                     }
                     pf[3] = rev;
@@ -416,13 +426,17 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
                 }
                 if ready != 0 { return ready; }
                 if tmo == 0 { return 0; }
-                if tmo > 0 && timer_ticks().wrapping_sub(deadline) as i32 >= 0 { return 0; }
+                if tmo > 0 {
+                    let left = deadline.wrapping_sub(timer_ticks()) as i32;
+                    if left <= 0 { return 0; }
+                    if wake_at == 0 || (left as u32) < wake_at { wake_at = left as u32; }
+                }
                 if (*p).exiting { return -EINTR; }
-                task_sleep(1);
+                wait_event(wake_at);
             }
         }
         24 => { task_yield(); 0 }                                /* sched_yield */
-        34 => loop { if lx_block_interrupted(t) { return -EINTR; } task_sleep(1); },   /* pause */
+        34 => loop { if lx_block_interrupted(t) { return -EINTR; } wait_event(0); },   /* pause */
         35 | 230 => {                                            /* nanosleep, clock_nanosleep */
             let Some(ts) = uget::<[i64; 2]>(vm, if nr == 35 { a0 } else { a2 }) else { return -EFAULT };
             let mut ns = (ts[0] as u64).wrapping_mul(1_000_000_000).wrapping_add(ts[1] as u64);

@@ -162,6 +162,7 @@ unsafe fn push(lw: *mut LxWin, ty: u32, x: i32, y: i32, code: u32, ch: u32, mods
     }
     l.q[l.tail] = Wev { ty, x, y, code, ch, mods };
     l.tail = nt;
+    super::wake_events();
 }
 
 /* ---- the desktop side ---- */
@@ -270,12 +271,14 @@ unsafe extern "C" fn win_close(w: *mut Window) -> CBool {
     if lw.is_null() || (*lw).closed { return 1; }       /* asked twice: close it anyway */
     (*lw).closed = true;
     push(lw, WEV_CLOSE, 0, 0, 0, 0, 0);
+    super::wake_events();
     0                                                    /* the program decides; it usually exits */
 }
 unsafe extern "C" fn win_destroy(w: *mut Window) {
     let lw = (*w).data as *mut LxWin;
     if !lw.is_null() { if (*lw).browser { wrldchrome_destroy(w); } (*lw).w = null_mut(); }
     (*w).data = null_mut();
+    super::wake_events();
 }
 
 /* ---- the program side ---- */
@@ -289,6 +292,7 @@ pub unsafe fn lxwin_release(o: *mut c_void) {
     shm_unref((*lw).fb);
     kfree((*lw).drop_list as *mut c_void);
     zfree(lw);
+    super::wake_events();
 }
 unsafe fn set_buffer(lw: *mut LxWin, w: c_int, h: c_int) -> i64 {
     if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) { return -EINVAL; }
@@ -454,7 +458,7 @@ pub unsafe fn lxwin_read(o: *mut c_void, dst: *mut u8, n: u64, nonblock: bool) -
         if (*lw).bw != 0 && (*lw).w.is_null() { return 0; }   /* the window is gone: end of file */
         if nonblock { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        task_sleep(1);
+        super::wait_event(0);
     }
     let mut k = 0u64;
     while (*lw).head != (*lw).tail && k + SZ <= n {

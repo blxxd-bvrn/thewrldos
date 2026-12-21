@@ -552,6 +552,8 @@ pub unsafe extern "C" fn net_rx(frame: *const u8, len: u32) {
     if let Some(d) = r.delivery {
         (d.f)(d.src, d.sport, f.as_ptr().add(d.off), d.len as u32, d.ctx as *mut c_void);
     }
+    #[cfg(target_arch = "x86_64")]
+    lx::wake_events();
 }
 
 /// Network Connections: the adapter switched off by the user, a fixed address in place of DHCP
@@ -575,7 +577,9 @@ unsafe fn configure(st: &mut Stack, io: &mut netstack::Io) {
 
 extern "C" fn net_loop(_arg: *mut c_void) {
     let mut was_up = false;
+    let mut last_conns = 0usize;
     loop {
+        let mut changed = false;
         unsafe {
             if let Some(p) = NIC.poll { p(); }
             let up = !NET_DISABLED && NIC.link_up.is_some_and(|f| f() != 0);
@@ -585,6 +589,7 @@ extern "C" fn net_loop(_arg: *mut c_void) {
                 (*core::ptr::addr_of_mut!(netif)).link = up as CBool;
                 if up { with_stack(|st, io| configure(st, io)); }
                 else { with_stack(|st, io| { st.dhcp_stop(); io.nif.configured = 0; io.nif.ip = 0; }); }
+                changed = true;
             }
         }
         let (bound, conns) = with_stack(|st, io| { st.tick(io); (core::mem::take(&mut st.dhcp_bound_event), st.tcp.count()) });
@@ -593,6 +598,11 @@ extern "C" fn net_loop(_arg: *mut c_void) {
             let n = nif();
             klog!("dhcp: address {}, gateway {}, DNS {}, lease {}s", Ip(n.ip), Ip(n.gw), Ip(n.dns), n.lease_s);
         }
+        /* Packets wake Linux waiters from net_rx; here only state changes matter,
+         * not every 1 ms tick while a connection exists. */
+        #[cfg(target_arch = "x86_64")]
+        if changed || bound || conns != last_conns { unsafe { lx::wake_events(); } }
+        last_conns = conns;
         sleep(if conns > 0 { 1 } else { 3 });
     }
 }
