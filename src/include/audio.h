@@ -13,6 +13,7 @@ const char *audio_device_name(void);
 const char *audio_controller_name(void);    /* HDA (virtual) when the kernel emulates one */
 int audio_device_count(void);               /* playback endpoints the Sound page lists */
 const char *audio_device_entry(int i);
+bool audio_device_is_idle(int i);          /* a USB audio device listed but not playing yet */
 int audio_device_active(void);
 void audio_device_select(int i);            /* makes endpoint i the default */
 void audio_diag(char *buf, int cap);        /* device, codec route, whether playback advances */

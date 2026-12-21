@@ -82,12 +82,14 @@ None of it has been verified on a physical machine by this project yet: a report
   class is detected from the streaming interface's protocol and cross-checked with the control
   header and descriptor lengths; class 3 is listed but not played. USB playback feature units are
   unmuted and set to 0 dB; class 2 clock selectors are queried for the active input. A USB audio
-  device is always listed with its class name (`USB Audio 2.0` etc.) in the Sound page and Device
-  Manager, even when its stream cannot start, with the reason and a retry; isochronous playback
-  needs xHCI. The Sound page's HDA endpoints include **Line out** even when the codec config
-  default reports the jack unconnected, and HDA connection-list ranges, selector indices, jack
-  presence and converter formats are handled. HDMI/DP audio is set up on the codec side, but the
-  GPU's display engine has to embed it in the signal, which needs a GPU driver.
+  device is always listed with its class name and ID (`USB Audio 2.0 via protocol (vvvv:pppp)`
+  etc.) in the Sound page and Device Manager, even when its stream cannot start, with the reason
+  and a retry; isochronous playback needs xHCI. Non-audio USB devices are never listed as sound
+  devices. The Sound page's HDA endpoints include **Line out** and **Headphones** even when the
+  codec config default reports the jack unconnected; a jack with headphones present is selected
+  ahead of an unconnected Line out or fixed Speakers, and HDA connection-list ranges, selector
+  indices, jack presence and converter formats are handled. HDMI/DP audio is set up on the codec
+  side, but the GPU's display engine has to embed it in the signal, which needs a GPU driver.
 - **Network (wired only):** Intel PRO/1000, e1000e, I217-I219, I210/I211/I350; Realtek
   RTL8111/8168/8125/8126 and RTL8139; AMD PCnet. No Wi-Fi.
 

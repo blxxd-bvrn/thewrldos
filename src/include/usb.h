@@ -11,6 +11,7 @@ typedef struct usb_hcd usb_hcd_t;
 typedef struct usb_dev usb_dev_t;
 
 enum { USB_KIND_NONE = 0, USB_KIND_KEYBOARD, USB_KIND_MOUSE, USB_KIND_STORAGE, USB_KIND_AUDIO };
+enum { USB_AUDIO_NONE = 0, USB_AUDIO_OK, USB_AUDIO_BUSY, USB_AUDIO_NO_STREAM, USB_AUDIO_FAILED };
 
 /* one device on a bus, after enumeration */
 struct usb_dev {
@@ -61,6 +62,7 @@ struct usb_dev {
     int id;
     char name[64];
     bool audio_ok;                             /* USB audio stream is playing */
+    uint8_t audio_state;                       /* USB_AUDIO_* state */
     char audio_why[112];                       /* why a USB audio device is not playing */
     usb_dev_t *next;
 };

@@ -423,24 +423,41 @@ static int ua_ifaces_text(const uint8_t *cfg, int len, char *buf, int cap)
     return off;
 }
 
+static void ua_dev_name(char *out, int cap, const uac_fmt_t *f, int cfg_ver,
+                        uint16_t vid, uint16_t pid)
+{
+    if (f && f->version)
+        snprintf(out, cap, "USB Audio %s via %s (%04x:%04x)",
+                 uac_version_name(f->version), uac_version_source_name(f->vfrom), vid, pid);
+    else if (cfg_ver != UAC_VER_NONE)
+        snprintf(out, cap, "USB Audio %s (%04x:%04x)", uac_version_name(cfg_ver), vid, pid);
+    else
+        snprintf(out, cap, "USB Audio (%04x:%04x)", vid, pid);
+}
+
 bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len)
 {
     int cfg_ver = uac_version(cfg, len);
-    if (ua.started) {                                   /* one active USB output; list this one too */
-        tmpl->kind = USB_KIND_AUDIO;
-        tmpl->audio_ok = false;
-        if (cfg_ver == UAC_VER_2 || cfg_ver == UAC_VER_1 || cfg_ver == UAC_VER_3)
-            snprintf(tmpl->name, sizeof tmpl->name, "USB Audio %s", uac_version_name(cfg_ver));
-        else
-            snprintf(tmpl->name, sizeof tmpl->name, "USB Audio device");
-        snprintf(tmpl->audio_why, sizeof tmpl->audio_why, "another USB audio device is already in use");
-        return true;
-    }
+    bool audio_class = ua_audio_class(cfg, len);
+    /* A device with no audio interface is never classified as USB audio: when
+     * one USB audio stream is already playing, every later keyboard, hub,
+     * storage device or composite device must still reach its own driver. */
+    if (cfg_ver == UAC_VER_NONE && !audio_class) return false;
     if (cfg_ver != UAC_VER_NONE) ua_ifaces(cfg, len);
     uac_fmt_t f;
-    if (!uac_parse_format(cfg, len, want_rate, want_bits, &f)) {   /* no playback stream */
-        bool audio = cfg_ver != UAC_VER_NONE || ua_audio_class(cfg, len);
-        if (!audio) return false;
+    bool playable = uac_parse_format(cfg, len, want_rate, want_bits, &f);
+    if (ua.started) {                                   /* one active USB output; list real audio only */
+        tmpl->kind = USB_KIND_AUDIO;
+        tmpl->audio_ok = false;
+        tmpl->audio_state = playable ? USB_AUDIO_BUSY : USB_AUDIO_NO_STREAM;
+        ua_dev_name(tmpl->name, sizeof tmpl->name, playable ? &f : NULL, cfg_ver,
+                    tmpl->vendor, tmpl->product);
+        snprintf(tmpl->audio_why, sizeof tmpl->audio_why, "%s",
+                 playable ? "another USB audio device is already in use"
+                          : "no playback stream this driver can read");
+        return true;
+    }
+    if (!playable) {                                    /* no playback stream */
         if (cfg_ver != UAC_VER_NONE)
             klog("usb-audio: %04x:%04x: USB Audio class %d with no readable playback stream",
                  tmpl->vendor, tmpl->product, cfg_ver);
@@ -452,17 +469,16 @@ bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len
          * rescan or a retry gives it another chance if the parser learns more. */
         tmpl->kind = USB_KIND_AUDIO;
         tmpl->cls = 1; tmpl->subcls = 1; tmpl->iface = 0;
+        tmpl->audio_state = USB_AUDIO_NO_STREAM;
+        ua_dev_name(tmpl->name, sizeof tmpl->name, NULL, cfg_ver, tmpl->vendor, tmpl->product);
         kfree(ua_cfg);
         ua_cfg = kmalloc((size_t)len);
         ua_cfg_len = ua_cfg ? len : 0;
         if (ua_cfg) memcpy(ua_cfg, cfg, (size_t)len);
-        if (cfg_ver != UAC_VER_NONE) {
+        if (cfg_ver != UAC_VER_NONE)
             snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio %s (not playing)", uac_version_name(cfg_ver));
-            snprintf(tmpl->name, sizeof tmpl->name, "USB Audio %s", uac_version_name(cfg_ver));
-        } else {
+        else
             snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio (not playing)");
-            snprintf(tmpl->name, sizeof tmpl->name, "USB Audio device");
-        }
         UA_FAIL("no playback stream this driver can read");
         tmpl->audio_ok = false;
         strlcpy(tmpl->audio_why, ua_why, sizeof tmpl->audio_why);
@@ -472,25 +488,27 @@ bool usb_audio_attach(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len
     }
     tmpl->kind = USB_KIND_AUDIO;
     tmpl->audio_ok = false;
+    tmpl->audio_state = USB_AUDIO_FAILED;
     /* Keep the configuration: a device that cannot start now is listed, and is
      * started again when the Sound page asks for it or on Scan again. */
     kfree(ua_cfg);
     ua_cfg = kmalloc((size_t)len);
     ua_cfg_len = ua_cfg ? len : 0;
     if (ua_cfg) memcpy(ua_cfg, cfg, (size_t)len);
-    snprintf(tmpl->name, sizeof tmpl->name, "USB Audio %s via %s",
-             ua_ver_name(f.version), ua_ver_from(f.vfrom));
+    ua_dev_name(tmpl->name, sizeof tmpl->name, &f, cfg_ver, tmpl->vendor, tmpl->product);
     snprintf(ua_idle_name, sizeof ua_idle_name, "USB Audio %s via %s (not playing)",
              ua_ver_name(f.version), ua_ver_from(f.vfrom));
     if (!h->iso_open || !h->iso_send || !h->iso_done)
         UA_FAIL("this controller cannot play isochronous audio yet (USB audio needs an xHCI port)");
     else if (ua_open(h, tmpl, cfg, len, want_rate, want_bits)) {
         tmpl->audio_ok = true;
+        tmpl->audio_state = USB_AUDIO_OK;
         tmpl->audio_why[0] = 0;
         return true;
     }
     ua.dev = tmpl; ua.started = false;
     tmpl->audio_ok = false;
+    tmpl->audio_state = USB_AUDIO_FAILED;
     strlcpy(tmpl->audio_why, ua_why, sizeof tmpl->audio_why);
     audio_usb_seen(ua_idle_name);
     klog("usb-audio: %04x:%04x is in the list but not playing: %s", tmpl->vendor, tmpl->product, ua_why);
@@ -509,7 +527,7 @@ static void ua_stop(void)
 
 void usb_audio_detach(usb_dev_t *d)
 {
-    if (d) { d->audio_ok = false; d->audio_why[0] = 0; }
+    if (d) { d->audio_ok = false; d->audio_state = USB_AUDIO_NONE; d->audio_why[0] = 0; }
     if (ua.dev != d) return;
     bool was = ua.started;
     ua_stop();
@@ -549,11 +567,12 @@ static void ua_reformat(void)
     if (!ua.started) {                                  /* a device that could not start: try again */
         if (!ua_open(h, d, ua_cfg, ua_cfg_len, want_rate, want_bits)) {
             ua.dev = d; ua.started = false;
-            d->audio_ok = false; strlcpy(d->audio_why, ua_why, sizeof d->audio_why);
+            d->audio_ok = false; d->audio_state = USB_AUDIO_FAILED;
+            strlcpy(d->audio_why, ua_why, sizeof d->audio_why);
             audio_usb_seen(ua_idle_name);
             klog("usb-audio: %04x:%04x still cannot start: %s", d->vendor, d->product, ua_why);
         } else {
-            d->audio_ok = true; d->audio_why[0] = 0;
+            d->audio_ok = true; d->audio_state = USB_AUDIO_OK; d->audio_why[0] = 0;
         }
         return;
     }
@@ -562,21 +581,22 @@ static void ua_reformat(void)
     ua_stop();
     usb_control(d, 0x01, 11, 0, (uint16_t)stream, NULL, 0);    /* alternate setting 0: no bandwidth */
     if (ua_open(h, d, ua_cfg, ua_cfg_len, want_rate, want_bits)) {
-        d->audio_ok = true; d->audio_why[0] = 0;
+        d->audio_ok = true; d->audio_state = USB_AUDIO_OK; d->audio_why[0] = 0;
         return;
     }
     klog("usb-audio: %d Hz %d-bit did not start; back to %d Hz %d-bit", want_rate, want_bits, old_rate, old_bits);
     if (ua_open(h, d, ua_cfg, ua_cfg_len, old_rate, old_bits)) {
-        d->audio_ok = true; d->audio_why[0] = 0;
+        d->audio_ok = true; d->audio_state = USB_AUDIO_OK; d->audio_why[0] = 0;
         return;
     }
     if (ua_open(h, d, ua_cfg, ua_cfg_len, 48000, 16)) {
-        d->audio_ok = true; d->audio_why[0] = 0;
+        d->audio_ok = true; d->audio_state = USB_AUDIO_OK; d->audio_why[0] = 0;
         return;
     }
     ua.dev = d;                                   /* keep it listed, and retryable */
     UA_FAIL("the stream would not start again");
-    d->audio_ok = false; strlcpy(d->audio_why, ua_why, sizeof d->audio_why);
+    d->audio_ok = false; d->audio_state = USB_AUDIO_FAILED;
+    strlcpy(d->audio_why, ua_why, sizeof d->audio_why);
     audio_usb_gone();                             /* back to the card that was playing */
     audio_usb_seen(ua_idle_name);
 }

@@ -728,7 +728,7 @@ static int hid_attach(const usb_dev_t *tmpl, const hid_iface_t *hi, const char *
     if (!d) return 0;
     *d = *tmpl;
     d->name[0] = 0;                              /* a HID node never inherits the audio name */
-    d->audio_ok = false; d->audio_why[0] = 0;
+    d->audio_ok = false; d->audio_state = USB_AUDIO_NONE; d->audio_why[0] = 0;
     d->id = next_id++;
     d->cls = 3; d->subcls = hi->subcls; d->proto = hi->proto;
     d->iface = hi->num; d->ep_int = hi->ep; d->maxpkt_int = hi->maxpkt ? hi->maxpkt : 8;

@@ -1130,24 +1130,31 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       mu-law data is left to a PCM one. Class 3 is detected and listed but not played. When a device
       offers both classes the class 2 stream is chosen, even when it lives in a separate
       configuration (the device is switched to that one); any playable stream in a later
-      configuration is also found. The playback device is named `USB Audio 2.0 via protocol` (or
-      `via header`/`via descriptor`) or `USB Audio 1.0` accordingly, and that name is also used in
-      Device Manager and the Sound page's detected-hardware list. A device that cannot play is
-      still listed with its class name and the reason. HD Audio is the default output; while it is
-      present the USB device stays in the Sound playback list, and picking it switches the mixer
-      over (HD Audio is kept for switching back). When no HD Audio controller is present, a USB
-      audio device becomes the output when it is plugged in, and the card it took over from comes
-      back when it is unplugged. When no audio controller is on the PCI bus at all, the mixer also
+      configuration is also found. The playback device is named `USB Audio 2.0 via protocol
+      (vvvv:pppp)` (or `via header`/`via descriptor`) or `USB Audio 1.0` accordingly, and that
+      name is also used in Device Manager and the Sound page's detected-hardware list. A device
+      that cannot play is still listed with its class name and the reason. Only devices with an
+      audio interface are listed as USB audio, so a keyboard, hub or storage device is never
+      mistaken for a sound device while USB audio is playing. HD Audio is the default output;
+      while it is present the USB device stays in the Sound playback list, and picking it switches
+      the mixer over (HD Audio is kept for switching back). A saved device choice is restored only
+      when the user picked it on the Sound page; the background settings save no longer freezes
+      the current output (or an automatically selected USB device) as a preference. When no HD
+      Audio controller is present, a USB audio device becomes the output when it is plugged in,
+      and the card it took over from comes back when it is unplugged. When no audio controller is on the PCI bus at all, the mixer also
       presents a software HDA controller (one codec, an audio function group, a DAC and a speaker
       pin) whose stream is fed into the USB device's packets, so the system keeps an HDA playback
       path even without HDA hardware. USB isochronous playback needs an xHCI controller; a device
       on EHCI/OHCI/UHCI is listed with that reason.
       The Sound page lists every playback endpoint the controller reports - **Line out**,
-      Speakers, Headphones, S/PDIF or HDMI/DP output - next to the USB device. Line out is always
-      kept even when a codec's config default marks the jack unconnected; connection-list ranges,
-      live jack presence and selector routing are handled, and picking a pin switches that card's
-      output enable and amplifier state. The software controller's virtual jacks play through the
-      USB device.
+      Speakers, Headphones, S/PDIF or HDMI/DP output - next to the USB device. Line out and
+      Headphones are always kept even when a codec's config default marks the jack unconnected; a
+      jack that reports headphones plugged in is chosen ahead of an unconnected Line out or fixed
+      Speakers at boot, and Scan again refreshes jack presence. Connection-list ranges, selector
+      routing and amplifier paths are handled, and picking a pin switches that card's output
+      enable and amplifier state. Switching to USB stops the HDA stream and switching back resets
+      the ring, restarts DMA and restores the remembered pin. The software controller's virtual
+      jacks play through the USB device.
     - The log-on screen names the sound device it found, or the audio controllers it could not
       use and why (`check-audio` checks the descriptor parser and `check-hda` the HDA routing and
       verb helpers on the build machine).

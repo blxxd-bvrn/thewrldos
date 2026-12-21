@@ -240,17 +240,22 @@ static void scan_usb(void) {
         const char *speed = u->speed == 4 ? "SuperSpeed" : u->speed == 3 ? "high speed" : u->speed == 2 ? "low speed" : "full speed";
         char detail[128];
         const driver_t *drv = NULL; int cls = DC_USBDEV; const char *fallback = "USB device";
+        char audio_fallback[64];
         if (u->ports) { drv = &drv_usbhub; fallback = "USB hub"; }
         else switch (u->kind) {
             case USB_KIND_KEYBOARD: drv = &drv_usbhid; cls = DC_KEYBOARD; fallback = "USB keyboard"; break;
             case USB_KIND_MOUSE: drv = &drv_usbhid; cls = DC_MOUSE; fallback = "USB mouse"; break;
             case USB_KIND_STORAGE: drv = &drv_usbstor; fallback = "USB mass storage device"; break;   /* its disk is under Disk drives */
-            case USB_KIND_AUDIO: drv = &drv_usbaudio; cls = DC_SOUND; fallback = "USB audio device"; break;
+            case USB_KIND_AUDIO:
+                drv = &drv_usbaudio; cls = DC_SOUND;
+                snprintf(audio_fallback, sizeof audio_fallback, "USB Audio (%04x:%04x)", u->vendor, u->product);
+                fallback = audio_fallback;
+                break;
         }
         snprintf(name, sizeof name, "%s", u->name[0] && u->kind != USB_KIND_STORAGE && !u->ports ? u->name : fallback);
-        /* One listed keyboard/mouse per physical device: a composite device exposes
+        /* One listed node per physical device/function: a composite device exposes
          * several HID interfaces, but Device Manager should show/select it once. */
-        if (cls == DC_KEYBOARD || cls == DC_MOUSE) {
+        if (cls == DC_KEYBOARD || cls == DC_MOUSE || cls == DC_SOUND) {
             bool dup = false;
             for (usb_dev_t *p = usb_first(); p && p != u; p = p->next)
                 if (!p->gone && p->hcd == u->hcd && p->addr == u->addr && p->kind == u->kind) { dup = true; break; }
@@ -259,7 +264,7 @@ static void scan_usb(void) {
         if (drv && u->kind == USB_KIND_AUDIO && !u->audio_ok) {
             const char *why = u->audio_why[0] ? u->audio_why : "the playback stream could not start";
             snprintf(detail, sizeof detail, "USB audio device not playing: %s", why);
-            int st = strstr(why, "already in use") ? DS_NOT_STARTED : DS_FAILED;
+            int st = u->audio_state == USB_AUDIO_BUSY ? DS_NOT_STARTED : DS_FAILED;
             add(cls, st, drv, hwid, name, loc, detail);
         } else if (drv) {
             snprintf(detail, sizeof detail, "This device is working properly (%s).", speed);

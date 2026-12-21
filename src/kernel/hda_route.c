@@ -48,11 +48,12 @@ bool hda_pin_is_output(uint32_t pcaps)
     return (pcaps & (1u << 4)) != 0;                     /* PDCAP_OUT */
 }
 
-bool hda_pin_is_digital(uint32_t pcaps, int devtype)
+bool hda_pin_is_digital(uint32_t pcaps, uint32_t wcaps, int devtype)
 {
     return devtype == HDA_CFG_DEVICE_SPDIF_OUT ||
            devtype == HDA_CFG_DEVICE_DIGITAL_OUT ||
-           (pcaps & (1u << 9)) != 0;                     /* PDCAP_DIGITAL */
+           (pcaps & (1u << 7)) != 0 ||                   /* PDCAP_HDMI */
+           (wcaps & HDA_WCAP_DIGITAL) != 0;
 }
 
 bool hda_pin_presence_known(uint32_t pcaps, uint32_t cfg)
@@ -106,8 +107,23 @@ const char *hda_pin_label(int devtype, bool digital)
 int hda_pin_rank(int devtype, bool unconnected, bool present_known, bool present)
 {
     bool usable = present_known ? present : !unconnected;
-    if ((devtype & 15) == 0) return usable ? 0 : 5;      /* Line out always kept */
     int type = devtype & 15;
+    if (usable && present_known && present) {
+        /* Jack presence says something is plugged in: headphones win over
+         * line out, speakers and other outputs. */
+        int order = type == 2 ? 0 : type == 0 ? 1 : type == 1 ? 2 : 3;
+        return order;
+    }
+    if (usable) {
+        /* Fixed/unknown-connection outputs: line out first, then headphones
+         * (so a laptop headphone jack without presence detect beats its fixed
+         * speaker), speakers and the rest. */
+        int order = type == 0 ? 0 : type == 2 ? 1 : type == 1 ? 2 : 3;
+        return 10 + order;
+    }
+    /* Unconnected pins stay listed, but only after usable outputs. Line out is
+     * always retained ahead of other unconnected pins. */
+    if (type == 0) return 20;
     int order = type == 1 ? 0 : type == 2 ? 1 : 2;
-    return (usable ? 10 : 100) + order;
+    return 30 + order;
 }

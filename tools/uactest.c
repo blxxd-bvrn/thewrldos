@@ -516,6 +516,23 @@ int main(void)
         check("format type II rejected", uac_parse(ft2, sizeof ft2, &f), 0);
     }
 
+    {   /* non-audio configurations must never be classified as USB audio */
+        static const unsigned char hid[] = {
+            9, 2, 0x22, 0, 1, 1, 0, 0x80, 50,
+            9, 4, 0, 0, 1, 3, 1, 1, 0,                    /* interface 0: HID */
+            9, 0x21, 0x11, 0x01, 0, 1, 0x22, 0x3F, 0
+        };
+        check("HID config is not audio", uac_version(hid, sizeof hid), UAC_VER_NONE);
+        check("HID config has no playback", uac_parse(hid, sizeof hid, &f), 0);
+        static const unsigned char audio_no_stream[] = {
+            9, 2, 0x22, 0, 1, 1, 0, 0x80, 50,
+            9, 4, 0, 0, 0, 1, 1, 0, 0,                    /* audio control only */
+            9, 0x24, 1, 0x00, 0x01, 0x1C, 0x00, 1, 1
+        };
+        check("control-only audio detected as class 1", uac_version(audio_no_stream, sizeof audio_no_stream), UAC_VER_1);
+        check("control-only audio has no playback", uac_parse(audio_no_stream, sizeof audio_no_stream, &f), 0);
+    }
+
     {   /* AS descriptor before AC: the stream must still name the real AC interface */
         static const unsigned char as_first[] = {
             9, 4, 1, 1, 1, 1, 2, 0x20, 0,

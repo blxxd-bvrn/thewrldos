@@ -61,7 +61,10 @@ void settings_apply(void) {
     audio_volume = CLAMP(geti("volume", audio_volume), 0, 100);
     system_sounds = geti("sounds", system_sounds);
     audio_muted = geti("mute", audio_muted) != 0;
-    audio_device_select_key(settings_get("sound_device"));     /* Sound: the playback device */
+    /* Only a device the user explicitly picked is restored; old wrld.ini files
+     * carry an auto-saved key without the flag and use the default output. */
+    if (geti("sound_device_user", 0) != 0)
+        audio_device_select_key(settings_get("sound_device"));
     audio_fmt_rate = geti("sound_rate", audio_fmt_rate);       /* and its default format */
     audio_fmt_bits = geti("sound_bits", audio_fmt_bits);
     audio_format_apply();
@@ -128,7 +131,9 @@ void settings_capture(void) {
     snprintf(b, sizeof b, "%d", audio_volume); settings_set("volume", b);
     snprintf(b, sizeof b, "%d", system_sounds); settings_set("sounds", b);
     settings_set("mute", audio_muted ? "1" : "0");
-    if (audio_device_key()[0]) settings_set("sound_device", audio_device_key());
+    /* sound_device/sound_device_user are written only when the user picks a
+     * device in the Sound page; the periodic save must not freeze the current
+     * output (or an automatically selected USB device) as a preference. */
     snprintf(b, sizeof b, "%d", audio_fmt_rate); settings_set("sound_rate", b);
     snprintf(b, sizeof b, "%d", audio_fmt_bits); settings_set("sound_bits", b);
     snprintf(b, sizeof b, "%d", dark_mode ? 1 : 0); settings_set("dark", b);

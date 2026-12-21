@@ -58,7 +58,7 @@ static struct {
     int nid, devtype, dac;
     bool digital, eapd, unconnected, present_known, present;
 } hda_pins[MAX_PINS];
-static int hda_npins, hda_cad;
+static int hda_npins, hda_cad, hda_selected_pin;
 static int hda_dacs[MAX_DACS], hda_ndacs, hda_afg, hda_bits = 16;   /* for a change of format */
 static bool hda_digital, hda_probe_digital;
 static uint32_t *hda_bdl;
@@ -207,17 +207,22 @@ static int pin_candidates(int cad, bool digital, pin_cand_t *cand, int max)
             uint32_t cfg = hda_cmd_ex(cad, nid, hda_verb_get_config_default(nid), &okc);
             if (!okp || !okc || !hda_pin_is_output(pcaps) || !hda_cfg_valid(cfg)) continue;
             int devtype = hda_cfg_devtype(cfg);
-            if (hda_pin_is_digital(pcaps, devtype) != digital) continue;
+            if (hda_pin_is_digital(pcaps, w->caps, devtype) != digital) continue;
             int conn = hda_cfg_connectivity(cfg);
             bool pknown = hda_pin_presence_known(pcaps, cfg), present = false;
             if (pknown) {
-                if (hda_pin_presence_trigger(pcaps)) hda_cmd(cad, nid, hda_verb_set_pin_sense(nid, 0));
+                if (hda_pin_presence_trigger(pcaps)) {
+                    hda_cmd(cad, nid, hda_verb_set_pin_sense(nid, 0));
+                    spin(200);                                   /* let the codec resample the jack */
+                }
                 bool oks = false;
                 uint32_t sense = hda_cmd_ex(cad, nid, hda_verb_get_pin_sense(nid), &oks);
                 if (oks) present = hda_pin_present(sense); else pknown = false;
             }
             bool usable = pknown ? present : (conn != 1);
-            if (pass == 0 && !usable && devtype != 0) continue;
+            /* Line out and headphones stay listed even when unplugged: the
+             * headphones jack can be used as soon as something is plugged in. */
+            if (pass == 0 && !usable && devtype != 0 && devtype != 2) continue;
             plen = 0;
             if (!find_dac_kind(cad, nid, 0, digital)) continue;
             pin_cand_t *c = &cand[nc++];
@@ -613,6 +618,7 @@ static bool hda_init(pci_dev_t *p) {
     memset((void *)posbuf, 0, 256);
     R32(0x74) = 0; R32(0x70) = (uint32_t)(uintptr_t)posbuf | 1;   /* DMA position buffer on */
     hda_stream_start(0x0011);
+    out_rate = 48000; hda_bits = 16;                    /* the format hda_init just programmed */
     if (chosen_digital) hda_digital_start(cad, true);
     else hda_apply_pin_selection(hda_npins ? hda_pins[0].nid : -1);
     /* is the DMA engine moving? */
@@ -1332,7 +1338,7 @@ static void refill(void) {
  * rather than letting it starve the desktop, keyboard and mouse. */
 static uint64_t tsc_per_ms, budget_used, budget_start;
 static void audio_tick(uint32_t t) {
-    if ((t & 3) != 0 || !dev) return;
+    if ((t & 3) != 0 || !dev || dev == DEV_USB) return;
     uint64_t a = rdtsc();
     refill();
     if (!tsc_per_ms) return;
@@ -1361,7 +1367,7 @@ typedef struct {
     uint32_t frames;
 } vhda_t;
 static vhda_t vhda;
-static bool card_found, probed;
+static bool card_found, probed, audio_probing;
 
 static void vhda_start(int rate)
 {
@@ -1390,6 +1396,7 @@ static void pin_full_label(char *out, size_t cap, int devtype, bool digital, boo
 }
 static void hda_apply_pin_selection(int selected_nid)
 {
+    if (selected_nid > 0) hda_selected_pin = selected_nid;
     for (int i = 0; i < hda_npins; i++) {
         int nid = hda_pins[i].nid;
         if (nid == 0) continue;
@@ -1399,12 +1406,58 @@ static void hda_apply_pin_selection(int selected_nid)
             : 0;
         hda_cmd(hda_cad, nid, hda_verb_set_pin_ctrl(nid, ctrl));
         if (sel) {
+            /* Re-program the selector/mixer path to this pin and unmute every
+             * widget on it, not only the pin and the final DAC. */
+            plen = 0;
+            find_dac_kind(hda_cad, nid, 0, hda_pins[i].digital);
+            for (int j = 0; j < plen; j++) amp_unmute(hda_cad, path[j], afg_out_amp);
             amp_unmute(hda_cad, nid, afg_out_amp);
             amp_unmute(hda_cad, hda_pins[i].dac, afg_out_amp);
             if (hda_pins[i].eapd) hda_cmd(hda_cad, nid, hda_verb_set_eapd(nid, true, false));
             if (hda_pins[i].digital) hda_digital_start(hda_cad, false);
         }
     }
+}
+/* Re-read jack presence for the pins found at probe time (used by Scan again). */
+static void hda_refresh_presence(void)
+{
+    if (!hda || hda_dead || !hda_cad || !hda_npins) return;
+    for (int i = 0; i < hda_npins; i++) {
+        int nid = hda_pins[i].nid;
+        if (!nid || !hda_pins[i].present_known) continue;
+        bool okp = false;
+        uint32_t pcaps = hda_cmd_ex(hda_cad, nid, HDA_VERB_STD(HDA_VERB_GET_PARAMETERS, 0x0C), &okp);
+        if (!okp) continue;
+        if (hda_pin_presence_trigger(pcaps)) {
+            hda_cmd(hda_cad, nid, hda_verb_set_pin_sense(nid, 0));
+            spin(200);
+        }
+        bool oks = false;
+        uint32_t sense = hda_cmd_ex(hda_cad, nid, hda_verb_get_pin_sense(nid), &oks);
+        if (!oks) continue;
+        bool present = hda_pin_present(sense);
+        hda_pins[i].present = present;
+        hda_pins[i].unconnected = !present;
+    }
+}
+/* Restart the HDA stream after USB audio hands the output back: reset the
+ * ring bookkeeping and DMA, enable the remembered pin and refill. */
+static void hda_resume(void)
+{
+    if (dev != DEV_HDA || !sd || !hda) return;
+    uint32_t f = irq_save();
+    timer_tick_hook = NULL;                    /* no refill while the stream is rebuilt */
+    irq_restore(f);
+    uint16_t fmt = hda_fmt_word((int)out_rate, hda_bits);
+    for (int k = 0; k < hda_ndacs; k++) hda_cmd(hda_cad, hda_dacs[k], HDA_VERB_EXT(0x2, fmt));
+    ring_bps = hda_bits == 8 ? 1 : hda_bits == 16 ? 2 : 4;
+    memset(ring, ring_bps == 1 ? 0x80 : 0, RING_ALLOC);
+    next_fill = 0; last_cur = -1; est_set = false; last_lp = last_pb = ~0u;
+    hda_stream_start(fmt);
+    int pin = hda_selected_pin > 0 ? hda_selected_pin : (hda_npins ? hda_pins[0].nid : -1);
+    hda_apply_pin_selection(pin);
+    f = irq_save(); refill(); irq_restore(f);
+    timer_tick_hook = audio_tick;
 }
 static void ep_add(const char *name, int kind, int pin, int devtype)
 {
@@ -1425,12 +1478,13 @@ static int dev_other;                         /* the card USB audio took over fr
 static int other_rate;
 static char other_name[80];
 static char audio_want_key[24];               /* saved device key, re-applied on hotplug */
+static bool usb_user_pick;                    /* the user explicitly chose USB this session */
 
 static void eps_build(void)
 {
     neps = 0;
     if (dev == DEV_USB) ep_add(devname, EP_USB, 0, 0);
-    if (dev == DEV_HDA || (dev == DEV_USB && card_found)) {
+    if (dev == DEV_HDA || (dev == DEV_USB && dev_other == DEV_HDA)) {
         for (int i = 0; i < hda_npins; i++) {
             char label[80];
             pin_full_label(label, sizeof label, hda_pins[i].devtype,
@@ -1443,6 +1497,8 @@ static void eps_build(void)
             ep_add("Line out (virtual)", EP_VJACK, 3, 0);
             ep_add("Speakers (virtual)", EP_VJACK, 4, 1);
             ep_add("Headphones (virtual)", EP_VJACK, 5, 2);
+        } else if (dev_other && dev_other != DEV_HDA && other_name[0]) {
+            ep_add(other_name, EP_CARD, 0, 0);
         }
     } else if (dev != DEV_HDA && dev != DEV_NONE) {
         ep_add(devname, EP_CARD, 0, 0);
@@ -1454,6 +1510,7 @@ static void eps_build(void)
 }
 int audio_device_count(void) { return neps; }
 const char *audio_device_entry(int i) { return i >= 0 && i < neps ? eps[i].name : ""; }
+bool audio_device_is_idle(int i) { return i >= 0 && i < neps && eps[i].kind == EP_USB_IDLE; }
 int audio_device_active(void) { return ep_sel < neps ? ep_sel : 0; }
 static int ep_find(int kind, int pin)
 {
@@ -1466,17 +1523,27 @@ void audio_device_select(int i)
     if (i < 0 || i >= neps) return;
     int kind = eps[i].kind, pin = eps[i].pin;
     if (kind == EP_USB_IDLE) {                 /* found but not playing: ask the USB task to try */
+        usb_user_pick = true;
         usb_audio_retry();
         klog("audio: trying the USB audio device again");
         return;
     }
     if (kind == EP_USB && dev != DEV_USB && usb_card) {
+        bool was_hda = dev == DEV_HDA;
         if (dev) { dev_other = dev; other_rate = out_rate; strlcpy(other_name, devname, sizeof other_name); }
+        uint32_t f = irq_save();
+        timer_tick_hook = NULL;                            /* stop HDA refills before changing dev */
         dev = DEV_USB;
+        irq_restore(f);
+        usb_user_pick = true;
+        off_reason[0] = 0;
         out_rate = usb_card_rate;
         strlcpy(devname, usb_card_name, sizeof devname);
-        timer_tick_hook = NULL;
-        if (card_found) hda_apply_pin_selection(-1);
+        if (was_hda) {
+            R8(sd) &= ~2;                                  /* stop the HDA stream while USB plays */
+            for (int t = 0; t < 1000 && (R8(sd) & 2); t++) spin(1);
+            hda_apply_pin_selection(-1);                   /* disable HDA pins, remember selection */
+        }
         eps_build();
         int ni = ep_find(EP_USB, -1);
         ep_sel = ni >= 0 ? ni : 0;
@@ -1489,26 +1556,34 @@ void audio_device_select(int i)
         dev = dev_other;
         out_rate = other_rate;
         strlcpy(devname, other_name, sizeof devname);
-        uint32_t f = irq_save(); refill(); irq_restore(f);
-        timer_tick_hook = audio_tick;
         dev_other = 0;
+        usb_user_pick = false;
+        off_reason[0] = 0;
         eps_build();
         int ni = ep_find(want_kind, want_pin);
         if (ni < 0) ni = 0;
         ep_sel = ni;
         if (dev == DEV_HDA) {
-            if (eps[ni].kind == EP_HDA) hda_apply_pin_selection(eps[ni].pin);
-            else hda_apply_pin_selection(-1);
+            if (eps[ni].kind == EP_HDA && eps[ni].pin > 0) hda_apply_pin_selection(eps[ni].pin);
+            hda_resume();                                  /* restart DMA, enable pin, reset ring */
+        } else {
+            uint32_t f = irq_save(); refill(); irq_restore(f);
+            timer_tick_hook = audio_tick;
         }
         if (vhda.on && eps[ni].kind == EP_VJACK) vhda.pin = eps[ni].pin;
         strlcpy(audio_want_key, audio_device_key(), sizeof audio_want_key);
         klog("audio: output switched back to %s", devname);
         return;
     }
+    if (dev == DEV_USB && kind != EP_USB && kind != EP_VJACK) return;
     ep_sel = i;
+    if (kind != EP_VJACK) usb_user_pick = false;
+    off_reason[0] = 0;
     if (dev == DEV_HDA) {
-        if (kind == EP_HDA) hda_apply_pin_selection(pin);
-        else hda_apply_pin_selection(-1);
+        if (kind == EP_HDA) {
+            hda_apply_pin_selection(pin);
+            hda_resume();                                  /* also re-enables a card disabled earlier */
+        } else hda_apply_pin_selection(-1);
     }
     if (vhda.on && kind == EP_VJACK) vhda.pin = pin;
     strlcpy(audio_want_key, audio_device_key(), sizeof audio_want_key);
@@ -1527,10 +1602,11 @@ void audio_usb_ready(int rate, const char *name)
     usb_seen = false;
     usb_card_rate = rate;
     strlcpy(usb_card_name, name, sizeof usb_card_name);
+    if (audio_probing) return;                /* audio_init() will pick the output when it finishes */
     if (dev == DEV_HDA) {
         klog("audio: USB audio available; HD Audio stays the output");
         eps_build();
-        if (audio_want_key[0] && !strcmp(audio_want_key, "usb")) {
+        if (usb_user_pick) {
             int ni = ep_find(EP_USB, -1);
             if (ni >= 0) audio_device_select(ni);
         }
@@ -1548,10 +1624,13 @@ void audio_usb_ready(int rate, const char *name)
         other_rate = out_rate;
         strlcpy(other_name, devname, sizeof other_name);
     }
+    uint32_t f = irq_save();
+    timer_tick_hook = NULL;                   /* the packets pace the mixer */
     dev = DEV_USB;
+    irq_restore(f);
+    off_reason[0] = 0;
     out_rate = rate;
     strlcpy(devname, name, sizeof devname);
-    timer_tick_hook = NULL;                   /* the packets pace the mixer */
     klog("audio: output is %s, %d Hz", name, rate);
     if (probed && !card_found) vhda_start(rate);
     eps_build();
@@ -1562,17 +1641,22 @@ void audio_usb_gone(void)
     usb_seen = false;
     usb_card_name[0] = 0;
     usb_seen_name[0] = 0;
+    int restored_pin = -1;
     if (dev == DEV_USB) {
         if (dev_other) {
             dev = dev_other;
             out_rate = other_rate;
             strlcpy(devname, other_name, sizeof devname);
-            uint32_t f = irq_save(); refill(); irq_restore(f);
-            timer_tick_hook = audio_tick;
             dev_other = 0;
+            usb_user_pick = false;
+            off_reason[0] = 0;
             if (dev == DEV_HDA) {
-                ep_sel = 0;
-                hda_apply_pin_selection(hda_npins ? hda_pins[0].nid : -1);
+                restored_pin = hda_selected_pin > 0 ? hda_selected_pin : (hda_npins ? hda_pins[0].nid : -1);
+                hda_apply_pin_selection(restored_pin);
+                hda_resume();
+            } else {
+                uint32_t f = irq_save(); refill(); irq_restore(f);
+                timer_tick_hook = audio_tick;
             }
             klog("audio: output is back to %s", devname);
         } else {
@@ -1583,6 +1667,11 @@ void audio_usb_gone(void)
         }
     }
     eps_build();
+    if (dev == DEV_HDA && restored_pin > 0) {
+        for (int i = 0; i < neps; i++)
+            if (eps[i].kind == EP_HDA && eps[i].pin == restored_pin) { ep_sel = i; break; }
+    }
+    if (dev != DEV_USB && dev != DEV_NONE) strlcpy(audio_want_key, audio_device_key(), sizeof audio_want_key);
 }
 int audio_usb_pull(int16_t *out, int frames)
 {
@@ -1630,8 +1719,10 @@ void audio_init(void) {
     ring_bps = 2;
     /* Probe the PCI cards even when a USB audio device is already playing, so
      * that the card is there to go back to when the USB one is unplugged. */
+    audio_probing = true;
     bool usb_was = dev == DEV_USB;
     if (usb_was) dev = DEV_NONE;
+    out_rate = 48000;                             /* reset the rate left by an early USB stream */
     pci_dev_t *hda_digital = NULL;
     bool physical = false;
     /* Motherboard HDA controllers (Intel/AMD/VIA/SiS) are normally on bus 0;
@@ -1686,16 +1777,18 @@ void audio_init(void) {
     }
     card_found = physical;
     probed = true;
+    audio_probing = false;
     if (!dev) { klog("audio: no supported sound device (HD Audio, AC'97, VIA, C-Media, AudioPCI, VirtIO, Sound Blaster 16, Windows Sound System or USB audio)"); return; }
     if (dev == DEV_USB && !card_found) vhda_start(out_rate);
     else vhda_stop();
     eps_build();
+    klog("audio: selected output %s (%d Hz)", devname, (int)out_rate);
     next_fill = 0;
     { uint64_t a = rdtsc(); sleep_ms(20); tsc_per_ms = (rdtsc() - a) / 20; budget_start = rdtsc(); }
     if (dev != DEV_USB) {
         uint32_t f = irq_save(); refill(); irq_restore(f);
-        timer_tick_hook = audio_tick;                   /* USB audio is paced by its packets */
     }
+    timer_tick_hook = (dev == DEV_USB) ? NULL : audio_tick;   /* USB audio is paced by its packets */
     /* A card that takes its settings but never plays (VMware's Ensoniq AudioPCI does this on some
      * hosts): check that the playback position moves, and if it does not, say what to change.
      * HD Audio is the card this OS is made for. */
@@ -1810,6 +1903,7 @@ void audio_realtek_manual(bool on) { usb_audio_realtek_manual(on); }
 void audio_rescan(void) {
     pci_rescan();
     usb_audio_retry();                          /* a USB device found but not started gets another try */
+    hda_refresh_presence();                     /* pick up a jack plugged in after boot */
     if (dev) { eps_build(); return; }
     /* Nothing was found at boot: free the mixer ring and probe again, so a
      * card that was disabled or not ready then can still be picked up. */
@@ -2028,14 +2122,20 @@ static void hda_set_format(int rate, int bits)
     ring_bps = b == 8 ? 1 : b == 16 ? 2 : 4;
     memset(ring, ring_bps == 1 ? 0x80 : 0, RING_ALLOC);
     next_fill = 0; last_cur = -1; est_set = false; last_lp = last_pb = ~0u;
-    hda_stream_start(fmt);
-    if (hda_digital) hda_digital_start(hda_cad, false);
     hda_bits = b;
     if (active) {
+        hda_stream_start(fmt);
+        if (hda_digital) hda_digital_start(hda_cad, false);
+        else hda_apply_pin_selection(hda_selected_pin > 0 ? hda_selected_pin
+                                                          : (hda_npins ? hda_pins[0].nid : -1));
         out_rate = (uint32_t)r;
         uint32_t f = irq_save(); refill(); irq_restore(f);
         timer_tick_hook = hook;
-    } else other_rate = r;                                    /* the card USB audio goes back to */
+    } else {
+        /* USB audio is the output: keep the card ready but leave its stream
+         * stopped; hda_resume() starts it again when the output switches back. */
+        other_rate = r;
+    }
     klog("hda: stream format %04x: %d Hz, %d-bit", fmt, r, b);
 }
 
@@ -2080,7 +2180,6 @@ const char *audio_device_key(void)
     static char k[24];
     if (!neps) return "";
     int i = audio_device_active();
-    if (dev == DEV_USB && eps[i].kind != EP_VJACK) return "usb";
     switch (eps[i].kind) {
     case EP_USB: return "usb";
     case EP_USB_IDLE: return "";               /* not a working output: never saved */
@@ -2092,6 +2191,7 @@ const char *audio_device_key(void)
 void audio_device_select_key(const char *key)
 {
     if (!key || !key[0]) return;
+    usb_user_pick = !strcmp(key, "usb");       /* an explicit saved choice */
     strlcpy(audio_want_key, key, sizeof audio_want_key);
     if (!neps) return;
     for (int i = 0; i < neps; i++) {

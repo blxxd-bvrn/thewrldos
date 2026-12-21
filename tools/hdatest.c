@@ -57,9 +57,11 @@ int main(void)
         uint32_t pc = (1u << 4) | (1u << 2) | (1u << 1);
         check("pin output capable", hda_pin_is_output(pc), 1);
         check("pin not output", hda_pin_is_output(0), 0);
-        check("pin digital by caps", hda_pin_is_digital(pc | (1u << 9), 0), 1);
-        check("pin digital by devtype", hda_pin_is_digital(pc, 4), 1);
-        check("pin analog", hda_pin_is_digital(pc, 0), 0);
+        check("pin digital by HDMI pin cap", hda_pin_is_digital(pc | (1u << 7), 0, 0), 1);
+        check("pin digital by widget cap", hda_pin_is_digital(pc, HDA_WCAP_DIGITAL, 0), 1);
+        check("pin vref bit is not digital", hda_pin_is_digital(pc | (1u << 9), 0, 0), 0);
+        check("pin digital by devtype", hda_pin_is_digital(pc, 0, 4), 1);
+        check("pin analog", hda_pin_is_digital(pc, 0, 0), 0);
         check("presence known", hda_pin_presence_known(pc, 0), 1);
         check("presence suppressed", hda_pin_presence_known(pc, HDA_CFG_MISC_NO_PRESENCE), 0);
         check("presence trigger", hda_pin_presence_trigger(pc), 1);
@@ -76,13 +78,18 @@ int main(void)
         check("digital label", strcmp(hda_pin_label(5, true), "Digital output") == 0, 1);
         check("hdmi label", strcmp(hda_pin_label(14, true), "HDMI/DP output") == 0, 1);
         check("line out kind", strcmp(hda_pin_kind(0), "line out") == 0, 1);
-        check("unconnected line out still ranked first",
-              hda_pin_rank(0, true, false, false) < hda_pin_rank(1, false, false, true), 1);
-        check("connected line out rank", hda_pin_rank(0, false, false, true), 0);
+        check("present headphones win over unconnected line out",
+              hda_pin_rank(2, false, true, true) < hda_pin_rank(0, true, true, false), 1);
+        check("present headphones win over fixed speaker",
+              hda_pin_rank(2, false, true, true) < hda_pin_rank(1, false, false, true), 1);
+        check("unconnected line out kept ahead of unconnected speaker",
+              hda_pin_rank(0, true, true, false) < hda_pin_rank(1, true, true, false), 1);
+        check("usable line out ahead of usable headphones",
+              hda_pin_rank(0, false, false, true) < hda_pin_rank(2, false, false, true), 1);
         check("unconnected speaker last",
               hda_pin_rank(1, true, false, false) > hda_pin_rank(2, false, false, true), 1);
         check("present overrides unconnected",
-              hda_pin_rank(1, true, true, true) == hda_pin_rank(1, false, false, true), 1);
+              hda_pin_rank(1, true, true, true) < hda_pin_rank(1, true, false, false), 1);
     }
 
     {   /* verb encodings fixed: selector index without bit 7, extended format/amp */
@@ -98,9 +105,11 @@ int main(void)
         uint32_t f6 = hda_verb_set_conv_format(2, 0, 48000, 16, 6);
         check("conv format 6 channels", (f6 & 0xFFFF) == ((1u << 4) | 5u), 1);
         uint32_t amp = hda_verb_set_amp_gain(2, 0, 0, true, true, true, false);
-        check("amp gain extended verb", (amp >> 16) == 0x3 && (amp & 0xFFFF) == ((1u << 15) | (1u << 14) | (1u << 13) | (1u << 12)), 1);
+        check("amp gain extended verb", (amp >> 16) == 0x3 && (amp & 0xFFFF) == ((1u << 15) | (1u << 13) | (1u << 12)), 1);
+        uint32_t iamp = hda_verb_set_amp_gain(2, 3, 0x20, false, true, false, false);
+        check("input amp index encoding", (iamp & 0xFFFF) == ((1u << 14) | (3u << 8) | (1u << 13) | 0x20), 1);
         uint32_t gamp = hda_verb_get_amp_gain(2, 0, true, true);
-        check("get amp extended verb", (gamp >> 16) == 0xB && (gamp & 0xFFFF) == ((1u << 15) | (1u << 14) | (1u << 13)), 1);
+        check("get amp extended verb", (gamp >> 16) == 0xB && (gamp & 0xFFFF) == ((1u << 15) | (1u << 13)), 1);
         check("pin ctrl payload", (hda_verb_set_pin_ctrl(3, HDA_PIN_OUT_ENABLE | HDA_PIN_HP_ENABLE) & 0xFFu) == 0xC0u, 1);
         check("pin sense set verb", hda_verb_set_pin_sense(3, 0) == HDA_VERB_STD(HDA_VERB_SET_PIN_SENSE, 0), 1);
     }

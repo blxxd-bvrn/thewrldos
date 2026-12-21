@@ -403,8 +403,8 @@ static inline uint32_t hda_verb_set_unsolicited(int nid, bool enable, int tag) {
 
 static inline uint32_t hda_verb_set_amp_gain(int nid, int index, int gain, bool output, bool left, bool right, bool mute) {
     uint32_t payload = 0;
-    if (output) payload |= (1 << 15);
-    if (index >= 0) payload |= (1 << 14) | ((index & 0xF) << 8);
+    if (output) payload |= (1 << 15);                    /* output amp: bit 14 must be clear */
+    else if (index >= 0) payload |= (1 << 14) | ((index & 0xF) << 8);
     if (left) payload |= (1 << 13);
     if (right) payload |= (1 << 12);
     if (mute) payload |= (1 << 7);
@@ -415,8 +415,8 @@ static inline uint32_t hda_verb_set_amp_gain(int nid, int index, int gain, bool 
 
 static inline uint32_t hda_verb_get_amp_gain(int nid, int index, bool output, bool left) {
     uint32_t payload = 0;
-    if (output) payload |= (1 << 15);
-    if (index >= 0) payload |= (1 << 14) | ((index & 0xF) << 8);
+    if (output) payload |= (1 << 15);                    /* output amp: bit 14 must be clear */
+    else if (index >= 0) payload |= (1 << 14) | ((index & 0xF) << 8);
     if (left) payload |= (1 << 13);
     (void)nid;
     return HDA_VERB_EXT(0xB, payload);

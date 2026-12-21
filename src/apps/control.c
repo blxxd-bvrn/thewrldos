@@ -1133,6 +1133,10 @@ static int sound_format(window_t *w, cp_t *c, int ox, int y) {
         audio_fmt_rate = audio_fmt_rates[c->snd_rate];
         audio_fmt_bits = audio_fmt_depths[c->snd_bits];
         audio_format_apply();
+        if (audio_device_key()[0]) {
+            settings_set("sound_device", audio_device_key());
+            settings_set("sound_device_user", "1");
+        }
         settings_save();                       /* the format, device, volume and mute, for the next start */
         c->snd_saved = true;
         w->dirty = true;
@@ -1157,7 +1161,19 @@ static void page_sound(window_t *w, cp_t *c, int ox, int oy) {
     int ih = font_height(FONT_UI) + 4, scroll = 0, sel = audio_device_active();
     rect_t lr = R(ox + 96, y + 28, s->w - ox - 130, nd * ih + 4);
     if (nd) ui_list(w, lr, items, nd, &sel, &scroll);
-    if (nd && sel != audio_device_active()) audio_device_select(sel);
+    if (nd && sel != audio_device_active()) {
+        bool idle = audio_device_is_idle(sel);
+        audio_device_select(sel);
+        if (idle) {
+            settings_set("sound_device", "usb");
+            settings_set("sound_device_user", "1");
+            settings_save();
+        } else if (audio_device_key()[0]) {
+            settings_set("sound_device", audio_device_key());
+            settings_set("sound_device_user", "1");
+            settings_save();
+        }
+    }
     int cy = lr.y + lr.h + 4;
     const char *ctl = audio_controller_name();
     if (ctl[0]) {

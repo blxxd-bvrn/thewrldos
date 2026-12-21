@@ -21,7 +21,11 @@ bool hda_cfg_no_presence(uint32_t cfg);
 
 /* Pin capability helpers. */
 bool hda_pin_is_output(uint32_t pcaps);
-bool hda_pin_is_digital(uint32_t pcaps, int devtype);
+/* `pcaps` is the Pin Capabilities parameter (0x0C); `wcaps` is the Audio
+ * Widget Capabilities parameter (0x09), whose bit 9 is the digital flag.
+ * Pin-capabilities bit 7 marks HDMI/DP pins. Pin-capabilities bit 9 is a VREF
+ * capability bit, not a digital flag. */
+bool hda_pin_is_digital(uint32_t pcaps, uint32_t wcaps, int devtype);
 bool hda_pin_presence_known(uint32_t pcaps, uint32_t cfg);
 bool hda_pin_presence_trigger(uint32_t pcaps);
 bool hda_pin_present(uint32_t sense);
