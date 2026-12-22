@@ -968,8 +968,8 @@ static bool icons_loaded;
 int icon_style = ICONSTYLE_AERO, icon_hue = 0, icon_sat = 0;
 static int icon_loaded_style = -1;
 static uint32_t icon_custom_gen, icon_loaded_custom_gen;
-static uint32_t *icon_custom_px[3];
-static bool icon_custom_ok;
+static uint32_t *icon_custom_px[ICON_COUNT][3];
+static bool icon_custom_ok[ICON_COUNT];
 static const int icon_px[3] = { 48, 32, 16 };
 /* the atlas's level to sample from: the smallest one with at least the detail asked for, so a
    24 px icon is reduced from 32 rather than stretched from 16 */
@@ -1010,33 +1010,35 @@ static uint32_t icon_transform_px(uint32_t p, int hue, int sat) {
     return a | rgb;
 }
 static void icon_rebuild_active(void) {
-    int style = CLAMP(icon_style, 0, ICONSTYLE_COUNT - 1);
+    int style = CLAMP(icon_style, 0, ICONSTYLE_XP);
     if (icon_loaded_style == style && icon_loaded_custom_gen == icon_custom_gen) return;
-    if (style == ICONSTYLE_CUSTOM && icon_custom_ok) {
-        for (int i = 0; i < ICON_COUNT; i++) for (int l = 0; l < 3; l++) icon_active[i][l] = icon_custom_px[l];
-    } else {
-        int set = style == ICONSTYLE_CUSTOM ? 0 : style;   /* no custom picture yet: default set */
-        for (int i = 0; i < ICON_COUNT; i++) for (int l = 0; l < 3; l++) icon_active[i][l] = icon_sets[set][i][l];
-    }
+    for (int i = 0; i < ICON_COUNT; i++) for (int l = 0; l < 3; l++)
+        icon_active[i][l] = (icon_custom_ok[i] && icon_custom_px[i][l]) ? icon_custom_px[i][l] : icon_sets[style][i][l];
     icon_loaded_style = style; icon_loaded_custom_gen = icon_custom_gen;
 }
 void icon_style_set(int style, int hue, int sat) {
-    icon_style = CLAMP(style, 0, ICONSTYLE_COUNT - 1);
+    if (style == ICONSTYLE_CUSTOM) style = ICONSTYLE_AERO;
+    icon_style = CLAMP(style, 0, ICONSTYLE_XP);
     hue %= 360; if (hue < 0) hue += 360;
     icon_hue = hue; icon_sat = CLAMP(sat, -100, 100);
     icon_loaded_style = -1;
 }
-void icon_custom_set_picture(canvas_t *src) {
+static void icon_custom_free(int icon) {
     for (int l = 0; l < 3; l++) {
-        if (icon_custom_px[l]) { kfree(icon_custom_px[l]); icon_custom_px[l] = NULL; }
+        if (icon_custom_px[icon][l]) { kfree(icon_custom_px[icon][l]); icon_custom_px[icon][l] = NULL; }
     }
-    icon_custom_ok = false; icon_custom_gen++; icon_loaded_style = -1;
+    icon_custom_ok[icon] = false;
+}
+void icon_custom_set_picture(int icon, canvas_t *src) {
+    if (icon < 0 || icon >= ICON_COUNT) return;
+    icon_custom_free(icon);
+    icon_custom_gen++; icon_loaded_style = -1;
     if (!src || src->w < 1 || src->h < 1) return;
     int sw = src->w, sh = src->h, side = MIN(sw, sh), sx0 = (sw - side) / 2, sy0 = (sh - side) / 2;
     for (int l = 0; l < 3; l++) {
         int s = icon_px[l];
         uint32_t *dst = kmalloc((uint32_t)(s * s * 4));
-        if (!dst) { icon_custom_set_picture(NULL); return; }
+        if (!dst) { icon_custom_free(icon); return; }
         for (int y = 0; y < s; y++) {
             int y0 = sy0 + (int)((int64_t)y * side / s), y1 = sy0 + (int)((int64_t)(y + 1) * side / s);
             if (y1 <= y0) y1 = y0 + 1;
@@ -1053,15 +1055,22 @@ void icon_custom_set_picture(canvas_t *src) {
                 dst[y * s + x] = a ? RGBA(r / a, g / a, b / a, (a + n / 2) / n) : 0;
             }
         }
-        icon_custom_px[l] = dst;
+        icon_custom_px[icon][l] = dst;
     }
-    icon_custom_ok = true;
+    icon_custom_ok[icon] = true;
 }
-void icon_custom_clear(void) {
-    for (int l = 0; l < 3; l++) {
-        if (icon_custom_px[l]) { kfree(icon_custom_px[l]); icon_custom_px[l] = NULL; }
-    }
-    icon_custom_ok = false; icon_custom_gen++; icon_loaded_style = -1;
+void icon_custom_clear_icon(int icon) {
+    if (icon < 0 || icon >= ICON_COUNT) return;
+    icon_custom_free(icon);
+    icon_custom_gen++; icon_loaded_style = -1;
+}
+void icon_custom_clear_all(void) {
+    for (int i = 0; i < ICON_COUNT; i++) icon_custom_free(i);
+    icon_custom_gen++; icon_loaded_style = -1;
+}
+bool icon_custom_has_picture(int icon) {
+    if (icon < 0 || icon >= ICON_COUNT) return false;
+    return icon_custom_ok[icon] && icon_custom_px[icon][0] && icon_custom_px[icon][1] && icon_custom_px[icon][2];
 }
 const uint32_t *icon_pixels(int icon, int size) {
     if (!icons_loaded) icons_load();

@@ -2021,19 +2021,22 @@ device manager's job is to say what the computer has and which driver runs it.
     `WRLD/Avatars`, all decoded by the same image decoder as the browser. Each wallpaper can be
     cropped to the screen, scaled to fit inside it or stretched to both edges.
   - **Your own pictures:** **Custom desktop...** in Personalization, **Custom avatar...** in
-    User Accounts and **Custom icon...** in the Icon Styler open a file dialog; any JPEG, PNG,
-    GIF, BMP or SVG becomes the desktop background ("Your picture" among the backgrounds), the
-    account picture (the log-on screen, the Start menu and the last tile of the picture grid)
-    or the icon picture. A copy is kept in `C:\WRLD\Custom`, so the choice survives the
-    original file moving; the wallpaper is saved in `wrld.ini` by name.
+    User Accounts and **Customize icons...** in the Icon Styler open a file dialog; any JPEG,
+    PNG, GIF, BMP or SVG becomes the desktop background ("Your picture" among the backgrounds),
+    the account picture (the log-on screen, the Start menu and the last tile of the picture
+    grid) or the picture for the selected icon. A copy is kept in `C:\WRLD\Custom`, so the
+    choice survives the original file moving; the wallpaper is saved in `wrld.ini` by name.
   - **Icon Styler (Appearance):** choose **Default (Aero)**, **macOS Style** (glossy 3D icons
     with blue Mac OS X-style folders, silver accents and galaxy screens) or **Windows XP Style**
     (slightly cartoonish early-2000s XP icon-pack look: light-yellow folders, light sky-blue
     papers, shiny light-purple discs, deep-purple symbols, a sky-blue recycle bin with a green
-    recycling symbol, soft gradients, thin coloured outlines and a subtle lavender tint), or
-    load any picture as the custom icon. **Icon hue** (0-359 degrees) and **Icon saturation**
-    recolour every icon live, and the choices are saved in `wrld.ini`. Both styles are fresh
-    artwork generated from scratch from the descriptions in
+    recycling symbol, soft gradients, thin coloured outlines and a subtle lavender tint).
+    **Customize icons...** opens a **Customize Icons** window with a scrollable grid of every
+    icon; select any icon and choose a picture for it (or reset one / reset all). Each icon can
+    have its own picture, stored in `C:\WRLD\Custom\Icons`, and custom pictures override that
+    icon in every style without changing the others. **Icon hue** (0-359 degrees) and **Icon
+    saturation** recolour every icon live, and the style choices are saved in `wrld.ini`. Both
+    styles are fresh artwork generated from scratch from the descriptions in
     `tools/icon_manifest.py` (prompts printed by `tools/icon_prompts.py`). The 512 px masters
     live in `assets/icon-art/`; `tools/gen_icon_styles.py` keys out the flat magenta chroma
     background, crops and normalises each icon, and packs `assets/icons-mac.bin` and

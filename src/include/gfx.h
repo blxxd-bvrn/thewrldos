@@ -109,13 +109,15 @@ void draw_icon(canvas_t *c, int icon, int size, int x, int y);
 void draw_icon_alpha(canvas_t *c, int icon, int size, int x, int y, int alpha);
 void draw_icon_tinted(canvas_t *c, int icon, int size, int x, int y, uint32_t tint, int amt);
 const uint32_t *icon_pixels(int icon, int size);
-/* Icon Styler: built-in sets plus a custom picture, with global hue/saturation. */
+/* Icon Styler: built-in sets, global hue/saturation and per-icon custom pictures.
+ * A custom picture overrides the icon in every built-in style. */
 enum { ICONSTYLE_AERO = 0, ICONSTYLE_MACOS, ICONSTYLE_XP, ICONSTYLE_CUSTOM, ICONSTYLE_COUNT };
 extern int icon_style, icon_hue, icon_sat;
-#define CUSTOM_ICON "C:\\WRLD\\Custom\\Icon picture"
 void icon_style_set(int style, int hue, int sat);
-void icon_custom_set_picture(canvas_t *src);
-void icon_custom_clear(void);
+void icon_custom_set_picture(int icon, canvas_t *src);
+void icon_custom_clear_icon(int icon);
+void icon_custom_clear_all(void);
+bool icon_custom_has_picture(int icon);
 
 /* THE WRLD OS branding: spinning globe (sizes 160, 96, 64) and the wordmark */
 void draw_globe(canvas_t *c, int x, int y, int size, int rot);   /* rot: 0..511 = one revolution */

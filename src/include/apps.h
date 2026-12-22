@@ -25,6 +25,7 @@ void calc_open(void);
 void paint_open(const char *path);
 void taskmgr_open(void);
 void control_open(const char *page);
+void icon_customizer_open(void);
 void style_create_from(int base_style);
 canvas_t *bmp_load(const uint8_t *d, uint32_t n);
 canvas_t *image_decode(const uint8_t *d, uint32_t n, char *err, int errcap);

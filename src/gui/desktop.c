@@ -236,34 +236,75 @@ bool user_picture_set_custom(const char *path, char *err, int cap) {
     return true;
 }
 bool user_picture_custom_exists(void) { vnode_t *n = vfs_resolve(CUSTOM_AVATAR, NULL); return n && !n->dir && n->size; }
-bool icon_custom_exists(void) { vnode_t *n = vfs_resolve(CUSTOM_ICON, NULL); return n && !n->dir && n->size; }
-bool icon_custom_load(void) {
-    vnode_t *n = vfs_resolve(CUSTOM_ICON, NULL);
-    if (!n || n->dir || !n->size || !n->data) { icon_custom_clear(); return false; }
+#define CUSTOM_ICON_DIR "C:\\WRLD\\Custom\\Icons"
+static bool icon_custom_valid_icon(int icon) {
+    return icon >= 0 && icon < ICON_COUNT && !(icon >= ICON_USER_FLOWER && icon <= ICON_USER_MOUNTAIN);
+}
+static void icon_custom_file(int icon, char *buf, int cap) {
+    snprintf(buf, cap, CUSTOM_ICON_DIR "\\%d.img", icon);
+}
+bool icon_custom_load_all(void) {
+    icon_custom_clear_all();
+    bool any = false;
     char err[64];
-    canvas_t *c = image_decode(n->data, n->size, err, sizeof err);
-    if (!c) { icon_custom_clear(); return false; }
-    icon_custom_set_picture(c);
+    for (int i = 0; i < ICON_COUNT; i++) {
+        if (!icon_custom_valid_icon(i)) continue;
+        char path[80];
+        icon_custom_file(i, path, sizeof path);
+        vnode_t *n = vfs_resolve(path, NULL);
+        if (!n || n->dir || !n->size || !n->data) continue;
+        canvas_t *c = image_decode(n->data, n->size, err, sizeof err);
+        if (!c) continue;
+        icon_custom_set_picture(i, c);
+        canvas_free(c);
+        any = true;
+    }
+    return any;
+}
+bool icon_custom_set_for_icon(int icon, const char *path, char *err, int cap) {
+    if (!icon_custom_valid_icon(icon)) { snprintf(err, cap, "That icon cannot be changed."); return false; }
+    vnode_t *n = vfs_resolve(path, NULL);
+    if (!n || n->dir || !n->size || !n->data) { snprintf(err, cap, "The file could not be read."); return false; }
+    canvas_t *c = image_decode(n->data, n->size, err, cap);
+    if (!c) return false;
+    if (c->w < 2 || c->h < 2) { canvas_free(c); snprintf(err, cap, "The picture is too small."); return false; }
+    vfs_mkdir_p(CUSTOM_ICON_DIR);
+    char dest[80];
+    icon_custom_file(icon, dest, sizeof dest);
+    if (!vfs_write_file(dest, n->data, n->size)) {
+        canvas_free(c);
+        snprintf(err, cap, "There is no room to keep a copy of the picture.");
+        return false;
+    }
+    icon_custom_set_picture(icon, c);
     canvas_free(c);
     return true;
 }
-void icon_custom_remove(void) {
-    vnode_t *n = vfs_resolve(CUSTOM_ICON, NULL);
-    if (n) vfs_delete(n);
-    icon_custom_clear();
-}
-bool icon_custom_set_custom(const char *path, char *err, int cap) {
+void icon_custom_remove_for_icon(int icon) {
+    if (!icon_custom_valid_icon(icon)) return;
+    char path[80];
+    icon_custom_file(icon, path, sizeof path);
     vnode_t *n = vfs_resolve(path, NULL);
-    if (!n || n->dir || !n->size || !n->data) { snprintf(err, cap, "The file could not be read."); return false; }
-    canvas_t *test = image_decode(n->data, n->size, err, cap);
-    if (!test) return false;
-    bool tiny = test->w < 2 || test->h < 2;
-    canvas_free(test);
-    if (tiny) { snprintf(err, cap, "The picture is too small."); return false; }
-    vfs_mkdir_p("C:\\WRLD\\Custom");
-    if (!vfs_write_file(CUSTOM_ICON, n->data, n->size)) { snprintf(err, cap, "There is no room to keep a copy of the picture."); return false; }
-    if (!icon_custom_load()) { snprintf(err, cap, "The picture could not be used as an icon."); return false; }
-    return true;
+    if (n) vfs_delete(n);
+    icon_custom_clear_icon(icon);
+}
+void icon_custom_remove_all(void) {
+    for (int i = 0; i < ICON_COUNT; i++) {
+        if (!icon_custom_valid_icon(i)) continue;
+        char path[80];
+        icon_custom_file(i, path, sizeof path);
+        vnode_t *n = vfs_resolve(path, NULL);
+        if (n) vfs_delete(n);
+    }
+    vnode_t *legacy = vfs_resolve("C:\\WRLD\\Custom\\Icon picture", NULL);
+    if (legacy) vfs_delete(legacy);
+    icon_custom_clear_all();
+}
+int icon_custom_count(void) {
+    int n = 0;
+    for (int i = 0; i < ICON_COUNT; i++)
+        if (icon_custom_has_picture(i)) n++;
+    return n;
 }
 void draw_user_picture(canvas_t *c, int id, int size, int x, int y)
 {

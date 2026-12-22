@@ -85,8 +85,8 @@ void settings_apply(void) {
         theme_sat = CLAMP(geti("saturation", 0), -100, 100); theme_light = CLAMP(geti("lightness", 0), -60, 60);
         if (id >= 0 && id < THEME_COUNT) theme_apply(id, geti("hue", 0));
     } else if (!boot_safe_mode) theme_apply(theme_id, geti("hue", 0));
-    /* Icon Styler: preset/picture choice plus global hue/saturation. */
-    icon_custom_load();
+    /* Icon Styler: preset plus per-icon custom pictures and global hue/saturation. */
+    icon_custom_load_all();
     {
         int ih = geti("icon_hue", 0) % 360; if (ih < 0) ih += 360;
         icon_style_set(geti("icon_style", icon_style), ih, geti("icon_sat", 0));

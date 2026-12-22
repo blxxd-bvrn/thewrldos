@@ -42,7 +42,7 @@ static const applet_t applets[] = {
     { "defaults", "Default Programs", "File type associations", ICON_EXE, CAT_PROGRAMS },
     { "users", "User Accounts", "Change your name and picture", ICON_CP_USERS, CAT_USERS },
     { "personalization", "Personalization", "Theme, colour hue and background", ICON_CP_APPEARANCE, CAT_APPEARANCE },
-    { "icons", "Icon Styler", "Icon styles, custom picture, hue and saturation", ICON_CP_APPEARANCE, CAT_APPEARANCE },
+    { "icons", "Icon Styler", "Icon styles, custom pictures, hue and saturation", ICON_CP_APPEARANCE, CAT_APPEARANCE },
     { "advanced", "Advanced Appearance", "Individual colours, scrollbars, buttons and cursors", ICON_CP_APPEARANCE, CAT_APPEARANCE },
     { "display", "Display", "Screen resolution and effects", ICON_CP_DISPLAY, CAT_APPEARANCE },
     { "effects", "Visual Effects", "Animations, 3D and GPU acceleration", ICON_CP_DISPLAY, CAT_APPEARANCE },
@@ -475,43 +475,26 @@ static void page_personalization(window_t *w, cp_t *c, int ox, int oy) {
         }
     }
 }
-/* Icon Styler: built-in icon sets (Aero, macOS, Windows XP), a user picture used
- * as the icon, and global hue/saturation controls applied to every icon. */
-static void custom_icon_cb(void *ctx, const char *path) {
-    char err[96];
-    if (!icon_custom_set_custom(path, err, sizeof err)) {
-        char m[220]; snprintf(m, sizeof m, "That picture cannot be used: %s", err);
-        msgbox("Custom icon", m, MBI_WARNING, MBX_OK, NULL, NULL);
-        return;
-    }
-    icon_style_set(ICONSTYLE_CUSTOM, icon_hue, icon_sat);
-    theme_generation++;
-    settings_save();
-    window_t *w = ctx; if (wm_alive(w)) w->dirty = true;
-    wm_redraw_all();
-}
+/* Icon Styler: built-in icon sets (Aero, macOS, Windows XP), per-icon custom
+ * pictures (in the Customize Icons window), and global hue/saturation. */
 static void page_icons(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
     c->icon_style = icon_style; c->icon_hue = icon_hue; c->icon_sat = icon_sat;
     oy -= c->scroll;
-    heading(s, ox + 20, oy + 16, "Change the icons on your computer", "Pick a built-in icon style or use your own picture, then adjust hue and saturation.");
+    heading(s, ox + 20, oy + 16, "Change the icons on your computer", "Pick a built-in icon style, give any icon its own picture, then adjust hue and saturation.");
     int y = oy + 82;
     int cw = s->w - ox - 40;
     draw_text(s, FONT_UI_BOLD, ox + 20, y, "Icon style", T.text);
     y += 24;
-    static const char *styles[] = { "Default (Aero)", "macOS Style", "Windows XP Style", "Custom Picture" };
+    static const char *styles[] = { "Default (Aero)", "macOS Style", "Windows XP Style" };
     int bx = ox + 24;
-    for (int i = 0; i < ICONSTYLE_COUNT; i++) {
+    for (int i = 0; i <= ICONSTYLE_XP; i++) {
         if (ui_radio(w, bx, y, styles[i], c->icon_style == i) && c->icon_style != i) {
-            if (i == ICONSTYLE_CUSTOM && !icon_custom_exists()) {
-                file_dialog("Choose an icon picture", USER_DOCS, false, NULL, custom_icon_cb, w);
-            } else {
-                c->icon_style = i;
-                icon_style_set(i, c->icon_hue, c->icon_sat);
-                theme_generation++;
-                settings_save();
-                wm_redraw_all();
-            }
+            c->icon_style = i;
+            icon_style_set(i, c->icon_hue, c->icon_sat);
+            theme_generation++;
+            settings_save();
+            wm_redraw_all();
         }
         bx += text_width(FONT_UI, styles[i]) + 34;
     }
@@ -531,16 +514,21 @@ static void page_icons(window_t *w, cp_t *c, int ox, int oy) {
         draw_icon(s, sample[i], 32, ix + 8, pv.y + 80);
     }
     int cx = pv.x + pv.w + 16;
-    if (ui_button(w, R(cx, y + 12, 150, 26), "Custom icon...")) file_dialog("Choose an icon picture", USER_DOCS, false, NULL, custom_icon_cb, w);
-    if (icon_custom_exists()) {
-        draw_text(s, FONT_SMALL, cx, y + 46, "Custom picture loaded.", W7_TEXT);
-        if (ui_link(w, cx, y + 64, FONT_UI, "Remove custom picture", W7_LINK)) {
-            icon_custom_remove();
-            if (icon_style == ICONSTYLE_CUSTOM) icon_style_set(ICONSTYLE_AERO, icon_hue, icon_sat);
-            if (c->icon_style == ICONSTYLE_CUSTOM) c->icon_style = ICONSTYLE_AERO;
+    if (ui_button(w, R(cx, y + 12, 170, 26), "Customize icons...")) icon_customizer_open();
+    int nc = icon_custom_count();
+    if (nc > 0) {
+        char cb[64];
+        snprintf(cb, sizeof cb, "%d custom icon picture%s.", nc, nc == 1 ? "" : "s");
+        draw_text(s, FONT_SMALL, cx, y + 46, cb, W7_TEXT);
+        if (ui_link(w, cx, y + 64, FONT_UI, "Reset all custom pictures", W7_LINK)) {
+            icon_custom_remove_all();
             theme_generation++; settings_save(); wm_redraw_all();
+            w->dirty = true;
         }
-    } else draw_text(s, FONT_SMALL, cx, y + 46, "Pick any picture (PNG, JPG, ...)", T.gray_text);
+    } else {
+        draw_text(s, FONT_SMALL, cx, y + 46, "Give any icon its own picture.", W7_TEXT);
+        draw_text(s, FONT_SMALL, cx, y + 62, "PNG, JPG, GIF or BMP", T.gray_text);
+    }
     y += 136;
     int hw = MIN(cw, 560);
     draw_text(s, FONT_UI_BOLD, ox + 20, y, "Icon hue", T.text);
