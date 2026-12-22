@@ -2027,11 +2027,20 @@ device manager's job is to say what the computer has and which driver runs it.
     or the icon picture. A copy is kept in `C:\WRLD\Custom`, so the choice survives the
     original file moving; the wallpaper is saved in `wrld.ini` by name.
   - **Icon Styler (Appearance):** choose **Default (Aero)**, **macOS Style** (glossy 3D icons
-    with blue Mac OS X-style folders) or **Windows XP Style** (saturated Luna-style icons with
-    bold outlines and gloss), or load any picture as the custom icon. **Icon hue** (0-359
-    degrees) and **Icon saturation** recolour every icon live, and the choices are saved in
-    `wrld.ini`. The macOS and Windows XP atlases are generated from the icon artwork by
-    `tools/gen_icon_styles.py` into `assets/icons-mac.bin` and `assets/icons-xp.bin`.
+    with blue Mac OS X-style folders, silver accents and galaxy screens) or **Windows XP Style**
+    (slightly cartoonish early-2000s XP icon-pack look: light-yellow folders, light sky-blue
+    papers, shiny light-purple discs, deep-purple symbols, a sky-blue recycle bin with a green
+    recycling symbol, soft gradients, thin coloured outlines and a subtle lavender tint), or
+    load any picture as the custom icon. **Icon hue** (0-359 degrees) and **Icon saturation**
+    recolour every icon live, and the choices are saved in `wrld.ini`. Both styles are fresh
+    artwork generated from scratch from the descriptions in
+    `tools/icon_manifest.py` (prompts printed by `tools/icon_prompts.py`). The 512 px masters
+    live in `assets/icon-art/`; `tools/gen_icon_styles.py` keys out the flat magenta chroma
+    background, crops and normalises each icon, and packs `assets/icons-mac.bin` and
+    `assets/icons-xp.bin` (plus previews). Start-orb, Explorer and shell-folder emblems use
+    the WRLD globe-and-orbit logo (no third-party logos), and the four legacy account-photo
+    icon slots remain in the 103-entry atlas layout for index compatibility but are blank
+    (account pictures come from `C:\WRLD\Avatars`).
 - **Branding:** a **globe logo** projected from a hand-drawn world map (`tools/globe.py`). It
   spins on the boot screen and is used for the Start button, About and Setup.
 - **Window manager:**

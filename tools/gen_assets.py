@@ -990,10 +990,18 @@ def icon_art(name, fn):
             return aero_icon(path), True
     return fn(), False
 
+# Legacy account-photo slots kept in the atlas layout for index compatibility
+# but left empty: account pictures live in C:\WRLD\Avatars.
+REMOVED_ICONS = {"user_flower", "user_planet", "user_fish", "user_mountain"}
+
 def gen_icons():
     out = bytearray(struct.pack("<II", len(ICONS), len(SIZES)))
     for name, fn in ICONS:
-        img, generated = icon_art(name, fn)
+        if name in REMOVED_ICONS:
+            img = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+            generated = True
+        else:
+            img, generated = icon_art(name, fn)
         if not generated and not name.startswith("user_") and name not in ("start_logo",):
             img = shadow(img, 70)
         for s in SIZES:
@@ -1008,6 +1016,8 @@ def gen_icons():
     # preview sheet
     sheet = Image.new("RGBA", (len(ICONS) * 52, 104), (236, 233, 216, 255))
     for k, (name, fn) in enumerate(ICONS):
+        if name in REMOVED_ICONS:
+            continue
         img, _ = icon_art(name, fn)
         sheet.alpha_composite(img.resize((48, 48), Image.LANCZOS), (k * 52, 2))
         sheet.alpha_composite(img.resize((32, 32), Image.LANCZOS), (k * 52 + 8, 54))
