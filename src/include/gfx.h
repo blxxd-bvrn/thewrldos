@@ -40,6 +40,7 @@ static inline bool pt_in(rect_t r, int x, int y) { return x >= r.x && y >= r.y &
 rect_t rect_intersect(rect_t a, rect_t b);
 
 void gfx_init(void);
+void gfx_cache_clear(void);              /* drop glyph/shape/blur caches (shell restart) */
 void canvas_init(canvas_t *c, uint32_t *px, int w, int h);
 canvas_t *canvas_new(int w, int h);
 void canvas_free(canvas_t *c);

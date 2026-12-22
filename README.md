@@ -2173,7 +2173,11 @@ device manager's job is to say what the computer has and which driver runs it.
   - 16 pages: Personalization, Display, Taskbar, Date and Time, System, Device Manager,
     Network, Mouse, Keyboard, Sound, Programs and Features, Default Programs, User Accounts,
     Fonts, Ease of Access.
-- **Task Manager:** applications, processes, CPU/memory graphs.
+- **Task Manager:** applications, processes, CPU/memory graphs. Restarting
+  `shellmanager.exe` from the Processes tab (**Restart** or **End Process**) frees the shell's
+  runtime caches (avatar thumbnails, sidebar/start-menu buffers, glyph/shape caches and app
+  preview caches) and lets `shellwatch` start a fresh shell task, so its memory returns to the
+  starting baseline.
 - **The WRLD Browser** (see above).
 - **THE WRLD Media Player** (`mediaplayer.c`, `mpviz.c`): after the player that came with
   Windows XP.

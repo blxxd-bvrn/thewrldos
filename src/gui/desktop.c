@@ -2485,7 +2485,35 @@ void shell_init(void) {
     shell_wallpaper_changed();
     desktop_refresh();
 }
+/* Free the caches the shell builds while it runs (avatar thumbnails, sidebar
+ * render/drag buffers, start-menu underlay, glyph/shape caches and app preview
+ * caches). The active wallpaper and font faces are baseline caches created at
+ * boot and stay resident, so a fresh shell starts with its original memory. */
+void desktop_cache_clear(void) {
+    for (int i = 0; i < (int)ARRAY_LEN(avatar_cache); i++)
+        if (avatar_cache[i]) { canvas_free(avatar_cache[i]); avatar_cache[i] = NULL; }
+    if (side_canvas) { canvas_free(side_canvas); side_canvas = NULL; }
+    if (side_under) { canvas_free(side_under); side_under = NULL; }
+    if (side_bg_cache) { canvas_free(side_bg_cache); side_bg_cache = NULL; }
+    side_bg_valid = false;
+    for (int t = 0; t < ST_N; t++) {
+        if (side_tile_img[t]) { canvas_free(side_tile_img[t]); side_tile_img[t] = NULL; }
+        side_tile_img_ok[t] = false;
+        side_ty[t] = -1;
+    }
+    side_drag.pending = side_drag.active = side_drag.settling = false;
+    if (sm_under) { canvas_free(sm_under); sm_under = NULL; }
+    side_res_n = 0; side_last_query[0] = 0; side_memo_gen = 0xFFFFFFFF;
+}
+void shell_cache_clear(void) {
+    desktop_cache_clear();
+    gfx_cache_clear();
+    cp_cache_clear();
+    search_cache_clear();
+    screens_cache_clear();
+}
 void shell_reset(void) {
+    shell_cache_clear();
     startmenu_open = false; ap_close();
     sm_hot = -1;
     side_hot = -1;

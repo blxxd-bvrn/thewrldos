@@ -86,8 +86,12 @@ void wm_init(void);
 void wm_run(void);                  /* main GUI loop (never returns) */
 void shellmanager_start(void);      /* start the desktop shell as its own task */
 void shellmanager_restart(void);    /* soft restart request, handled by wm_run */
+void shellmanager_full_restart(void); /* end the shell task; shellwatch starts a fresh one */
 void wm_recover_shell(void);        /* close windows and reset the shell state */
-void shell_reset(void);             /* reset Start menu/sidebar transient state */
+void shell_reset(void);             /* clear caches and reset Start menu/sidebar state */
+void shell_cache_clear(void);       /* free the shell's runtime caches */
+void desktop_cache_clear(void);
+void screens_cache_clear(void);
 window_t *wm_create(const char *title, int x, int y, int cw, int ch, int flags);  /* client size */
 void wm_destroy(window_t *w);
 void wm_close(window_t *w);         /* asks close callback */

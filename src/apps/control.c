@@ -296,6 +296,15 @@ void cp_theme_thumb(canvas_t *s, int x, int y, int id, int hue, bool sel) {
 }
 /* the background thumbnails, and "Custom desktop...": any picture file as the background */
 static canvas_t *wall_thumbs[12];
+void cp_cache_clear(void) {
+    for (int i = 0; i < THUMB_CACHE; i++) {
+        if (thumb_cache[i].c) canvas_free(thumb_cache[i].c);
+        if (big_cache[i].c) canvas_free(big_cache[i].c);
+        memset(&thumb_cache[i], 0, sizeof thumb_cache[i]);
+        memset(&big_cache[i], 0, sizeof big_cache[i]);
+    }
+    for (int i = 0; i < 12; i++) if (wall_thumbs[i]) { canvas_free(wall_thumbs[i]); wall_thumbs[i] = NULL; }
+}
 typedef void (*fdlg_cb_t)(void *ctx, const char *path);
 void file_dialog(const char *title, const char *initial, bool save, const char *ext, fdlg_cb_t cb, void *ctx);
 static void custom_wall_cb(void *ctx, const char *path) {

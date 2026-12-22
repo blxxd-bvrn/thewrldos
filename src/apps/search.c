@@ -161,6 +161,11 @@ static const uint32_t C_TITLE = 0xFF0F3A78, C_LINK = 0xFF2A5DB0, C_TEXT = 0xFF20
  * that size until the window changes; the drawn sky below stands in if the file is missing */
 #define SEARCH_BG "C:\\WRLD\\Search\\Background.jpg"
 static canvas_t *bg_src, *bg_fit; static bool bg_tried;
+void search_cache_clear(void) {
+    if (bg_src) { canvas_free(bg_src); bg_src = NULL; }
+    if (bg_fit) { canvas_free(bg_fit); bg_fit = NULL; }
+    bg_tried = false;
+}
 static bool picture(canvas_t *c, rect_t r) {
     if (!bg_tried) {
         bg_tried = true;

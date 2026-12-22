@@ -1374,14 +1374,24 @@ int draw_wordmark(canvas_t *c, int x, int y, int st, uint32_t col) { if (!c) ret
 /* ---------------- blur (used for glass) ----------------
  * Box blur of a rectangle. Reads pixels up to `rad` outside the rectangle (so
  * strips blur smoothly into their surroundings) but only writes inside it. */
+static uint32_t *blur_tmp; static int blur_cap;
+void gfx_cache_clear(void)
+{
+    for (int i = 0; i < GLYPH_CACHE; i++) {
+        if (gcache[i].cov) kfree(gcache[i].cov);
+        memset(&gcache[i], 0, sizeof gcache[i]);
+    }
+    shape_cache_clear();
+    if (blur_tmp) { kfree(blur_tmp); blur_tmp = NULL; blur_cap = 0; }
+}
 void blur_rect(canvas_t *c, int x, int y, int w, int h, int rad) { if (!c) return;
     rect_t cl = c->clip;
     int x0 = MAX(x, cl.x), y0 = MAX(y, cl.y), x1 = MIN(x + w, cl.x + cl.w), y1 = MIN(y + h, cl.y + cl.h);
     if (rad <= 0 || x1 <= x0 || y1 <= y0) return;
     w = x1 - x0; h = y1 - y0;
     int ey0 = MAX(0, y0 - rad), ey1 = MIN(c->h, y1 + rad), eh = ey1 - ey0;
-    static uint32_t *tmp; static int cap;
-    if (w * eh > cap) { kfree(tmp); cap = w * eh; tmp = kmalloc(cap * 4); }
+    uint32_t *tmp = blur_tmp; int cap = blur_cap;
+    if (w * eh > cap) { kfree(tmp); cap = w * eh; tmp = kmalloc(cap * 4); blur_tmp = tmp; blur_cap = cap; }
     /* horizontal pass into tmp (rows ey0..ey1, columns x0..x1) */
     for (int yy = ey0; yy < ey1; yy++) {
         const uint32_t *row = c->px + yy * c->stride;

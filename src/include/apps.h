@@ -35,6 +35,8 @@ void webkit_request_line(const char *line);     /* send a command/address to the
 void browser_classic_open(const char *url);     /* the built-in engine */
 void cp_theme_thumb(canvas_t *s, int x, int y, int id, int hue, bool sel);
 canvas_t *cp_theme_preview(int id, int hue, int w, int h);   /* cached; owned by Control Panel */
+void cp_cache_clear(void);                                  /* free theme/wallpaper preview caches */
+void search_cache_clear(void);                              /* free WRLD Search background cache */
 void about_open(void);
 void snake_open(void);
 void minesweeper_open(void);

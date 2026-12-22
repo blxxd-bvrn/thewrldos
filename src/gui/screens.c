@@ -135,11 +135,15 @@ static void final_screen(const char *msg, bool reboot) {
 }
 static void shutdown_begin(bool reboot);
 void shell_power_action(void *restart) { shutdown_begin(restart != NULL); }
+static canvas_t *dialog_saved;
+void screens_cache_clear(void) {
+    if (dialog_saved) { canvas_free(dialog_saved); dialog_saved = NULL; }
+}
 static int dialog_loop(const char *title, int kind) {
     /* kind 0: turn off (3 options), 1: log off (2 options). Returns option index or -1 */
-    static canvas_t *saved;
-    if (saved && (saved->w != SCREEN_W || saved->h != SCREEN_H)) { canvas_free(saved); saved = NULL; }
-    if (!saved) saved = canvas_new(SCREEN_W, SCREEN_H);
+    canvas_t *saved = dialog_saved;
+    if (saved && (saved->w != SCREEN_W || saved->h != SCREEN_H)) { canvas_free(saved); saved = NULL; dialog_saved = NULL; }
+    if (!saved) { saved = canvas_new(SCREEN_W, SCREEN_H); dialog_saved = saved; }
     if (saved) {
         memcpy(saved->px, screen.px, SCREEN_W * SCREEN_H * 4);
         for (int k = 0; k < 6 && saved; k++) { memcpy(screen.px, saved->px, SCREEN_W * SCREEN_H * 4); for (int i = 0; i <= k; i++) {} desaturate_screen(); }

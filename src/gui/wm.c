@@ -1151,6 +1151,7 @@ void wm_recover_shell(void) {
     popup_close();
     pm.open = false;
     drag.mode = DRAG_NONE;
+    kfree(fdrag.paths); fdrag.paths = NULL; fdrag.count = 0;
     capture = NULL;
     hover_win = NULL;
     cap_hot.w = NULL;
@@ -1159,6 +1160,7 @@ void wm_recover_shell(void) {
     effects_suppressed = true;
     while (nwin > 0) wm_destroy(wins[nwin - 1]);
     effects_suppressed = false;
+    reap_windows();                       /* free the closed windows now, not a loop later */
     wm_need_redraw = true;
 }
 void shellmanager_restart(void) { klog("shellmanager: restart requested"); shell_restart_req = true; wm_need_redraw = true; }
@@ -1175,6 +1177,16 @@ static void shellmanager_entry(void *arg) {
     wm_run();
 }
 static int shell_pid;
+void shellmanager_full_restart(void) {
+    klog("shellmanager: full restart requested");
+    if (task_current() == gui_task) {
+        wm_recover_shell();               /* close/reap windows and effects now */
+        shell_cache_clear();              /* drop caches while the shell task is current */
+        task_exit(0);                     /* shellwatch starts a fresh shellmanager.exe */
+    } else if (shell_pid) {
+        task_kill(shell_pid);
+    }
+}
 static void shellwatch_entry(void *arg) {
     (void)arg;
     for (;;) {

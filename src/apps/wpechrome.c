@@ -188,9 +188,9 @@ void wrldchrome_init(window_t *w) {
     c->st.ntabs = 1; c->st.scroll_h = 1; c->st.scroll_vis = 1;
     c->st.dl_active = c->st.dl_asking = c->st.dl_done = c->st.dl_failed = 0;
     c->next = chrome_list; chrome_list = c;
-    static menu_t menus[ARRAY_LEN(wpe_menus)];
-    memcpy(menus, wpe_menus, sizeof menus);
-    w->menus = menus; w->nmenus = (int)ARRAY_LEN(menus);
+    /* reap_windows() frees w->menus with kfree, so give each window its own copy */
+    menu_t *menus = kmalloc(sizeof wpe_menus);
+    if (menus) { memcpy(menus, wpe_menus, sizeof wpe_menus); w->menus = menus; w->nmenus = (int)ARRAY_LEN(wpe_menus); }
     w->menu_cmd = chrome_menu_cmd;
     w->min_w = 480; w->min_h = 320;
     if (w->surf) wm_resize_client(w, w->surf->w, w->surf->h);
@@ -201,7 +201,12 @@ void wrldchrome_destroy(window_t *w) {
     wpe_chrome_t **pp = &chrome_list;
     while (*pp) {
         wpe_chrome_t *c = *pp;
-        if (c->w == w) { *pp = c->next; kfree(c); return; }
+        if (c->w == w) {
+            *pp = c->next;
+            if (popup_owner == c) popup_owner = NULL;
+            kfree(c);
+            return;
+        }
         pp = &c->next;
     }
 }

@@ -99,7 +99,16 @@ static void tm_paint(window_t *w) {
             snprintf(b, sizeof b, "%u K", k->mem_bytes / 1024); draw_text(c, FONT_UI, lr.x + hx[4], r.y + 3, b, col);
         }
         bool can = selt && selt->pid != 0;
-        if (ui_button_ex(w, R(body.x + body.w - 104, body.y + body.h - 36, 94, 24), "End Process", can, false) && can) { task_kill(selt->pid); t->sel = -1; }
+        bool shell_sel = selt && selt == gui_task;
+        if (ui_button_ex(w, R(body.x + body.w - 200, body.y + body.h - 36, 86, 24), "Restart", shell_sel, false) && shell_sel) {
+            shellmanager_full_restart();
+            return;
+        }
+        if (ui_button_ex(w, R(body.x + body.w - 104, body.y + body.h - 36, 94, 24), "End Process", can, false) && can) {
+            if (shell_sel) shellmanager_full_restart();
+            else { task_kill(selt->pid); t->sel = -1; }
+            return;
+        }
     } else {
         char b[64];
         int gw = (body.w - 40) / 4;
