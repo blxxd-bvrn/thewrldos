@@ -1372,42 +1372,16 @@ static void paint_start_globe(canvas_t *c, int cx, int cy, int size, bool hot, b
 }
 static void paint_start_button(canvas_t *c, bool hot, bool down) {
     int y = tb_y();
-    if (T.renderer == RENDER_SILVERX) {   /* Aqua orb: silver ring around a blue glass sphere */
+    if (T.renderer == RENDER_SILVERX) {   /* Aqua dock: the WRLD globe on its own, no ring around it */
         int cx = start_w() / 2, cy = y + T.taskbar_h / 2;
-        int r = T.taskbar_h / 2 - 4;
-        if (r < 8) r = 8;
-        int oy = down ? 1 : 0;
+        int sz = T.taskbar_h >= 34 ? 30 : 24;
         if (hot || down) {
-            int gr = r + 3;
+            int gr = sz / 2 + 5;
             for (int dy = -gr; dy <= gr; dy++) for (int dx = -gr; dx <= gr; dx++) {
                 int d2 = dx * dx + dy * dy; if (d2 > gr * gr) continue;
                 blend_pixel(c, cx + dx, cy + dy, down ? T.start_bot : T.start_hi, (down ? 130 : 95) * (gr * gr - d2) / (gr * gr));
             }
         }
-        /* outer polished silver ring with a dark outline */
-        fill_circle(c, cx, cy + oy, r, mix(T.tb_bot, BLACK, 150));
-        fill_circle(c, cx, cy + oy, r - 1, hot ? lighten(T.tb_mid, 30) : T.tb_mid);
-        fill_circle(c, cx, cy + oy - 1, r - 2, hot ? lighten(T.tb_hi, 45) : lighten(T.tb_hi, 15));
-        /* inner blue glass sphere */
-        uint32_t shi = hot ? lighten(T.start_hi, 40) : T.start_hi;
-        uint32_t stop = down ? darken(T.start_top, 35) : hot ? lighten(T.start_top, 25) : T.start_top;
-        uint32_t sbot = down ? darken(T.start_bot, 40) : hot ? lighten(T.start_bot, 18) : T.start_bot;
-        int ir = r - 3; if (ir < 4) ir = 4;
-        fill_circle(c, cx, cy + oy, ir, mix(sbot, BLACK, 80));
-        int sr = ir - 1; if (sr < 2) sr = 2;
-        int sy = cy + oy;
-        fill_circle(c, cx, sy, sr, sbot);
-        fill_circle(c, cx, sy - sr / 6, sr - sr / 6, mix(sbot, stop, 140));
-        fill_circle(c, cx, sy - sr / 3, sr - sr / 3, stop);
-        fill_circle(c, cx, sy - sr / 2, sr - sr / 2, mix(stop, shi, 150));
-        /* soft white specular highlight near the upper left */
-        int hr = sr / 4; if (hr < 1) hr = 1;
-        int hx = cx - sr / 3, hy = sy - sr / 2;
-        for (int dy = -hr; dy <= hr; dy++) for (int dx = -hr * 2; dx <= hr * 2; dx++) {
-            int d = dx * dx + 4 * dy * dy, lim = 4 * hr * hr;
-            if (d < lim) blend_pixel(c, hx + dx, hy + dy, WHITE, 70 + 140 * (lim - d) / lim);
-        }
-        int sz = r >= 17 ? 26 : 24;
         draw_icon(c, ICON_LOGO, sz, cx - sz / 2, cy - sz / 2 + (down ? 1 : 0));
         return;
     }
