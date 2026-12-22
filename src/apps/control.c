@@ -384,7 +384,7 @@ static void page_personalization(window_t *w, cp_t *c, int ox, int oy) {
     draw_text(s, FONT_UI, ox + 110, y, hb, W7_TEXT);
     theme_t base;
     { int s0 = theme_sat, l0 = theme_light; theme_sat = theme_light = 0; theme_compute(theme_id, 0, &base); theme_sat = s0; theme_light = l0; }
-    uint32_t basec = base.renderer == RENDER_AERO || base.renderer == RENDER_PLEX ? base.glass : base.classic ? base.title_top : base.title_mid;
+    uint32_t basec = base.renderer == RENDER_AERO || base.renderer == RENDER_PLEX || base.renderer == RENDER_SILVERX ? base.glass : base.classic ? base.title_top : base.title_mid;
     static const int presets[] = { 0, 30, 120, 160, 200, 280, 320 };
     static const char *pnames[] = { "Default", "Violet", "Rose", "Ruby", "Amber", "Emerald", "Teal" };
     int px0 = ox + 200;

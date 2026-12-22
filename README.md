@@ -25,7 +25,9 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
   disk list, confirmations before formatting and a progress page), after which every file and
   setting is saved to the disk.
 - Visual styles **Luna (Blue), Olive Green, Silver, Royale, WRLD Classic, Aero** (translucent
-  blurred glass), **Vista Aero**, **Plex** (Longhorn-style) and **Metro** (flat, Windows 8-style). Each one is a `.wrldstyle` text file you can edit
+  blurred glass), **Vista Aero**, **Plex** (Longhorn-style), **Metro** (flat, Windows 8-style) and
+  **Silver X** (Mac OS X Aqua-style: brushed silver title bars, traffic-light buttons on the left,
+  glossy blue controls and a dock-style taskbar). Each one is a `.wrldstyle` text file you can edit
   or copy, and each can be recoloured with **hue, saturation and lightness** sliders.
 - **Networking:** drivers for Intel (PRO/1000, e1000e, I217-I219, I210/I211/I350), Realtek
   (RTL8111/8168/8125/8126, RTL8139), AMD PCnet, VMware VMXNET3 and virtio-net cards, a TCP/IP stack
@@ -2047,7 +2049,9 @@ device manager's job is to say what the computer has and which driver runs it.
 - **Branding:** a **globe logo** projected from a hand-drawn world map (`tools/globe.py`). It
   spins on the boot screen and is used for the Start button, About and Setup.
 - **Window manager:**
-  - Luna title bars with rounded corners and caption buttons.
+  - Title bars with rounded corners and caption buttons, drawn by the active style (for example
+    Silver X's brushed silver title bars with red, yellow and green traffic-light buttons on the
+    left).
   - Move/resize, maximize/minimize, double-click title, system menu.
   - Menu bars, popup menus, modal dialogs.
   - Alt+Tab, Alt+F4, Win key, Ctrl+Shift+Esc.
@@ -2135,9 +2139,17 @@ device manager's job is to say what the computer has and which driver runs it.
   - **Plex:** after the Longhorn reference.
     - Glossy sky-blue title bars, bare caption glyphs, a blue taskbar.
     - Blue Start menu with round lock/power buttons.
+  - **Silver X:** a Mac OS X Aqua look (its own `silverx` renderer, suggested wallpaper Aurora sky).
+    - Brushed silver title bars with rounded top corners and centred dark titles, and red, yellow
+      and green traffic-light caption buttons on the left.
+    - Glossy Aqua blue buttons, checkboxes, radio buttons, scrollbars, progress bars and tabs.
+    - A frosted silver-blue dock-style taskbar with a circular Aqua WRLD globe Start button and
+      rounded glossy task buttons, and a light silver/glass two-column Start menu.
+    - The sidebar is a frosted silver-blue panel with dark text. It works with dark mode, the
+      hue/saturation/lightness sliders, previews, Setup and the `theme` shell command.
   - **Dark mode:** a checkbox in Personalization turns the shell, menus, dialog boxes and
     built-in app chrome dark with readable text. Luna Blue, Olive Green, Silver, Classic,
-    Aero and Plex keep their own accents, gradients and renderer; Aero retains transparency.
+    Aero, Plex and Silver X keep their own accents, gradients and renderer; Aero retains transparency.
     Explorer task panes, the All Programs flyout, file dialogs, Calculator, Paint tools,
     browser chrome and standard Win32 controls use the appropriate palette roles. Wallpapers,
     photos, web document colours and Paint's image pixels are not recoloured. The Media Player
@@ -2153,7 +2165,7 @@ device manager's job is to say what the computer has and which driver runs it.
   - **Hue (0–359°), saturation and lightness** sliders recolour any style; they are saved with
     your settings.
 - **`.wrldstyle` format:** plain INI text.
-  - `[Style]` holds `Name`, `Renderer` (luna, classic, aero, plex or metro), `Description`, a
+  - `[Style]` holds `Name`, `Renderer` (luna, classic, aero, plex, metro or silverx), `Description`, a
     suggested `Wallpaper`, and `Base` (inherit everything from another style).
   - It is followed by metrics (`title_h`, `border`, `taskbar_h`, …) and about 90 named colours.
   - Personalization's **Create a style...** writes a new file based on the current style and

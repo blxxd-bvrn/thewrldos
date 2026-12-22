@@ -417,6 +417,11 @@ static void side_colors(uint32_t *top, uint32_t *bot, uint32_t *text, uint32_t *
         *bot = T.renderer == RENDER_AERO ? HEX(0x1D2C28) : T.tb_mid;
         *text = WHITE; *dim = T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : HEX(0xD2E3F2);
         *hdr1 = T.title_top; *hdr2 = T.title_bot;
+    } else if (T.renderer == RENDER_SILVERX) {
+        /* Silver X: pale frosted silver-blue glass, like Plex but with dark ink. */
+        *top = T.tb_hi; *bot = T.tb_mid;
+        *text = T.sm_left_text; *dim = T.gray_text;
+        *hdr1 = T.title_top; *hdr2 = T.title_bot;
     } else {
         /* the taskbar's own Luna blue, so the panel belongs to the same
          * surface rather than reading as a dark slab */
@@ -513,7 +518,7 @@ static void side_tile_header(canvas_t *c, int x, int y, int w, int t, int bh) {
 }
 static void side_bar(canvas_t *c, int x, int y, int w, int pct, uint32_t col, const char *label) {
     uint32_t top, bot, text, dim, h1, h2; side_colors(&top, &bot, &text, &dim, &h1, &h2);
-    dim = T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : T.renderer == RENDER_PLEX ? HEX(0xD2E3F2) : mix(T.text, T.pane_body, 70);
+    dim = T.renderer == RENDER_SILVERX ? T.gray_text : T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : T.renderer == RENDER_PLEX ? HEX(0xD2E3F2) : mix(T.text, T.pane_body, 70);
     draw_text(c, FONT_SMALL, x, y, label, dim);
     int by = y + 12;
     fill_round_rect(c, x, by, w, 5, 2, T.renderer == RENDER_AERO ? mix(bot, BLACK, 60) : T.face_dark);
@@ -707,8 +712,8 @@ static void side_paint_tile(canvas_t *c, int t, int ix, int by, int iw) {
     int bh = side_body_h(t);
     side_tile_header(c, ix, by, iw, t, bh);
     int bx = ix + 2, bw = iw - 4, yy = by + SIDE_TILE_HEAD;
-    uint32_t body_text = T.renderer == RENDER_AERO || T.renderer == RENDER_PLEX ? WHITE : T.text;
-    uint32_t body_dim = T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : T.renderer == RENDER_PLEX ? HEX(0xD2E3F2) : mix(T.text, T.pane_body, 70);
+    uint32_t body_text = T.renderer == RENDER_SILVERX ? T.sm_left_text : T.renderer == RENDER_AERO || T.renderer == RENDER_PLEX ? WHITE : T.text;
+    uint32_t body_dim = T.renderer == RENDER_SILVERX ? T.gray_text : T.renderer == RENDER_AERO ? HEX(0xD4E0DA) : T.renderer == RENDER_PLEX ? HEX(0xD2E3F2) : mix(T.text, T.pane_body, 70);
     text = body_text; dim = body_dim;
     if (t == ST_CLOCK) {
         rtc_time_t now; rtc_now(&now);
@@ -841,6 +846,14 @@ static void side_paint_background(canvas_t *c, int h) {
         vline(c, x, 0, h, mix(bot, BLACK, 45));
         vline(c, x + 1, 0, h, mix(top, WHITE, 80));
         blend_rect(c, x + 2, 0, 1, h, WHITE, 60);
+    } else if (T.renderer == RENDER_SILVERX) {
+        /* Silver X: glossy frosted silver-blue glass panel. */
+        gradient_v3(c, x, 0, SIDE_W, h, top, top, bot, h * 3 / 4);
+        blend_rect(c, x, 0, SIDE_W, h / 3, WHITE, 16);
+        blend_rect(c, x, 0, SIDE_W, 22, WHITE, 14);
+        vline(c, x, 0, h, mix(bot, BLACK, 55));
+        vline(c, x + 1, 0, h, mix(top, WHITE, 90));
+        blend_rect(c, x + 2, 0, 1, h, WHITE, 80);
     } else {
         gradient_v3(c, x, 0, SIDE_W, h, top, top, bot, h * 3 / 4);
         vline(c, x, 0, h, T.sm_accent); blend_rect(c, x + 1, 0, 1, h, WHITE, 45);
@@ -1235,7 +1248,7 @@ void desktop_mouse(int type, int x, int y, int btn) {
 #define START_W_LUNA 99
 #define START_W_CLASSIC 56
 #define TASK_BTN_W 160           /* the width a task button keeps while there is room */
-static int start_w(void) { return T.classic ? START_W_CLASSIC : T.renderer == RENDER_AERO ? T.taskbar_h + 8 : T.renderer == RENDER_METRO ? T.taskbar_h + 8 : T.renderer == RENDER_PLEX ? 70 : START_W_LUNA; }
+static int start_w(void) { return T.classic ? START_W_CLASSIC : T.renderer == RENDER_AERO || T.renderer == RENDER_SILVERX ? T.taskbar_h + 8 : T.renderer == RENDER_METRO ? T.taskbar_h + 8 : T.renderer == RENDER_PLEX ? 70 : START_W_LUNA; }
 static void fmt_clock(char *b, int n);
 static int tray_clock_w(void) {
     if (!show_clock) return 0;
@@ -1359,6 +1372,45 @@ static void paint_start_globe(canvas_t *c, int cx, int cy, int size, bool hot, b
 }
 static void paint_start_button(canvas_t *c, bool hot, bool down) {
     int y = tb_y();
+    if (T.renderer == RENDER_SILVERX) {   /* Aqua orb: silver ring around a blue glass sphere */
+        int cx = start_w() / 2, cy = y + T.taskbar_h / 2;
+        int r = T.taskbar_h / 2 - 4;
+        if (r < 8) r = 8;
+        int oy = down ? 1 : 0;
+        if (hot || down) {
+            int gr = r + 3;
+            for (int dy = -gr; dy <= gr; dy++) for (int dx = -gr; dx <= gr; dx++) {
+                int d2 = dx * dx + dy * dy; if (d2 > gr * gr) continue;
+                blend_pixel(c, cx + dx, cy + dy, down ? T.start_bot : T.start_hi, (down ? 130 : 95) * (gr * gr - d2) / (gr * gr));
+            }
+        }
+        /* outer polished silver ring with a dark outline */
+        fill_circle(c, cx, cy + oy, r, mix(T.tb_bot, BLACK, 150));
+        fill_circle(c, cx, cy + oy, r - 1, hot ? lighten(T.tb_mid, 30) : T.tb_mid);
+        fill_circle(c, cx, cy + oy - 1, r - 2, hot ? lighten(T.tb_hi, 45) : lighten(T.tb_hi, 15));
+        /* inner blue glass sphere */
+        uint32_t shi = hot ? lighten(T.start_hi, 40) : T.start_hi;
+        uint32_t stop = down ? darken(T.start_top, 35) : hot ? lighten(T.start_top, 25) : T.start_top;
+        uint32_t sbot = down ? darken(T.start_bot, 40) : hot ? lighten(T.start_bot, 18) : T.start_bot;
+        int ir = r - 3; if (ir < 4) ir = 4;
+        fill_circle(c, cx, cy + oy, ir, mix(sbot, BLACK, 80));
+        int sr = ir - 1; if (sr < 2) sr = 2;
+        int sy = cy + oy;
+        fill_circle(c, cx, sy, sr, sbot);
+        fill_circle(c, cx, sy - sr / 6, sr - sr / 6, mix(sbot, stop, 140));
+        fill_circle(c, cx, sy - sr / 3, sr - sr / 3, stop);
+        fill_circle(c, cx, sy - sr / 2, sr - sr / 2, mix(stop, shi, 150));
+        /* soft white specular highlight near the upper left */
+        int hr = sr / 4; if (hr < 1) hr = 1;
+        int hx = cx - sr / 3, hy = sy - sr / 2;
+        for (int dy = -hr; dy <= hr; dy++) for (int dx = -hr * 2; dx <= hr * 2; dx++) {
+            int d = dx * dx + 4 * dy * dy, lim = 4 * hr * hr;
+            if (d < lim) blend_pixel(c, hx + dx, hy + dy, WHITE, 70 + 140 * (lim - d) / lim);
+        }
+        int sz = r >= 17 ? 26 : 24;
+        draw_icon(c, ICON_LOGO, sz, cx - sz / 2, cy - sz / 2 + (down ? 1 : 0));
+        return;
+    }
     if (T.renderer == RENDER_AERO) { int sz = T.taskbar_h >= 56 ? 48 : 32; paint_start_globe(c, start_w() / 2, y + T.taskbar_h / 2, sz, hot, down); return; }
     if (T.renderer == RENDER_PLEX) {   /* Longhorn: a plain globe + "start", highlighted on hover */
         rect_t r = R(2, y + 3, start_w() - 6, T.taskbar_h - 6);
@@ -1427,6 +1479,7 @@ static void paint_start_button(canvas_t *c, bool hot, bool down) {
 void taskbar_paint(canvas_t *c) {
     int y = tb_y(), h = T.taskbar_h;
     bool aero = T.renderer == RENDER_AERO, plex = T.renderer == RENDER_PLEX, metro = T.renderer == RENDER_METRO;
+    bool silverx = T.renderer == RENDER_SILVERX;
     if (metro) {
         fill_rect(c, 0, y, SCREEN_W, h, T.tb_top);
         hline(c, 0, y, SCREEN_W, T.tray_border);
@@ -1441,6 +1494,19 @@ void taskbar_paint(canvas_t *c) {
         gradient_v3(c, 0, y, SCREEN_W, h, T.tb_hi, T.tb_top, T.tb_bot, 3);
         for (int j = 1; j < h / 2; j++) blend_rect(c, 0, y + j, SCREEN_W, 1, WHITE, 50 - j * 100 / h);
         hline(c, 0, y, SCREEN_W, T.tray_border); blend_rect(c, 0, y + 1, SCREEN_W, 1, WHITE, 120);
+    } else if (silverx) {
+        /* glossy Aqua dock-style frosted silver-blue bar */
+        gradient_v3(c, 0, y, SCREEN_W, h, T.tb_hi, T.tb_top, T.tb_mid, 3);
+        int shade_from = h * 2 / 3;
+        for (int j = shade_from; j < h; j++) {
+            int a = (j - shade_from) * 180 / MAX(1, h - shade_from - 1);
+            blend_rect(c, 0, y + j, SCREEN_W, 1, T.tb_bot, a);
+        }
+        for (int j = 1; j < h / 2; j++) blend_rect(c, 0, y + j, SCREEN_W, 1, WHITE, 70 - j * 140 / MAX(1, h));
+        hline(c, 0, y, SCREEN_W, T.tray_border);
+        blend_rect(c, 0, y + 1, SCREEN_W, 1, WHITE, 150);
+        blend_rect(c, 0, y + h - 2, SCREEN_W, 1, BLACK, 30);
+        blend_rect(c, 0, y + h - 1, SCREEN_W, 1, BLACK, 80);
     } else {
         gradient_v3(c, 0, y, SCREEN_W, h, T.tb_hi, T.tb_top, T.tb_bot, 4);
         hline(c, 0, y, SCREEN_W, darken(T.tb_top, 60));
@@ -1451,6 +1517,7 @@ void taskbar_paint(canvas_t *c) {
     int qx = ql_x();
     if (T.classic) { vline(c, qx - 3, y + 4, h - 6, T.face_dark); vline(c, qx - 2, y + 4, h - 6, T.face_light); }
     else if (plex) { vline(c, qx - 3, y + 5, h - 9, T.tray_border); blend_rect(c, qx - 2, y + 5, 1, h - 9, WHITE, 110); }
+    else if (silverx) { vline(c, qx - 3, y + 6, h - 12, T.tray_border); blend_rect(c, qx - 2, y + 6, 1, h - 12, WHITE, 170); }
     else if (!aero && !metro) { vline(c, qx - 3, y + 3, h - 5, darken(T.tb_top, 50)); vline(c, qx - 2, y + 3, h - 5, lighten(T.tb_top, 60)); }
     for (int i = 0; i < QL_N; i++) {
         rect_t r = R(qx + i * 24, y + (h - 22) / 2, 22, 22);
@@ -1498,6 +1565,31 @@ void taskbar_paint(canvas_t *c) {
             draw_icon(c, w->icon >= 0 ? w->icon : ICON_EXE, 16, r.x + 6, r.y + (r.h - 16) / 2);
             draw_text_ellipsis(c, FONT_UI, r.x + 27, r.y + (r.h - 14) / 2 + 1, r.w - 33, w->title, BLACK);
             draw_text_ellipsis(c, FONT_UI, r.x + 26, r.y + (r.h - 14) / 2, r.w - 32, w->title, T.tbtn_text);
+        } else if (silverx) {   /* glossy rounded Aqua pills */
+            uint32_t top, bot, bd;
+            if (act) {
+                top = hot ? lighten(T.tbtn_act_top, 10) : T.tbtn_act_top;
+                bot = hot ? lighten(T.tbtn_act_bot, 12) : T.tbtn_act_bot;
+                bd = T.tbtn_border;
+            } else if (hot) {
+                top = lighten(T.tbtn_hot, 50);
+                bot = lighten(T.tbtn_hot, 8);
+                bd = mix(T.tbtn_border, T.btn_focus, 90);
+            } else {
+                top = T.tbtn_top; bot = T.tbtn_bot;
+                bd = mix(T.tbtn_border, T.tb_hi, 90);
+            }
+            fill_round_rect(c, r.x, r.y, r.w, r.h, 6, bd);
+            gradient_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 5, top, bot);
+            fill_round_rect_blend(c, r.x + 2, r.y + 2, r.w - 4, (r.h - 4) / 2, 4, WHITE, act ? 110 : 85);
+            if (act) {
+                int aw = r.w - 16;
+                if (aw > 0) fill_round_rect(c, r.x + 8, r.y + r.h - 4, aw, 2, 1, hot ? T.btn_focus : T.select);
+            }
+            if (r.w >= 24) {
+                draw_icon(c, w->icon >= 0 ? w->icon : ICON_EXE, 16, r.x + 6, r.y + (r.h - 16) / 2);
+                if (r.w > 34) draw_text_ellipsis(c, act ? FONT_UI_BOLD : FONT_UI, r.x + 26, r.y + (r.h - 14) / 2, r.w - 32, w->title, T.tbtn_text);
+            }
         } else {
             uint32_t top = act ? T.tbtn_act_top : T.tbtn_top, bot = act ? T.tbtn_act_bot : T.tbtn_bot;
             if (hot && !act) { top = lighten(top, 30); bot = lighten(bot, 30); }
@@ -1518,6 +1610,10 @@ void taskbar_paint(canvas_t *c) {
     } else if (metro) {
     } else if (aero || plex) {
         blend_rect(c, tx, y + 4, 1, h - 8, plex ? T.tray_border : BLACK, plex ? 255 : 90); blend_rect(c, tx + 1, y + 4, 1, h - 8, WHITE, plex ? 200 : 50);
+    } else if (silverx) {
+        blend_rect(c, tx + 2, y + 1, tw - 2, h - 1, T.tray_top, 45);
+        vline(c, tx, y + 5, h - 10, T.tray_border);
+        blend_rect(c, tx + 1, y + 5, 1, h - 10, WHITE, 170);
     } else {
         gradient_v3(c, tx, y + 1, tw, h - 1, T.tray_hi, T.tray_top, T.tray_bot, 4);
         vline(c, tx, y + 1, h - 1, T.tray_border); vline(c, tx + 1, y + 1, h - 1, lighten(T.tray_hi, 80));
@@ -2005,7 +2101,8 @@ static void paint_startmenu_body(canvas_t *c) {
     }
     /* Luna two-column menu (Aero: the same layout on glass) */
     bool aero = T.renderer == RENDER_AERO, flat = T.renderer == RENDER_METRO;
-    int corner = flat ? 0 : 7;
+    bool silverx = T.renderer == RENDER_SILVERX;
+    int corner = flat ? 0 : silverx ? 11 : 7;
     blend_rect(c, m.x + m.w, m.y + 6, 3, m.h - 6, BLACK, 60);
     if (aero) {
         draw_glass(c, m.x, m.y, m.w, m.h, T.sm_head_bot, 200, 8);
@@ -2013,12 +2110,19 @@ static void paint_startmenu_body(canvas_t *c) {
         draw_rect(c, m.x, m.y, m.w, m.h, T.sm_border);
         blend_rect(c, m.x + 1, m.y + 1, m.w - 2, 1, WHITE, 120);
     } else if (flat) fill_rect(c, m.x, m.y, m.w, m.h, T.sm_border);
+    else if (silverx) fill_round_rect(c, m.x, m.y, m.w, m.h, 11, T.sm_border);
     else fill_round_rect(c, m.x, m.y, m.w, m.h, 7, T.sm_border);
     /* header */
     for (int j = 0; j < SM_HEAD && !aero; j++) {
         int in = 0, rr = corner; if (j < rr) { int dy = rr - j, dx = 0; while ((dx + 1) * (dx + 1) + dy * dy <= rr * rr) dx++; in = rr - dx; }
         uint32_t col = flat ? T.sm_head_top : j < 6 ? mix(lighten(T.sm_head_top, 80), T.sm_head_top, j * 42) : mix(T.sm_head_top, T.sm_head_bot, (j - 6) * 255 / (SM_HEAD - 6));
         hline(c, m.x + in + 1, m.y + j + 1, m.w - 2 * in - 2, col);
+    }
+    if (silverx) {   /* glassy white gloss band and subtle light inner border */
+        fill_round_rect_blend(c, m.x + 3, m.y + 2, m.w - 6, SM_HEAD / 2, 6, WHITE, 36);
+        blend_rect(c, m.x + 13, m.y + 1, m.w - 26, 1, WHITE, 170);
+        blend_rect(c, m.x + 1, m.y + 12, 1, m.h - 24, WHITE, 80);
+        blend_rect(c, m.x + m.w - 2, m.y + 12, 1, m.h - 24, WHITE, 80);
     }
     int px = m.x + 8, py = m.y + 8;
     fill_round_rect(c, px - 2, py - 2, 52, 52, 4, WHITE);
@@ -2043,6 +2147,15 @@ static void paint_startmenu_body(canvas_t *c) {
         gradient_v(c, m.x + 1, by, 190, bh, T.sm_left, darken(T.sm_left, 40));
         gradient_v(c, m.x + 191, by, m.w - 192, bh, lighten(T.sm_right, 60), darken(T.sm_right, 30));
         vline(c, m.x + 191, by, bh, T.sm_right_line);
+    } else if (silverx) {
+        gradient_v(c, m.x + 1, by, 190, bh, T.sm_left, mix(T.sm_left, T.tb_hi, 110));
+        gradient_v(c, m.x + 191, by, m.w - 192, bh, lighten(T.sm_right, 40), darken(T.sm_right, 20));
+        vline(c, m.x + 191, by, bh, T.sm_right_line);
+        int gh = MIN(18, bh);
+        if (gh > 0) {
+            blend_rect(c, m.x + 1, by, 190, gh, WHITE, 42);
+            if (m.w - 193 > 0) blend_rect(c, m.x + 192, by, m.w - 193, gh, WHITE, 26);
+        }
     } else {
         fill_rect(c, m.x + 1, by, 190, bh, T.sm_left);
         fill_rect(c, m.x + 191, by, m.w - 192, bh, T.sm_right);
@@ -2100,7 +2213,15 @@ static void paint_startmenu_body(canvas_t *c) {
     }
     for (int k = 0; k < 2 && T.renderer != RENDER_PLEX; k++) {
         rect_t r = sm_item_rect(400 + k);
-        if (sm_hot == 400 + k) { blend_rect(c, r.x, r.y, r.w, r.h, WHITE, 50); draw_rect(c, r.x, r.y, r.w, r.h, lighten(T.sm_foot_top, 100)); }
+        if (sm_hot == 400 + k) {
+            if (silverx) {
+                fill_round_rect_blend(c, r.x, r.y, r.w, r.h, 6, T.select, 55);
+                fill_round_rect_blend(c, r.x + 1, r.y + 1, r.w - 2, r.h / 2, 5, WHITE, 90);
+            } else {
+                blend_rect(c, r.x, r.y, r.w, r.h, WHITE, 50);
+                draw_rect(c, r.x, r.y, r.w, r.h, lighten(T.sm_foot_top, 100));
+            }
+        }
         draw_icon(c, fi[k], 24, r.x + 2, r.y + 2);
         draw_text_ellipsis(c, FONT_UI, r.x + 29, r.y + 7, r.w - 32, fl[k], T.sm_foot_text);
     }

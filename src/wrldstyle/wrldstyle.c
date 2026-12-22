@@ -48,7 +48,7 @@ static const char *const builtin_files[THEME_BUILTIN] = {
     "Luna Blue", "Olive Green", "Silver", "WRLD Classic",
     "Aero", "Plex", "Vista Aero", "Royale", "Metro",
     "High Contrast Black", "High Contrast White",
-    "High Contrast #1", "High Contrast #2"
+    "High Contrast #1", "High Contrast #2", "Silver X"
 };
 
 /* Built-in fallback when .wrldstyle files are missing (e.g. safe mode recovery). */
@@ -120,7 +120,7 @@ static bool parse_style(const char *file, theme_t *t, style_entry_t *meta, int d
             else if (!strcasecmp(k, "Wallpaper")) { if (meta) strlcpy(meta->wallpaper, v, sizeof meta->wallpaper); }
             else if (!strcasecmp(k, "HighContrast")) t->high_contrast = parse_bool(v);
             else if (!strcasecmp(k, "Renderer"))
-                t->renderer = !strcasecmp(v, "classic") ? RENDER_CLASSIC : !strcasecmp(v, "aero") ? RENDER_AERO : !strcasecmp(v, "plex") ? RENDER_PLEX : !strcasecmp(v, "metro") ? RENDER_METRO : RENDER_LUNA;
+                t->renderer = !strcasecmp(v, "classic") ? RENDER_CLASSIC : !strcasecmp(v, "aero") ? RENDER_AERO : !strcasecmp(v, "plex") ? RENDER_PLEX : !strcasecmp(v, "metro") ? RENDER_METRO : !strcasecmp(v, "silverx") ? RENDER_SILVERX : RENDER_LUNA;
             else for (unsigned i = 0; i < ARRAY_LEN(style_fields); i++) if (!strcasecmp(k, style_fields[i].name)) {
                 if (style_fields[i].kind == 'i') *(int *)((uint8_t *)t + style_fields[i].off) = atoi(v);
                 else *(uint32_t *)((uint8_t *)t + style_fields[i].off) = parse_color(v);

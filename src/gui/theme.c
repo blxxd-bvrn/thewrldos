@@ -196,6 +196,16 @@ rect_t caption_button_rect(rect_t win, int flags, int kind) {
         if (kind == 0) return nomin ? none : R(cx - 27 - (nomax ? 0 : 27), top, 27, h);
         return none;
     }
+    if (T.renderer == RENDER_SILVERX) {   /* Mac OS X traffic lights on the left */
+        int s = T.cap_btn, by = win.y + (T.title_h - s) / 2;
+        int cx = win.x + 10;
+        if (kind == 3) return (flags & WF_NOCLOSE) ? none : R(cx, by, s, s);
+        cx += s + 6;
+        if (kind == 0) return nomin ? none : R(cx, by, s, s);
+        cx += s + 6;
+        if (kind == 1 || kind == 2) return nomax ? none : R(cx, by, s, s);
+        return none;
+    }
     int s = T.cap_btn;
     int bx = win.x + win.w - (T.classic ? 6 : 5) - s, by = win.y + (T.classic ? 6 : (T.title_h - s) / 2 + 1);
     if (kind == 3) return (flags & WF_NOCLOSE) ? none : R(bx, by, s, s);
@@ -225,8 +235,65 @@ static void glyph(canvas_t *c, int cx, int cy, int kind, uint32_t g, int scale) 
     case 3: for (int i = 0; i < 8; i++) { fill_rect(c, cx - 4 + i, cy - 4 + i, 2, 2, g); fill_rect(c, cx + 3 - i, cy - 4 + i, 2, 2, g); } break;
     }
 }
+/* Silver X helper: a glossy shaded circle with a 1px rim and a soft white blob
+ * near the upper left.  Drawn with a simple bounding-box distance test so it
+ * needs no math library. */
+static void silverx_glossy_circle(canvas_t *c, int cx, int cy, int rad, uint32_t top, uint32_t bot, uint32_t rim) {
+    if (!c || rad < 1) return;
+    int r2 = rad * rad, ri = rad - 1, ri2 = ri * ri;
+    for (int j = -rad; j <= rad; j++) for (int i = -rad; i <= rad; i++) {
+        int d2 = i * i + j * j;
+        if (d2 > r2) continue;
+        if (d2 > ri2) { put_pixel(c, cx + i, cy + j, rim); continue; }
+        put_pixel(c, cx + i, cy + j, mix(top, bot, (j + rad) * 255 / (2 * rad)));
+    }
+    int rx = MAX(2, rad / 2), ry = MAX(1, rad / 3);
+    int gx = cx - MAX(1, rad / 3) - 1, gy = cy - MAX(2, rad / 2);
+    for (int j = -ry; j <= ry; j++) for (int i = -rx; i <= rx; i++) {
+        if ((i * i) * ry * ry + (j * j) * rx * rx > rx * rx * ry * ry) continue;
+        int px = gx + i, py = gy + j;
+        int dx = px - cx, dy = py - cy;
+        if (dx * dx + dy * dy > ri2) continue;
+        int al = 125 - (j + ry) * 40 / MAX(1, 2 * ry);
+        blend_pixel(c, px, py, WHITE, al);
+    }
+}
 static void cap_button(canvas_t *c, rect_t r, int kind, bool active, bool hot, bool pressed) {
     int x = r.x, y = r.y, s = r.w;
+    if (T.renderer == RENDER_SILVERX) {
+        if (s <= 0 || r.h <= 0) return;
+        int cx = x + s / 2, cy = y + r.h / 2, rad = MIN(s / 2, r.h / 2);
+        uint32_t top, bot;
+        if (kind == 3) { top = HEX(0xFF6C64); bot = HEX(0xE0443E); }
+        else if (kind == 0) { top = HEX(0xFFD24A); bot = HEX(0xFFB524); }
+        else { top = HEX(0x53D95E); bot = HEX(0x1FAD3A); }
+        if (!active && !hot) { top = HEX(0xD8D8D8); bot = HEX(0xBDBDBD); }
+        if (hot) { top = lighten(top, 45); bot = lighten(bot, 30); }
+        if (pressed) { top = darken(top, 45); bot = darken(bot, 45); }
+        uint32_t rim = (!active && !hot) ? darken(bot, 70) : darken(bot, 120);
+        if (hot) rim = darken(rim, 15);
+        silverx_glossy_circle(c, cx, cy, rad, top, bot, rim);
+        uint32_t g = (!active && !hot) ? HEX(0x6E6E6E) : mix(darken(bot, 90), BLACK, 55);
+        if (pressed) g = darken(g, 35);
+        switch (kind) {
+        case 0: /* minimize: dash */
+            blend_rect(c, cx - 3, cy - 1, 7, 2, g, 205);
+            break;
+        case 1: /* maximize: plus */
+            blend_rect(c, cx - 3, cy - 1, 7, 2, g, 205);
+            blend_rect(c, cx - 1, cy - 3, 2, 7, g, 205);
+            break;
+        case 2: /* restore: diagonal double arrow */
+            for (int i = -3; i <= 3; i++) blend_pixel(c, cx + i, cy - i, g, 205);
+            blend_pixel(c, cx + 2, cy - 3, g, 205); blend_pixel(c, cx + 3, cy - 3, g, 205); blend_pixel(c, cx + 3, cy - 2, g, 205);
+            blend_pixel(c, cx - 2, cy + 3, g, 205); blend_pixel(c, cx - 3, cy + 3, g, 205); blend_pixel(c, cx - 3, cy + 2, g, 205);
+            break;
+        case 3: /* close: x */
+            for (int i = -2; i <= 2; i++) { blend_pixel(c, cx + i, cy + i, g, 205); blend_pixel(c, cx + i, cy - i, g, 205); }
+            break;
+        }
+        return;
+    }
     if (T.classic) {
         fill_rect(c, x, y, s, s - 2, T.face);
         bevel_deep(c, x, y, s, s - 2, !pressed);
@@ -314,6 +381,18 @@ static void cap_button(canvas_t *c, rect_t r, int kind, bool active, bool hot, b
 }
 
 static int corner_in(int j, int rad) { if (j >= rad) return 0; int dy = rad - j, dx = 0; while ((dx + 1) * (dx + 1) + dy * dy <= rad * rad) dx++; return rad - dx; }
+/* Silver X helper: a fading white gloss band across the upper part of a
+ * rounded rectangle.  The top corners follow the given radius. */
+static void silverx_gloss_band(canvas_t *c, int x, int y, int w, int h, int rad, int a_top, int a_bot) {
+    if (!c || w <= 0 || h <= 0) return;
+    int rows = MAX(1, h * 45 / 100);
+    if (rows > h) rows = h;
+    for (int j = 0; j < rows; j++) {
+        int in = (j < rad) ? corner_in(j, rad) : 0;
+        int al = a_top + (a_bot - a_top) * j / MAX(1, rows - 1);
+        blend_rect(c, x + in, y + j, w - 2 * in, 1, WHITE, al);
+    }
+}
 /* glass frame (Aero style) */
 static void aero_frame(canvas_t *c, rect_t r, const char *title, int icon, bool active, bool maxed) {
     int x = r.x, y = r.y, w = r.w, h = r.h, th = T.title_h, b = T.border, rad = maxed ? 0 : 7;
@@ -368,12 +447,116 @@ static void aero_frame(canvas_t *c, rect_t r, const char *title, int icon, bool 
     draw_text(c, FONT_UI, textx, ty, title, active ? T.title_text : T.ititle_text);
     c->clip = old;
 }
+/* Silver X: brushed silver title bar with rounded top corners, a silver body
+ * frame and a Mac-style centred title.  No window icon is shown. */
+static void silverx_frame(canvas_t *c, rect_t r, const char *title, int icon, bool active, bool maxed) {
+    (void)icon;
+    int x = r.x, y = r.y, w = r.w, h = r.h, th = T.title_h, b = T.border;
+    if (w <= 0 || h <= 0) return;
+    int rad = maxed ? 0 : 9;
+    if (rad > w / 2) rad = w / 2;
+    if (rad > th) rad = th;
+    if (rad > 9) rad = 9;
+    if (rad < 0) rad = 0;
+    uint32_t fo = active ? T.frame_out : T.iframe_out;
+    uint32_t fm = active ? T.frame_mid : T.iframe_mid;
+    uint32_t fi = active ? T.frame_in : T.iframe_in;
+    uint32_t tt = active ? T.title_top : T.ititle_top;
+    uint32_t tm = active ? T.title_mid : T.ititle_mid;
+    uint32_t tb = active ? T.title_bot : T.ititle_bot;
+    /* keep whatever is outside the rounded top corners */
+    uint32_t keep[2][10 * 10];
+    for (int j = 0; j < rad; j++) for (int i = 0; i < rad; i++) {
+        int py = y + j, px0 = x + i, px1 = x + w - rad + i;
+        keep[0][j * 10 + i] = (px0 >= 0 && px0 < c->w && py >= 0 && py < c->h) ? c->px[py * c->stride + px0] : 0;
+        keep[1][j * 10 + i] = (px1 >= 0 && px1 < c->w && py >= 0 && py < c->h) ? c->px[py * c->stride + px1] : 0;
+    }
+    /* silver body frame */
+    if (h > th) {
+        int bh = h - th;
+        fill_rect(c, x, y + th, b, bh, fm);
+        fill_rect(c, x + w - b, y + th, b, bh, fm);
+        fill_rect(c, x, y + h - b, w, b, fm);
+        vline(c, x, y + th, bh, fo);
+        vline(c, x + w - 1, y + th, bh, fo);
+        hline(c, x, y + h - 1, w, fo);
+        if (b >= 2) {
+            vline(c, x + b - 1, y + th, h - th - b + 1, fi);
+            vline(c, x + w - b, y + th, h - th - b + 1, fi);
+            hline(c, x + b - 1, y + h - b, w - 2 * b + 2, fi);
+        }
+    }
+    /* title bar: vertical gradient, brushed metal columns and upper sheen */
+    int mid = th / 2;
+    if (mid < 1) mid = 1;
+    if (mid > th - 1) mid = th - 1;
+    for (int j = 0; j < th; j++) {
+        int in = corner_in(j, rad);
+        uint32_t col = j <= mid ? mix(tt, tm, mid > 0 ? j * 255 / mid : 0)
+                                : mix(tm, tb, (j - mid) * 255 / MAX(1, th - 1 - mid));
+        hline(c, x + in, y + j, w - 2 * in, col);
+        for (int i = in + 1; i < w - in - 1; i++) {
+            int m = (i * 37 + (i >> 2) * 13) & 15;
+            if (m < 3) blend_pixel(c, x + i, y + j, WHITE, 16);
+            else if (m < 6) blend_pixel(c, x + i, y + j, BLACK, 10);
+        }
+        if (th > 2 && j > 0 && j < th / 2) {
+            int al = (th / 2 - j) * 80 / MAX(1, th / 2);
+            blend_rect(c, x + in + 1, y + j, w - 2 * in - 2, 1, WHITE, al);
+        }
+    }
+    /* restore the pixels outside the rounded top corners */
+    for (int j = 0; j < rad; j++) for (int i = 0; i < rad; i++) {
+        if (i >= corner_in(j, rad)) continue;
+        int py = y + j, px0 = x + i, px1 = x + w - 1 - i;
+        if (py < c->clip.y || py >= c->clip.y + c->clip.h) continue;
+        if (px0 >= c->clip.x && px0 < c->clip.x + c->clip.w) c->px[py * c->stride + px0] = keep[0][j * 10 + i];
+        if (px1 >= c->clip.x && px1 < c->clip.x + c->clip.w) c->px[py * c->stride + px1] = keep[1][j * 10 + (rad - 1 - i)];
+    }
+    /* dark outer outline following the rounded top and the sides */
+    for (int j = 0; j < th; j++) {
+        int in = corner_in(j, rad);
+        if (j == 0) { hline(c, x + in, y, w - 2 * in, fo); continue; }
+        if (j < rad) {
+            int pin = corner_in(j - 1, rad);
+            for (int i = in; i <= MAX(in, pin); i++) {
+                put_pixel(c, x + i, y + j, fo);
+                put_pixel(c, x + w - 1 - i, y + j, fo);
+            }
+        } else {
+            put_pixel(c, x, y + j, fo);
+            put_pixel(c, x + w - 1, y + j, fo);
+        }
+    }
+    /* light inner highlight just under the top outline */
+    if (th > 2 && w > 2 * rad + 2) blend_rect(c, x + rad + 1, y + 1, w - 2 * rad - 2, 1, fi, 150);
+    /* bottom edge line separating the title bar from the client area */
+    if (th > 0) {
+        int inb = corner_in(th - 1, rad);
+        hline(c, x + inb, y + th - 1, w - 2 * inb, mix(fo, tb, 55));
+    }
+    /* centred title, clipped clear of the traffic lights on both sides */
+    int tf = FONT_UI_BOLD;
+    int left = x + 70, right = x + w - 70;
+    if (title && title[0] && right > left && th > 2) {
+        int tw = text_width(tf, title), fh = font_height(tf);
+        int ty = y + (th - fh) / 2;
+        int tx = x + (w - tw) / 2;
+        if (tx + tw > right) tx = right - tw;
+        if (tx < left) tx = left;
+        rect_t old = canvas_push_clip(c, R(left, y, right - left, th));
+        if (T.title_shadow) draw_text(c, tf, tx + 1, ty + 1, title, T.title_shadow);
+        draw_text(c, tf, tx, ty, title, active ? T.title_text : T.ititle_text);
+        c->clip = old;
+    }
+}
 
 void draw_window_frame(canvas_t *c, rect_t r, const char *title, int icon, bool active, int flags, int hot_btn, int pressed_btn, int state) {
     int x = r.x, y = r.y, w = r.w, h = r.h;
     int th = T.title_h, b = T.border;
     bool maxed = state == WS_MAXIMIZED;
-    if (T.renderer == RENDER_AERO) aero_frame(c, r, title, icon, active, maxed);
+    if (T.renderer == RENDER_SILVERX) silverx_frame(c, r, title, icon, active, maxed);
+    else if (T.renderer == RENDER_AERO) aero_frame(c, r, title, icon, active, maxed);
     else if (T.renderer == RENDER_METRO) {   /* one flat colour, square corners, centred title */
         uint32_t col = active ? T.title_top : T.ititle_top, fo = active ? T.frame_out : T.iframe_out;
         fill_rect(c, x, y, w, th, col);
@@ -465,6 +648,37 @@ void draw_button(canvas_t *c, rect_t r, const char *label, bool hot, bool presse
         draw_text_centered(c, FONT_UI, r, label, !enabled ? T.gray_text : pressed ? WHITE : T.text);
         return;
     }
+    if (T.renderer == RENDER_SILVERX) {   /* Aqua glossy rounded button */
+        if (r.w <= 0 || r.h <= 0) return;
+        int rad = MIN(6, MIN(r.h / 2, r.w / 2));
+        uint32_t top = T.btn_top, bot = T.btn_bot, border = T.btn_border;
+        if (!enabled) {
+            top = mix(T.btn_top, T.face, 155);
+            bot = mix(T.btn_bot, T.face_dark, 125);
+            border = mix(T.btn_border, T.face_dark, 90);
+        } else {
+            if (hot || focus) {
+                top = T.btn_hot_a; bot = T.btn_hot_b;
+                border = T.btn_focus ? T.btn_focus : T.select;
+            }
+            if (pressed) {
+                uint32_t a = top;
+                top = darken(bot, 20); bot = darken(a, 30);
+                border = darken(border, 45);
+            }
+        }
+        fill_round_rect(c, r.x, r.y, r.w, r.h, rad, border);
+        if (r.w > 2 && r.h > 2) {
+            gradient_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, MAX(0, rad - 1), top, bot);
+            silverx_gloss_band(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, MAX(0, rad - 1),
+                               !enabled ? 22 : pressed ? 34 : 95, !enabled ? 4 : pressed ? 6 : 20);
+            if (enabled && !pressed && r.h > 4 && r.w > 2 * rad + 2)
+                blend_rect(c, r.x + rad, r.y + 1, r.w - 2 * rad, 1, WHITE, 110);
+        }
+        int ox = pressed ? 1 : 0, oy = pressed ? 1 : 0;
+        draw_text_centered(c, FONT_UI, R(r.x + ox, r.y + oy, r.w, r.h), label, enabled ? T.text : T.gray_text);
+        return;
+    }
     fill_round_rect(c, r.x, r.y, r.w, r.h, 3, enabled ? T.btn_border : T.face_dark);
     uint32_t top = T.btn_top, bot = T.btn_bot;
     if (pressed) { top = T.face; bot = T.face_light; }
@@ -481,11 +695,47 @@ void draw_button(canvas_t *c, rect_t r, const char *label, bool hot, bool presse
     draw_text_centered(c, FONT_UI, R(r.x + (pressed ? 1 : 0), r.y + (pressed ? 1 : 0), r.w, r.h), label, enabled ? T.text : T.gray_text);
 }
 void draw_sunken_box(canvas_t *c, rect_t r, uint32_t bg) {
+    if (T.renderer == RENDER_SILVERX) {   /* rounded white field with a soft inner shadow */
+        if (r.w <= 0 || r.h <= 0) return;
+        int rad = MIN(4, MIN(r.w / 2, r.h / 2));
+        uint32_t border = mix(T.face_dark, T.text, 40);
+        fill_round_rect(c, r.x, r.y, r.w, r.h, rad, border);
+        if (r.w > 2 && r.h > 2) {
+            fill_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, MAX(0, rad - 1), WHITE);
+            if (r.w > 4 && r.h > 3) {
+                int in = corner_in(1, MAX(0, rad - 1));
+                int hw = r.w - 4 - 2 * in;
+                if (hw > 0) {
+                    blend_rect(c, r.x + 2 + in, r.y + 1, hw, 1, T.text, 38);
+                    if (r.h > 4) blend_rect(c, r.x + 2 + in, r.y + 2, hw, 1, T.text, 14);
+                }
+            }
+        }
+        return;
+    }
     fill_rect(c, r.x, r.y, r.w, r.h, bg);
     if (T.classic) bevel_deep(c, r.x, r.y, r.w, r.h, false);
     else draw_rect(c, r.x, r.y, r.w, r.h, dark_mode ? T.face_dark : HEX(0x7F9DB9));
 }
 void draw_check(canvas_t *c, int x, int y, bool checked, bool hot) {
+    if (T.renderer == RENDER_SILVERX) {   /* 13x13 Aqua rounded-square checkbox */
+        uint32_t accent = T.btn_focus ? T.btn_focus : T.select;
+        uint32_t border = hot ? accent : mix(T.face_dark, T.text, 45);
+        if (checked) {
+            uint32_t top = lighten(T.select, 95), bot = darken(T.select, 10);
+            if (!hot) border = darken(T.select, 65);
+            fill_round_rect(c, x, y, 13, 13, 3, border);
+            gradient_round_rect(c, x + 1, y + 1, 11, 11, 2, top, bot);
+            silverx_gloss_band(c, x + 1, y + 1, 11, 11, 2, 90, 20);
+            for (int i = 0; i < 3; i++) fill_rect(c, x + 3 + i, y + 7 + i, 2, 2, WHITE);
+            for (int i = 0; i < 4; i++) fill_rect(c, x + 6 + i, y + 8 - i, 2, 2, WHITE);
+        } else {
+            fill_round_rect(c, x, y, 13, 13, 3, border);
+            gradient_round_rect(c, x + 1, y + 1, 11, 11, 2, HEX(0xFCFDFE), HEX(0xD8DDE3));
+            silverx_gloss_band(c, x + 1, y + 1, 11, 11, 2, 110, 30);
+        }
+        return;
+    }
     if (T.classic) { fill_rect(c, x, y, 13, 13, T.window_bg); bevel_deep(c, x, y, 13, 13, false); }
     else {
         draw_rect(c, x, y, 13, 13, dark_mode ? T.face_dark : HEX(0x1C5180));
@@ -499,6 +749,20 @@ void draw_check(canvas_t *c, int x, int y, bool checked, bool hot) {
     }
 }
 void draw_radio(canvas_t *c, int x, int y, bool checked, bool hot) {
+    if (T.renderer == RENDER_SILVERX) {   /* 13px Aqua circular radio */
+        int cx = x + 6, cy = y + 6;
+        uint32_t accent = T.btn_focus ? T.btn_focus : T.select;
+        if (checked) {
+            uint32_t top = lighten(T.select, 105), bot = darken(T.select, 15);
+            uint32_t rim = hot ? accent : darken(T.select, 70);
+            silverx_glossy_circle(c, cx, cy, 6, top, bot, rim);
+            fill_circle(c, cx, cy, 1, WHITE);
+        } else {
+            uint32_t rim = hot ? accent : mix(T.face_dark, T.text, 45);
+            silverx_glossy_circle(c, cx, cy, 6, HEX(0xFCFDFE), HEX(0xD8DDE3), rim);
+        }
+        return;
+    }
     if (T.classic) {
         fill_circle(c, x + 6, y + 6, 6, T.face_dark); fill_circle(c, x + 6, y + 6, 5, T.window_bg);
     } else {
@@ -510,6 +774,29 @@ void draw_radio(canvas_t *c, int x, int y, bool checked, bool hot) {
 void draw_scrollbar(canvas_t *c, rect_t r, int total, int visible, int pos, bool vertical) {
     int len = vertical ? r.h : r.w, thick = vertical ? r.w : r.h;
     uint32_t track = T.sb_track;
+    if (T.renderer == RENDER_SILVERX) {   /* light track with a glossy pill thumb, no arrow buttons */
+        if (r.w <= 0 || r.h <= 0) return;
+        fill_rect(c, r.x, r.y, r.w, r.h, track);
+        if (vertical) vline(c, r.x, r.y, r.h, mix(track, T.sb_border, 60));
+        else hline(c, r.x, r.y, r.w, mix(track, T.sb_border, 60));
+        int avail = len - 2 * thick;
+        int tl = total > visible && total > 0 ? MAX(12, avail * visible / total) : avail;
+        int tp = total > visible ? (avail - tl) * pos / (total - visible) : 0;
+        tp = CLAMP(tp, 0, avail - tl);
+        rect_t th = vertical ? R(r.x, r.y + thick + tp, thick, tl) : R(r.x + thick + tp, r.y, tl, thick);
+        int px, py, pw, ph;
+        if (vertical) { px = th.x + 2; py = th.y + 1; pw = thick - 4; ph = tl - 2; }
+        else { px = th.x + 1; py = th.y + 2; pw = tl - 2; ph = thick - 4; }
+        if (pw > 0 && ph > 0) {
+            int rad = MIN(pw, ph) / 2;
+            fill_round_rect(c, px, py, pw, ph, rad, T.sb_border);
+            if (pw > 2 && ph > 2) {
+                gradient_round_rect(c, px + 1, py + 1, pw - 2, ph - 2, MAX(0, rad - 1), T.sb_thumb_top, T.sb_thumb_bot);
+                silverx_gloss_band(c, px + 1, py + 1, pw - 2, ph - 2, MAX(0, rad - 1), 85, 18);
+            }
+        }
+        return;
+    }
     fill_rect(c, r.x, r.y, r.w, r.h, track);
     int avail = len - 2 * thick;
     int tl = total > visible && total > 0 ? MAX(12, avail * visible / total) : avail;
@@ -536,6 +823,27 @@ void draw_scrollbar(canvas_t *c, rect_t r, int total, int visible, int pos, bool
 }
 void draw_progress(canvas_t *c, rect_t r, int pct) {
     draw_sunken_box(c, r, T.window_bg);
+    if (T.renderer == RENDER_SILVERX) {   /* glossy Aqua blue fill in the sunken track */
+        int inner_w = r.w - 4, inner_h = r.h - 4;
+        if (inner_w <= 0 || inner_h <= 0) return;
+        int fw = inner_w * CLAMP(pct, 0, 100) / 100;
+        if (fw <= 0) return;
+        int fr = MIN(3, MIN(fw, inner_h) / 2);
+        fill_round_rect(c, r.x + 2, r.y + 2, fw, inner_h, fr, darken(T.select, 70));
+        if (fw > 2 && inner_h > 2) {
+            int ir = MAX(0, fr - 1);
+            gradient_round_rect(c, r.x + 3, r.y + 3, fw - 2, inner_h - 2, ir, lighten(T.select, 90), T.select);
+            if (fw > 2 + 2 * ir && inner_h > 3) {
+                int in0 = corner_in(0, ir), hw = fw - 2 - 2 * in0;
+                if (hw > 0) blend_rect(c, r.x + 3 + in0, r.y + 3, hw, 1, WHITE, 130);
+                if (inner_h > 5) {
+                    int in1 = corner_in(1, ir); hw = fw - 2 - 2 * in1;
+                    if (hw > 0) blend_rect(c, r.x + 3 + in1, r.y + 4, hw, 1, WHITE, 55);
+                }
+            }
+        }
+        return;
+    }
     int fw = (r.w - 4) * CLAMP(pct, 0, 100) / 100;
     if (T.classic) { for (int x = 0; x + 8 <= fw; x += 10) fill_rect(c, r.x + 2 + x, r.y + 2, 8, r.h - 4, T.select); return; }
     for (int x = 0; x + 6 <= fw; x += 8) gradient_v3(c, r.x + 2 + x, r.y + 2, 6, r.h - 4, HEX(0xB2EDB2), HEX(0x2FBD2F), HEX(0x8BE38B), (r.h - 4) / 2);
@@ -550,7 +858,42 @@ void draw_group(canvas_t *c, rect_t r, const char *label) {
 }
 void draw_tab(canvas_t *c, rect_t r, const char *label, bool active, bool hot) {
     if (!active) { r.y += 2; r.h -= 2; }
-    if (T.classic) {
+    if (T.renderer == RENDER_SILVERX) {   /* Aqua rounded-top tab with a blue top accent */
+        if (r.w > 0 && r.h > 0) {
+            int rad = MIN(7, MIN(r.w / 2, r.h / 2));
+            if (rad < 0) rad = 0;
+            uint32_t accent = T.select ? lighten(T.select, 35) : HEX(0x3A96E8);
+            uint32_t top = active ? WHITE : mix(T.face_light, WHITE, 90);
+            uint32_t bot = active ? mix(T.face, WHITE, 75) : mix(T.face_dark, T.face, 120);
+            if (hot && !active) top = lighten(top, 25);
+            uint32_t edge = (active || hot) ? accent : mix(T.face_dark, T.text, 45);
+            for (int j = 0; j < r.h; j++) {
+                int in = j < rad ? corner_in(j, rad) : 0;
+                uint32_t col = mix(top, bot, r.h > 1 ? j * 255 / (r.h - 1) : 0);
+                hline(c, r.x + in, r.y + j, r.w - 2 * in, col);
+            }
+            silverx_gloss_band(c, r.x, r.y, r.w, r.h, rad, active ? 80 : 45, 10);
+            for (int j = 0; j < r.h; j++) {
+                int in = j < rad ? corner_in(j, rad) : 0;
+                if (j == 0) {
+                    hline(c, r.x + in, r.y, r.w - 2 * in, edge);
+                    if ((active || hot) && r.h > 1 && rad > 0) {
+                        int in1 = corner_in(1, rad);
+                        hline(c, r.x + in1, r.y + 1, r.w - 2 * in1, accent);
+                    }
+                } else if (j < rad) {
+                    int pin = corner_in(j - 1, rad);
+                    for (int i = in; i <= MAX(in, pin); i++) {
+                        put_pixel(c, r.x + i, r.y + j, edge);
+                        put_pixel(c, r.x + r.w - 1 - i, r.y + j, edge);
+                    }
+                } else {
+                    put_pixel(c, r.x, r.y + j, edge);
+                    put_pixel(c, r.x + r.w - 1, r.y + j, edge);
+                }
+            }
+        }
+    } else if (T.classic) {
         fill_rect(c, r.x, r.y, r.w, r.h, T.face);
         hline(c, r.x + 2, r.y, r.w - 4, T.face_light); vline(c, r.x, r.y + 2, r.h - 2, T.face_light); put_pixel(c, r.x + 1, r.y + 1, T.face_light);
         vline(c, r.x + r.w - 1, r.y + 2, r.h - 2, T.face_dark); vline(c, r.x + r.w - 2, r.y + 1, r.h - 1, T.face_dark);
@@ -562,6 +905,18 @@ void draw_tab(canvas_t *c, rect_t r, const char *label, bool active, bool hot) {
     draw_text_centered(c, FONT_UI, r, label, T.text);
 }
 void draw_menu_panel(canvas_t *c, rect_t r) {
+    if (T.renderer == RENDER_SILVERX) {   /* rounded light panel with a soft drop shadow */
+        if (r.w <= 0 || r.h <= 0) return;
+        int rad = MIN(6, MIN(r.w / 2, r.h / 2));
+        for (int k = 3; k >= 1; k--) fill_round_rect_blend(c, r.x + k, r.y + k + 1, r.w, r.h, rad, BLACK, 18);
+        fill_round_rect(c, r.x, r.y, r.w, r.h, rad, T.menu_border);
+        if (r.w > 2 && r.h > 2) {
+            uint32_t panel = dark_mode ? T.menu_bg : mix(T.menu_bg, WHITE, 45);
+            fill_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, MAX(0, rad - 1), panel);
+            if (r.w > 2 * rad + 2) blend_rect(c, r.x + rad, r.y + 1, r.w - 2 * rad, 1, WHITE, dark_mode ? 14 : 100);
+        }
+        return;
+    }
     if (T.classic) { fill_rect(c, r.x, r.y, r.w, r.h, T.face); bevel_deep(c, r.x, r.y, r.w, r.h, true); return; }
     blend_rect(c, r.x + 3, r.y + 3, r.w, r.h, BLACK, 50);
     fill_rect(c, r.x, r.y, r.w, r.h, T.menu_bg);
