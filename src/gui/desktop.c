@@ -2405,17 +2405,23 @@ bool shell_key(key_event_t *e) {
     }
     if (!e->pressed) return false;
     if (win_held) {
-        win_combo = true;
-        switch (tolower((unsigned char)e->ch)) {
-        case 'd': case 'm': if (startmenu_open) startmenu_set(false); show_desktop(); break;
-        case 'e': app_launch("explorer", NULL); break;
-        case 'r': shell_show_run(); break;
-        case 'f': case 's': wrldsearch_open(NULL); break;
-        case 'u': control_open("ease"); break;
-        case 'b': case 't': show_desktop(); break;
-        default: if (e->key == KEY_F1) app_launch("help", NULL); break;
+        int wk = tolower((unsigned char)e->ch);
+        bool combo = wk == 'd' || wk == 'm' || wk == 'e' || wk == 'r' || wk == 'f' || wk == 's' ||
+                     wk == 'u' || wk == 'b' || wk == 't' || e->key == KEY_F1;
+        if (!combo) { win_held = win_combo = false; }   /* lost Win release: recover and type normally */
+        else {
+            win_combo = true;
+            switch (wk) {
+            case 'd': case 'm': if (startmenu_open) startmenu_set(false); show_desktop(); break;
+            case 'e': app_launch("explorer", NULL); break;
+            case 'r': shell_show_run(); break;
+            case 'f': case 's': wrldsearch_open(NULL); break;
+            case 'u': control_open("ease"); break;
+            case 'b': case 't': show_desktop(); break;
+            default: if (e->key == KEY_F1) app_launch("help", NULL); break;
+            }
+            return true;
         }
-        return true;
     }
     if (sidebar_open && side_search_focus) {
         if (e->key == KEY_ESC) { side_search_focus = false; wm_need_redraw = true; return true; }

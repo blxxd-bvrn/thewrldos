@@ -662,6 +662,16 @@ static int xhci_poll_in(xhci_t *x, xdev_t *d, int epnum, void *buf, int len)
         if (got < 0) got = 0;
         if (got > len) got = len;
         if (got) memcpy(buf, d->ep[dci].ibuf, got);
+        /* Keep one interrupt IN queued while we return this report, so the next
+         * poll can collect another instead of spending a whole poll re-arming. */
+        int room = d->ep[dci].maxpkt;
+        uint64_t trb = ring_push(&d->ep[dci].ring, (uint64_t)(uintptr_t)d->ep[dci].ibuf, (uint32_t)room,
+                                 TRB_NORMAL, TRB_IOC);
+        if (trb) {
+            ring_doorbell(x, d->slot, dci);
+            d->ep[dci].armed = trb;
+            d->ep[dci].armed_len = room;
+        }
         return got;
     }
     if (!d->ep[dci].armed) {
@@ -852,11 +862,15 @@ static void xhci_handoff(xhci_t *x, uint32_t hcc1)
         uint32_t cap = r32(x, off);
         if ((cap & 0xFF) == 1) {                          /* USB Legacy Support */
             if (cap & (1u << 16)) {
-                w32(x, off, (cap & ~0xE0u) | (1u << 17));
+                /* HC OS Owned is bit 24 (bit 17 is reserved). */
+                w32(x, off, (cap & ~(1u << 16)) | (1u << 24));
                 uint32_t t0 = timer_ticks();
                 while ((r32(x, off) & (1u << 16)) && (int32_t)(timer_ticks() - t0) < 1000)
                     task_yield();
-                if (r32(x, off) & (1u << 16)) { klog("xhci: the BIOS kept the controller; taking it"); w32(x, off, (r32(x, off) & ~((1u << 16) | 0xE0u)) | (1u << 17)); }
+                if (r32(x, off) & (1u << 16)) {
+                    klog("xhci: the BIOS kept the controller; taking it");
+                    w32(x, off, (r32(x, off) & ~(1u << 16)) | (1u << 24));
+                }
             }
             w32(x, off + 4, 0);                           /* USBLEGCTLSTS: no SMI events */
             break;

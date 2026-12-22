@@ -325,11 +325,11 @@ static void hid_init_table(void)
 
 static void hid_send_usage(uint8_t usage, bool release)
 {
-    extern void keyboard_scancode(uint8_t code);
     uint8_t sc = usage < 0xE8 ? hid_scan[usage] : 0;
     if (!sc) return;
-    if (hid_e0[usage]) keyboard_scancode(0xE0);
-    keyboard_scancode((uint8_t)(sc | (release ? 0x80 : 0)));
+    uint8_t code = (uint8_t)(sc | (release ? 0x80 : 0));
+    if (hid_e0[usage]) keyboard_scancode_ext(0xE0, code);
+    else keyboard_scancode(code);
 }
 
 /* A PS/2 keyboard repeats a held key by itself; a USB keyboard only says which
@@ -1284,7 +1284,9 @@ static void hid_control_poll(usb_dev_t *d)
     int id = d->boot ? 0 : d->kind == USB_KIND_MOUSE ? d->fmt.mouse.id : d->fmt.keys.id;
     int want = hid_report_len(d);
     d->ctl_polls++;
-    int c = usb_control_t(d, 0xA1, 1, (uint16_t)(0x0100 | id), (uint16_t)d->iface, rep, want, 300);
+    /* Keep the fallback short: it runs in the same cooperative task as HID
+     * interrupt polling, so a device that never answers must not stall typing. */
+    int c = usb_control_t(d, 0xA1, 1, (uint16_t)(0x0100 | id), (uint16_t)d->iface, rep, want, 50);
     if (c <= 0) {
         if (++d->ctl_fail <= 2)
             usb_diag("%s@%d GET_REPORT failed (%d)", d->kind == USB_KIND_KEYBOARD ? "kbd" : "mouse", d->addr, c);
@@ -1318,9 +1320,13 @@ void usb_poll(void)
             uint32_t now = timer_ticks();
             if ((int32_t)(now - d->rep_seen) > HID_REPEAT_HOLD) {
                 /* Nothing has confirmed the key is still down for seconds: the
-                 * device stopped answering, and its key-up will never arrive. */
-                hid_send_usage(d->rep_usage, true);
+                 * device stopped answering, and its key-up will never arrive.
+                 * Forget it in the report diff too, or its next real press is
+                 * mistaken for a repeat and swallowed. */
+                uint8_t u = d->rep_usage;
+                hid_send_usage(u, true);
                 d->rep_usage = 0;
+                for (int i = 2; i < 8; i++) if (d->report[i] == u) d->report[i] = 0;
             } else if ((int32_t)(now - d->rep_next) >= 0) {
                 hid_send_usage(d->rep_usage, false);
                 d->rep_next = now + HID_REPEAT_RATE;

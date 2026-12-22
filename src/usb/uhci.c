@@ -186,7 +186,8 @@ static int uhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     td_fill(&u->tds[base + n++], in ? PID_OUT : PID_IN, addr, 0, 1, 0, u->bounce);
     uhci_link(u, base, n);
 
-    int r = uhci_run(u, base, n, 2000);
+    int wait_ms = h->ctl_timeout > 0 ? h->ctl_timeout : 2000;
+    int r = uhci_run(u, base, n, wait_ms);
     if (r < 0) return -1;
     int got = 0;
     for (int i = first; i < first + ndata; i++)

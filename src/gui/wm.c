@@ -983,7 +983,9 @@ static void handle_key(key_event_t *e) {
     static uint32_t alt_down_at;
     if (mousekeys_key(e)) return;                       /* the keypad moves the pointer (Mouse Keys) */
     if (flip3d_active()) { flip3d_key(e); return; }
+    bool had_effect = e->pressed && wm_active && effect_for(wm_active) != NULL;
     if (e->pressed && wm_active) effect_cancel_window(wm_active);
+    if (had_effect) wm_need_redraw = true;
     if (e->pressed) {
         if (e->key == KEY_F12 && (e->mods & MOD_CTRL) && (e->mods & MOD_ALT) && (e->mods & MOD_SHIFT)) { extern void task_dump_stacks(void); task_dump_stacks(); return; }
         if ((e->key == KEY_DELETE && (e->mods & MOD_CTRL) && (e->mods & MOD_ALT)) || (e->key == KEY_ESC && (e->mods & MOD_CTRL) && (e->mods & MOD_SHIFT))) { app_launch("taskmgr", NULL); return; }
@@ -1048,7 +1050,14 @@ static void handle_key(key_event_t *e) {
     if (!wm_alive(w)) return;
     if (e->pressed) {
         w->ui.key = *e; w->ui.has_key = true;
-        if (!(w->flags & WF_SELF_PAINT)) { run_paint(w); wm_need_redraw = true; }
+        if (!(w->flags & WF_SELF_PAINT)) {
+            run_paint(w);
+            if (!wm_alive(w)) return;
+            /* Repaint just this window's area: full-screen compose on every key
+             * made fast typing starve the cooperative USB/input tasks. */
+            rect_t wr = rect_intersect(R(w->x - 8, w->y - 8, w->w + 16, w->h + 16), R(0, 0, SCREEN_W, SCREEN_H));
+            if (wr.w > 0 && wr.h > 0) wm_redraw_rect(wr);
+        }
         bool unused = w->ui.has_key;
         w->ui.has_key = false;
         /* Esc that nothing in the window used closes a dialog, as Cancel would */
@@ -1222,7 +1231,16 @@ void wm_run(void) {
         }
         bool activity = false;
         key_event_t ke;
-        while (keyboard_poll(&ke)) { handle_key(&ke); activity = true; }
+        uint32_t key_t0 = timer_ticks();
+        int key_count = 0;
+        while (keyboard_poll(&ke)) {
+            handle_key(&ke);
+            activity = true;
+            gui_heartbeat = timer_ticks();
+            /* Bound one input batch so held keys / USB repeat cannot livelock the
+             * GUI task and starve the usbd task or trigger the watchdog. */
+            if (++key_count >= 8 || (int32_t)(timer_ticks() - key_t0) >= 8) break;
+        }
         if (mouse_poll(&ms)) {
             int ob = prev_buttons;
             int ox = wm_mouse_x, oy = wm_mouse_y;
@@ -1262,7 +1280,7 @@ void wm_run(void) {
         if (flip3d_animating()) wm_need_redraw = true;
         shell_animate(now);
         if (now - last_tick >= 250) { last_tick = now; shell_tick(); }
-        bool full_pending = wm_need_redraw || dmg_on;
+        bool full_pending = wm_need_redraw;
         int dirty_windows = 0;
         window_t *only_dirty = NULL;
         for (int i = 0; i < nwin; i++) {

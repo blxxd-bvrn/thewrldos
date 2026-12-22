@@ -225,7 +225,8 @@ static int ohci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     td_fill(&o->td[TD_CTL + n], in ? TD_DP_OUT : TD_DP_IN, TD_T_DATA1, NULL, 0); n++;
 
     ohci_link(o, o->ed_ctl, TD_CTL, n, 0);
-    int r = ohci_wait(o, TD_CTL, n, 2000);
+    int wait_ms = h->ctl_timeout > 0 ? h->ctl_timeout : 2000;
+    int r = ohci_wait(o, TD_CTL, n, wait_ms);
     ohci_unlink(o, o->ed_ctl, 0);
     if (r < 0) return -1;
 

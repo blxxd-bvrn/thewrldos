@@ -287,7 +287,8 @@ static int ehci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     qtd_fill(&e->qtds[n], in ? PID_OUT : PID_IN, 1, NULL, 0); n++;
     qtd_chain(e, 0, n);
 
-    int r = ehci_run_async(e, 0, n, 2000);
+    int wait_ms = h->ctl_timeout > 0 ? h->ctl_timeout : 2000;
+    int r = ehci_run_async(e, 0, n, wait_ms);
     if (r < 0) return -1;
     int got = 0;
     for (int i = first_data; i < first_data + ndata; i++)

@@ -124,6 +124,10 @@ bool apic_init_bsp(void) {
     apic_reg_write(APIC_REG_SVR, 0x1FF);               /* spurious vector 0xFF, software enable */
     apic_reg_write(APIC_REG_TPR, 0);                   /* accept all priorities */
     apic_reg_write(APIC_REG_LVT_ERROR, 1u << 16);      /* masked: no APIC error interrupt */
+    /* Route the legacy 8259 PIC through LINT0 (ExtINT) and leave it unmasked:
+     * IRQ1 (keyboard), IRQ12 (mouse) and IRQ0 depend on it even when firmware
+     * left the pin masked or configured for something else. */
+    apic_reg_write(APIC_REG_LVT_LINT0, 0x00000700);
     idt_set_gate(0xFF, (uintptr_t)apic_spurious_isr);
     return true;
 }

@@ -114,6 +114,8 @@ typedef struct { int key; char ch; bool pressed; int mods; } key_event_t;
 void keyboard_init(void);
 bool keyboard_poll(key_event_t *ev);
 int keyboard_mods(void);                     /* MOD_* held now */
+void keyboard_scancode(uint8_t code);        /* USB HID boot report -> PS/2 set-1 byte */
+void keyboard_scancode_ext(uint8_t prefix, uint8_t code);   /* atomic E0-prefixed pair */
 void mouse_init(int w, int h);
 void mouse_set_bounds(int w, int h);
 void mouse_keys_move(int dx, int dy, int buttons);   /* Mouse Keys: move by pixels, set the buttons */

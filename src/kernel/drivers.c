@@ -16,7 +16,7 @@ static void timer_irq(regs_t *r) {
     uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); tick_tsc = ((uint64_t)hi << 32) | lo;
     if (timer_tick_hook) timer_tick_hook(ticks);
     if (watchdog_hook && !(ticks & 63)) watchdog_hook(r, ticks);
-    if (!(ticks & 15)) { extern void ps2_poll(void); ps2_poll(); }
+    if (!(ticks & 3)) { extern void ps2_poll(void); ps2_poll(); }
     if (cpu_idle_flag) idle_ticks++;
     else { task_t *t = task_current(); if (t) t->cpu_ms++; }
 }
@@ -134,12 +134,13 @@ void rtc_now(rtc_time_t *t) {
 }
 
 /* ---------------- keyboard ---------------- */
-#define KQ 128
+#define KQ 512
 static key_event_t kq[KQ];
 static volatile uint32_t kq_head, kq_tail;
-static int kb_mods;
+static volatile int kb_mods;
 int keyboard_mods(void) { return kb_mods; }
 static bool kb_caps, kb_e0;
+static uint8_t kb_e1;
 static const char sc_lower[128] = {
     0, 27, '1','2','3','4','5','6','7','8','9','0','-','=', 8, 9,
     'q','w','e','r','t','y','u','i','o','p','[',']', 10, 0, 'a','s',
@@ -157,6 +158,8 @@ static void kq_push(key_event_t e) {
     kq[kq_head] = e; kq_head = n;
 }
 static void kb_byte(uint8_t sc) {
+    if (kb_e1) { kb_e1--; return; }                     /* Pause/Break sequence E1 1D 45 E1 9D C5 */
+    if (sc == 0xE1) { kb_e1 = 5; return; }
     if (sc == 0xE0) { kb_e0 = true; return; }
     bool rel = sc & 0x80;
     sc &= 0x7F;
@@ -220,15 +223,47 @@ static void kb_irq(regs_t *r) { (void)r; ps2_service(); }
  * 2 = a mouse answered, 4 = it has a wheel */
 static bool ps2_ctl_seen;
 int ps2_detected(void);
+static bool ps2_wr(uint8_t port, uint8_t v) {
+    for (int i = 0; i < 100000; i++) if (!(inb(0x64) & 2)) { outb(port, v); return true; }
+    return false;
+}
+static bool ps2_rd(uint8_t *v) {
+    for (int i = 0; i < 100000; i++) if (inb(0x64) & 1) { *v = inb(0x60); return true; }
+    return false;
+}
+static void ps2_drain(void) { for (int i = 0; i < 256 && (inb(0x64) & 1); i++) (void)inb(0x60); }
 void keyboard_init(void) {
     ps2_ctl_seen = inb(0x64) != 0xFF;              /* a floating bus reads all ones: no controller */
-    for (int i = 0; i < 256 && (inb(0x64) & 1); i++) inb(0x60);
+    if (ps2_ctl_seen) {
+        /* The decoder below expects set-1 bytes. Firmware normally enables the 8042's
+         * set-2-to-set-1 translation, but a reset or a different BIOS may leave it off;
+         * a set-2 break byte (F0 xx) would then be read as another make and latch Ctrl. */
+        uint32_t f = irq_save();
+        ps2_wr(0x64, 0xAD);                        /* disable keyboard port while configuring */
+        ps2_drain();
+        uint8_t cfg = 0;
+        if (ps2_wr(0x64, 0x20) && ps2_rd(&cfg)) {
+            cfg |= 0x43;                           /* IRQ1 + translation + system flag */
+            cfg &= ~0x10;                          /* keyboard clock enabled */
+            ps2_wr(0x64, 0x60); ps2_wr(0x60, cfg);
+        }
+        ps2_wr(0x64, 0xAE);                        /* keyboard port enabled */
+        ps2_wr(0x60, 0xF4);                        /* enable scanning (best effort) */
+        uint8_t ack;
+        for (int i = 0; i < 4 && ps2_rd(&ack); i++) {}
+        ps2_drain();
+        irq_restore(f);
+    }
+    kb_mods = 0; kb_caps = false; kb_e0 = false; kb_e1 = 0;
+    kq_head = kq_tail = 0;
     irq_install(1, kb_irq);
 }
 bool keyboard_poll(key_event_t *ev) {
-    if (kq_tail == kq_head) return false;
+    uint32_t f = irq_save();
+    if (kq_tail == kq_head) { irq_restore(f); return false; }
     *ev = kq[kq_tail];
     kq_tail = (kq_tail + 1) % KQ;
+    irq_restore(f);
     return true;
 }
 
@@ -304,8 +339,17 @@ void mouse_inject(int dx, int dy, int buttons, int wheel)
     irq_restore(f);
 }
 
-/* PS/2 set 1 make/break codes from a USB HID boot keyboard */
-void keyboard_scancode(uint8_t code) { kb_byte(code); }
+/* PS/2 set 1 make/break codes from a USB HID boot keyboard. The usbd task calls
+ * these with interrupts enabled while IRQ1 can feed the same state: mask them. */
+void keyboard_scancode(uint8_t code) {
+    uint32_t f = irq_save(); kb_byte(code); irq_restore(f);
+}
+void keyboard_scancode_ext(uint8_t prefix, uint8_t code) {
+    uint32_t f = irq_save();
+    if (prefix) kb_byte(prefix);
+    kb_byte(code);
+    irq_restore(f);
+}
 
 /* The keyboard controller has one output buffer for both devices; a byte left
  * in it blocks every later byte and interrupt. So both interrupts (and a timer
@@ -316,7 +360,7 @@ static void ps2_service(void) {
      * off so a byte cannot be taken by the other IRQ between the status read
      * and the data read when both devices report at the same time. */
     uintptr_t f = irq_save();
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < 256; i++) {
         uint8_t st = inb(0x64);
         if (!(st & 1)) break;
         if ((st & 0x20) && !ps2_ready) break;   /* mouse_init is reading its replies */
@@ -330,12 +374,16 @@ void ps2_poll(void) { if (ps2_ready) ps2_service(); }
 void mouse_set_bounds(int w, int h) { ms_w = w; ms_h = h; if (ms_x >= w) ms_x = w - 1; if (ms_y >= h) ms_y = h - 1; }
 void mouse_init(int w, int h) {
     ms_w = w; ms_h = h; ms_x = w / 2; ms_y = h / 2;
-    ps2_wait_write(); outb(0x64, 0xA8);
-    ps2_wait_write(); outb(0x64, 0x20);
-    ps2_wait_read(); uint8_t cfg = inb(0x60);
-    cfg |= 3; cfg &= ~0x30;                        /* IRQ1 + IRQ12, both port clocks running */
-    ps2_wait_write(); outb(0x64, 0x60);
-    ps2_wait_write(); outb(0x60, cfg);
+    ps2_wr(0x64, 0xA8);                            /* enable the auxiliary (mouse) port */
+    uint32_t cf = irq_save();
+    ps2_drain();                                   /* do not mistake a pending scancode for the config byte */
+    uint8_t cfg = 0;
+    if (ps2_wr(0x64, 0x20) && ps2_rd(&cfg)) {
+        cfg |= 0x43;                               /* IRQ1 + IRQ12, translation, system flag */
+        cfg &= ~0x30;                              /* both port clocks running */
+        ps2_wr(0x64, 0x60); ps2_wr(0x60, cfg);
+    }
+    irq_restore(cf);
     mouse_write(0xF6); mouse_read();
     /* try to enable the scroll wheel (IntelliMouse) */
     mouse_write(0xF3); mouse_read(); mouse_write(200); mouse_read();

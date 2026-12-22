@@ -25,6 +25,13 @@ void ui_end(window_t *w) {
     if (u->released) u->active = 0;
     if (u->pressed && !u->hot) u->focus = 0;
     if (u->pressed) u->kbd = false;                   /* a click: no focus rectangle until the keyboard is used */
+    /* A focus id that no widget claimed in this paint is stale (a conditional
+     * button or tab changed the positional ids): drop it instead of swallowing keys. */
+    if (u->focus) {
+        bool found = false;
+        for (int i = 0; i < u->nf; i++) if (u->fids[i] == u->focus) { found = true; break; }
+        if (!found) u->focus = 0;
+    }
 }
 /* a widget that can take the keyboard focus; ring: draw the dotted focus rectangle around r */
 static void focusable(window_t *w, int id, rect_t r, bool ring) {
