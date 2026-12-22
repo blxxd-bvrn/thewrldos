@@ -342,7 +342,7 @@ $(BUILD)/kernel/jsprelude.o: src/kernel/jsprelude.asm src/js/prelude.js
 	@mkdir -p $(dir $@)
 	$(NASM) -f $(NASMFMT) $< -o $@
 
-$(BUILD)/kernel/assets.o: src/kernel/assets.asm assets/fonts.bin assets/icons.bin assets/globe.bin
+$(BUILD)/kernel/assets.o: src/kernel/assets.asm assets/fonts.bin assets/icons.bin assets/icons-mac.bin assets/icons-xp.bin assets/globe.bin assets/security-banner.bin
 	@mkdir -p $(dir $@)
 	$(NASM) -f $(NASMFMT) $< -o $@
 

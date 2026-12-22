@@ -42,6 +42,7 @@ static const applet_t applets[] = {
     { "defaults", "Default Programs", "File type associations", ICON_EXE, CAT_PROGRAMS },
     { "users", "User Accounts", "Change your name and picture", ICON_CP_USERS, CAT_USERS },
     { "personalization", "Personalization", "Theme, colour hue and background", ICON_CP_APPEARANCE, CAT_APPEARANCE },
+    { "icons", "Icon Styler", "Icon styles, custom picture, hue and saturation", ICON_CP_APPEARANCE, CAT_APPEARANCE },
     { "advanced", "Advanced Appearance", "Individual colours, scrollbars, buttons and cursors", ICON_CP_APPEARANCE, CAT_APPEARANCE },
     { "display", "Display", "Screen resolution and effects", ICON_CP_DISPLAY, CAT_APPEARANCE },
     { "effects", "Visual Effects", "Animations, 3D and GPU acceleration", ICON_CP_DISPLAY, CAT_APPEARANCE },
@@ -60,6 +61,7 @@ typedef struct {
     char search[64];
     /* applet state */
     int hue, theme, sat, light; int wall; int style_page; uint32_t style_gen; int res_sel;
+    int icon_style, icon_hue, icon_sat;
     char uname[32];
     int dbl, speed; bool swap; uint32_t dbl_test_t; bool dbl_open;
     int tz; char keytest[64];
@@ -92,6 +94,7 @@ static void cp_go(cp_t *c, const char *page, bool push) {
     wm_set_title(c->win, a ? a->name : !strncmp(page, "cat:", 4) ? cats[atoi(page + 4)].name : c->view ? "All Control Panel Items" : "Control Panel");
     c->win->icon = a ? a->icon : ICON_CONTROL_PANEL;
     c->hue = theme_hue; c->sat = theme_sat; c->light = theme_light; c->theme = theme_id; c->wall = wallpaper_id; c->res_sel = 0;
+    c->icon_style = icon_style; c->icon_hue = icon_hue; c->icon_sat = icon_sat;
     strlcpy(c->uname, user_name, sizeof c->uname);
     c->dbl = wm_dblclick_ms; c->speed = mouse_speed; c->swap = mouse_swap_buttons;
     c->tz = tz_offset_minutes;
@@ -472,6 +475,106 @@ static void page_personalization(window_t *w, cp_t *c, int ox, int oy) {
         }
     }
 }
+/* Icon Styler: built-in icon sets (Aero, macOS, Windows XP), a user picture used
+ * as the icon, and global hue/saturation controls applied to every icon. */
+static void custom_icon_cb(void *ctx, const char *path) {
+    char err[96];
+    if (!icon_custom_set_custom(path, err, sizeof err)) {
+        char m[220]; snprintf(m, sizeof m, "That picture cannot be used: %s", err);
+        msgbox("Custom icon", m, MBI_WARNING, MBX_OK, NULL, NULL);
+        return;
+    }
+    icon_style_set(ICONSTYLE_CUSTOM, icon_hue, icon_sat);
+    theme_generation++;
+    settings_save();
+    window_t *w = ctx; if (wm_alive(w)) w->dirty = true;
+    wm_redraw_all();
+}
+static void page_icons(window_t *w, cp_t *c, int ox, int oy) {
+    canvas_t *s = w->surf;
+    c->icon_style = icon_style; c->icon_hue = icon_hue; c->icon_sat = icon_sat;
+    oy -= c->scroll;
+    heading(s, ox + 20, oy + 16, "Change the icons on your computer", "Pick a built-in icon style or use your own picture, then adjust hue and saturation.");
+    int y = oy + 82;
+    int cw = s->w - ox - 40;
+    draw_text(s, FONT_UI_BOLD, ox + 20, y, "Icon style", T.text);
+    y += 24;
+    static const char *styles[] = { "Default (Aero)", "macOS Style", "Windows XP Style", "Custom Picture" };
+    int bx = ox + 24;
+    for (int i = 0; i < ICONSTYLE_COUNT; i++) {
+        if (ui_radio(w, bx, y, styles[i], c->icon_style == i) && c->icon_style != i) {
+            if (i == ICONSTYLE_CUSTOM && !icon_custom_exists()) {
+                file_dialog("Choose an icon picture", USER_DOCS, false, NULL, custom_icon_cb, w);
+            } else {
+                c->icon_style = i;
+                icon_style_set(i, c->icon_hue, c->icon_sat);
+                theme_generation++;
+                settings_save();
+                wm_redraw_all();
+            }
+        }
+        bx += text_width(FONT_UI, styles[i]) + 34;
+    }
+    y += 30;
+    rect_t pv = R(ox + 24, y, MIN(cw - 230, 360), 120);
+    if (pv.w < 220) pv.w = 220;
+    draw_sunken_box(s, pv, T.window_bg);
+    draw_text(s, FONT_SMALL, pv.x + 8, pv.y + 6, "Preview", T.gray_text);
+    static const int sample[] = { ICON_COMPUTER, ICON_FOLDER, ICON_TEXT_FILE, ICON_BROWSER, ICON_MEDIA_PLAYER, ICON_GAME };
+    int n = (int)ARRAY_LEN(sample);
+    int gap = (pv.w - 24 - n * 48) / MAX(1, n - 1);
+    if (gap < 4) gap = 4;
+    for (int i = 0; i < n; i++) {
+        int ix = pv.x + 12 + i * (48 + gap);
+        if (ix + 48 > pv.x + pv.w - 8) break;
+        draw_icon(s, sample[i], 48, ix, pv.y + 28);
+        draw_icon(s, sample[i], 32, ix + 8, pv.y + 80);
+    }
+    int cx = pv.x + pv.w + 16;
+    if (ui_button(w, R(cx, y + 12, 150, 26), "Custom icon...")) file_dialog("Choose an icon picture", USER_DOCS, false, NULL, custom_icon_cb, w);
+    if (icon_custom_exists()) {
+        draw_text(s, FONT_SMALL, cx, y + 46, "Custom picture loaded.", W7_TEXT);
+        if (ui_link(w, cx, y + 64, FONT_UI, "Remove custom picture", W7_LINK)) {
+            icon_custom_remove();
+            if (icon_style == ICONSTYLE_CUSTOM) icon_style_set(ICONSTYLE_AERO, icon_hue, icon_sat);
+            if (c->icon_style == ICONSTYLE_CUSTOM) c->icon_style = ICONSTYLE_AERO;
+            theme_generation++; settings_save(); wm_redraw_all();
+        }
+    } else draw_text(s, FONT_SMALL, cx, y + 46, "Pick any picture (PNG, JPG, ...)", T.gray_text);
+    y += 136;
+    int hw = MIN(cw, 560);
+    draw_text(s, FONT_UI_BOLD, ox + 20, y, "Icon hue", T.text);
+    char vb[32]; snprintf(vb, sizeof vb, "%d degrees", c->icon_hue); draw_text(s, FONT_UI, ox + 105, y, vb, W7_TEXT);
+    if (ui_link(w, ox + 20 + cw - text_width(FONT_UI, "Reset icon colours"), y, FONT_UI, "Reset icon colours", W7_LINK)) {
+        c->icon_hue = 0; c->icon_sat = 0;
+        icon_style_set(icon_style, 0, 0); theme_generation++; settings_save(); wm_redraw_all();
+    }
+    y += 16;
+    for (int i = 0; i < hw - 10; i += 2) {
+        int h = i * 360 / MAX(1, hw - 10);
+        fill_rect(s, ox + 25 + i, y, 2, 8, hsv_to_rgb(h, 190, 245));
+    }
+    if (ui_slider(w, R(ox + 20, y + 10, hw, 24), &c->icon_hue, 0, 359)) {
+        icon_style_set(icon_style, c->icon_hue, c->icon_sat);
+        theme_generation++; settings_save(); wm_redraw_all();
+    }
+    y += 44;
+    int half = (hw - 20) / 2;
+    draw_text(s, FONT_UI_BOLD, ox + 20, y, "Icon saturation", T.text);
+    snprintf(vb, sizeof vb, "%+d%%", c->icon_sat); draw_text(s, FONT_UI, ox + 140, y, c->icon_sat ? vb : "normal", W7_TEXT);
+    uint32_t bc = hsv_to_rgb(c->icon_hue, 190, 235) | 0xFF000000;
+    for (int i = 0; i < half - 10; i += 2) fill_rect(s, ox + 25 + i, y + 20, 2, 8, color_adjust(bc, -100 + i * 200 / MAX(1, half - 10), 0));
+    if (ui_slider(w, R(ox + 20, y + 30, half, 24), &c->icon_sat, -100, 100)) {
+        icon_style_set(icon_style, c->icon_hue, c->icon_sat);
+        theme_generation++; settings_save(); wm_redraw_all();
+    }
+    y += 76;
+    draw_text_wrapped(s, FONT_UI, ox + 24, y, cw, "The hue and saturation apply to every icon: desktop, Start menu, taskbar, Explorer, window titles and Control Panel.", W7_TEXT, 2);
+    y += 36;
+    c->scroll_max = MAX(0, y + c->scroll - s->h);
+    if (c->scroll > c->scroll_max) { c->scroll = c->scroll_max; w->dirty = true; }
+}
+
 /* Advanced appearance, laid out like XP's dialog: a live preview of windows,
  * menus, text and a message box drawn in the current colours (click a part to
  * pick its colour), the item list, a palette and exact RGB values, and the
@@ -1441,6 +1544,7 @@ static void cp_paint(window_t *w) {
     rect_t old = canvas_push_clip(s, R(NAV_W, TOP_H, s->w - NAV_W, s->h - TOP_H));
     if (!a) category_page(w, c, cat, ox, oy);
     else if (!strcmp(a->id, "personalization")) page_personalization(w, c, ox, oy);
+    else if (!strcmp(a->id, "icons")) page_icons(w, c, ox, oy);
     else if (!strcmp(a->id, "advanced")) page_advanced(w, c, ox, oy);
     else if (!strcmp(a->id, "display")) page_display(w, c, ox, oy);
     else if (!strcmp(a->id, "effects")) page_effects(w, c, ox, oy);
@@ -1470,7 +1574,7 @@ static void cp_tick(window_t *w) {
         if (before != devmgr_count() || strcmp(a, b)) w->dirty = true;
     }
 }
-static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound") || !strcmp(c->page, "effects"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
+static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound") || !strcmp(c->page, "effects") || !strcmp(c->page, "icons"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
 static void cp_menu(window_t *w, int id) {
     cp_t *c = w->data;
     if (id <= -1000 && !strcmp(c->page, "effects")) { wm_effects_changed(); settings_save(); }

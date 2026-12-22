@@ -85,6 +85,12 @@ void settings_apply(void) {
         theme_sat = CLAMP(geti("saturation", 0), -100, 100); theme_light = CLAMP(geti("lightness", 0), -60, 60);
         if (id >= 0 && id < THEME_COUNT) theme_apply(id, geti("hue", 0));
     } else if (!boot_safe_mode) theme_apply(theme_id, geti("hue", 0));
+    /* Icon Styler: preset/picture choice plus global hue/saturation. */
+    icon_custom_load();
+    {
+        int ih = geti("icon_hue", 0) % 360; if (ih < 0) ih += 360;
+        icon_style_set(geti("icon_style", icon_style), ih, geti("icon_sat", 0));
+    }
     wallpaper_fit = CLAMP(geti("wallpaper_fit", wallpaper_fit), 0, 2);
     sidebar_open = geti("sidebar", sidebar_open);
     sidebar_tiles = geti("side_tiles", sidebar_tiles);
@@ -115,6 +121,9 @@ void settings_capture(void) {
     snprintf(b, sizeof b, "%d", theme_sat); settings_set("saturation", b);
     snprintf(b, sizeof b, "%d", theme_light); settings_set("lightness", b);
     settings_set("wallpaper", wallpaper_id >= 0 && wallpaper_id < wallpaper_count ? wallpaper_names[wallpaper_id] : "");
+    snprintf(b, sizeof b, "%d", icon_style); settings_set("icon_style", b);
+    snprintf(b, sizeof b, "%d", icon_hue); settings_set("icon_hue", b);
+    snprintf(b, sizeof b, "%d", icon_sat); settings_set("icon_sat", b);
     snprintf(b, sizeof b, "%d", wallpaper_fit); settings_set("wallpaper_fit", b);
     snprintf(b, sizeof b, "%d", sidebar_open ? 1 : 0); settings_set("sidebar", b);
     snprintf(b, sizeof b, "%d", sidebar_tiles); settings_set("side_tiles", b);

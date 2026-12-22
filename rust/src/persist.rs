@@ -5,11 +5,11 @@
 //! engine itself is `kernel::persistk`.
 //!
 //! Strings are byte slices standing for C strings, cut at their first NUL; lengths and
-//! truncation follow the C code (keys of at most 23 bytes, values of 63, 64 entries).
+//! truncation follow the C code (keys of at most 23 bytes, values of 63, entries).
 
 use alloc::vec::Vec;
 
-pub const MAX_SETTINGS: usize = 64;
+pub const MAX_SETTINGS: usize = 128;
 pub const KEY_CAP: usize = 24;
 pub const VAL_CAP: usize = 64;
 /// All 64 maximum-length key/value pairs fit.
@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(s.get(&long[..23]).map(|v| v.len()), Some(63));
         s.set(&long, b"x");                         // the stored key is cut to 23 bytes: no match, a new pair
         assert_eq!(s.n, 3);
-        for i in 0..100 { s.set(alloc::format!("k{}", i).as_bytes(), b"1"); }
+        for i in 0..200 { s.set(alloc::format!("k{}", i).as_bytes(), b"1"); }
         assert_eq!(s.n, MAX_SETTINGS);
     }
     #[test]

@@ -236,6 +236,35 @@ bool user_picture_set_custom(const char *path, char *err, int cap) {
     return true;
 }
 bool user_picture_custom_exists(void) { vnode_t *n = vfs_resolve(CUSTOM_AVATAR, NULL); return n && !n->dir && n->size; }
+bool icon_custom_exists(void) { vnode_t *n = vfs_resolve(CUSTOM_ICON, NULL); return n && !n->dir && n->size; }
+bool icon_custom_load(void) {
+    vnode_t *n = vfs_resolve(CUSTOM_ICON, NULL);
+    if (!n || n->dir || !n->size || !n->data) { icon_custom_clear(); return false; }
+    char err[64];
+    canvas_t *c = image_decode(n->data, n->size, err, sizeof err);
+    if (!c) { icon_custom_clear(); return false; }
+    icon_custom_set_picture(c);
+    canvas_free(c);
+    return true;
+}
+void icon_custom_remove(void) {
+    vnode_t *n = vfs_resolve(CUSTOM_ICON, NULL);
+    if (n) vfs_delete(n);
+    icon_custom_clear();
+}
+bool icon_custom_set_custom(const char *path, char *err, int cap) {
+    vnode_t *n = vfs_resolve(path, NULL);
+    if (!n || n->dir || !n->size || !n->data) { snprintf(err, cap, "The file could not be read."); return false; }
+    canvas_t *test = image_decode(n->data, n->size, err, cap);
+    if (!test) return false;
+    bool tiny = test->w < 2 || test->h < 2;
+    canvas_free(test);
+    if (tiny) { snprintf(err, cap, "The picture is too small."); return false; }
+    vfs_mkdir_p("C:\\WRLD\\Custom");
+    if (!vfs_write_file(CUSTOM_ICON, n->data, n->size)) { snprintf(err, cap, "There is no room to keep a copy of the picture."); return false; }
+    if (!icon_custom_load()) { snprintf(err, cap, "The picture could not be used as an icon."); return false; }
+    return true;
+}
 void draw_user_picture(canvas_t *c, int id, int size, int x, int y)
 {
     if (size <= 0) return;

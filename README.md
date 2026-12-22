@@ -2020,12 +2020,18 @@ device manager's job is to say what the computer has and which driver runs it.
     photographs in `WRLD/Wallpapers` and the account pictures are the 71 photographs in
     `WRLD/Avatars`, all decoded by the same image decoder as the browser. Each wallpaper can be
     cropped to the screen, scaled to fit inside it or stretched to both edges.
-  - **Your own pictures:** **Custom desktop...** in Personalization and **Custom avatar...** in
-    User Accounts open a file dialog; any JPEG, PNG, GIF, BMP or SVG becomes the desktop
-    background ("Your picture" among the backgrounds) or the account picture (the log-on
-    screen, the Start menu and the last tile of the picture grid). A copy is kept in
-    `C:\WRLD\Custom`, so the choice survives the original file moving; the wallpaper is now
-    saved in `wrld.ini` by name.
+  - **Your own pictures:** **Custom desktop...** in Personalization, **Custom avatar...** in
+    User Accounts and **Custom icon...** in the Icon Styler open a file dialog; any JPEG, PNG,
+    GIF, BMP or SVG becomes the desktop background ("Your picture" among the backgrounds), the
+    account picture (the log-on screen, the Start menu and the last tile of the picture grid)
+    or the icon picture. A copy is kept in `C:\WRLD\Custom`, so the choice survives the
+    original file moving; the wallpaper is saved in `wrld.ini` by name.
+  - **Icon Styler (Appearance):** choose **Default (Aero)**, **macOS Style** (glossy 3D icons
+    with blue Mac OS X-style folders) or **Windows XP Style** (saturated Luna-style icons with
+    bold outlines and gloss), or load any picture as the custom icon. **Icon hue** (0-359
+    degrees) and **Icon saturation** recolour every icon live, and the choices are saved in
+    `wrld.ini`. The macOS and Windows XP atlases are generated from the icon artwork by
+    `tools/gen_icon_styles.py` into `assets/icons-mac.bin` and `assets/icons-xp.bin`.
 - **Branding:** a **globe logo** projected from a hand-drawn world map (`tools/globe.py`). It
   spins on the boot screen and is used for the Start button, About and Setup.
 - **Window manager:**
@@ -2170,9 +2176,9 @@ device manager's job is to say what the computer has and which driver runs it.
 - **Command Prompt.**
 - **Control Panel (category style):**
   - Category / Large icons / Small icons views, breadcrumb bar, search, navigation pane.
-  - 16 pages: Personalization, Display, Taskbar, Date and Time, System, Device Manager,
-    Network, Mouse, Keyboard, Sound, Programs and Features, Default Programs, User Accounts,
-    Fonts, Ease of Access.
+  - 17 pages: Personalization, Icon Styler, Display, Taskbar, Date and Time, System, Device
+    Manager, Network, Mouse, Keyboard, Sound, Programs and Features, Default Programs, User
+    Accounts, Fonts, Ease of Access.
 - **Task Manager:** applications, processes, CPU/memory graphs. Restarting
   `shellmanager.exe` from the Processes tab (**Restart** or **End Process**) frees the shell's
   runtime caches (avatar thumbnails, sidebar/start-menu buffers, glyph/shape caches and app
