@@ -42,8 +42,12 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
   (8000-96000 Hz) and bit depth (8-24-bit), and **Apply** saves the sound settings for the next start.
 - **Graphics:** drivers for the Bochs/QEMU, VirtualBox and VMware display adapters, so the
   resolution can be changed at runtime (1024x768 up to 1920x1200 or more).
-- **Memory:** physical RAM is detected and reported up to 512 GB. The kernel heap stays in the
-  low 4 GB window, where device DMA buffers are safe.
+- **Memory and CPU:** physical RAM is detected and reported up to 512 GB. The kernel heap stays in
+  the low 4 GB window, where device DMA buffers are safe. The timer interrupts 250 times a second
+  while still counting milliseconds, and idle processors halt until the next interrupt. Decoded
+  wallpapers are released after the screen-sized copy is built, and the log-on screen and skin
+  previews release their background, preview and divider caches when they close; the desktop does
+  not keep a second copy of its wallpaper.
 - **Security:** optional account password at first-boot setup and the logon screen, an inbound
   firewall in the network stack (blocks unsolicited TCP SYNs and unbound UDP), and a Security
   Center for the firewall, password and shell status.

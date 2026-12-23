@@ -36,8 +36,8 @@ static canvas_t *sm_under;
 /* ---------------- wallpapers ----------------
  * The photographs live in C:\WRLD\Wallpapers and are decoded by the same
  * decoder the browser uses. The screen-sized copy is rebuilt only when the
- * choice or the resolution changes; the decoded source is kept for the theme
- * thumbnails, which are painted on every frame. */
+ * choice or the resolution changes; the decoded source is released once that
+ * copy exists and decoded again only for theme thumbnails or a new choice. */
 static int isin(int a) {   /* a: 0..1023 = 0..2pi, returns -256..256 */
     a &= 1023;
     int neg = a >= 512; if (neg) a -= 512;
@@ -111,6 +111,10 @@ static void wall_scale(canvas_t *dst, canvas_t *src, int fit)
 }
 static canvas_t *wall_src; static int wall_src_id = -1;
 static canvas_t *wall_out; static int wall_out_id = -1, wall_out_fit = -1;
+static void wall_source_drop(void) {
+    if (wall_src) { canvas_free(wall_src); wall_src = NULL; }
+    wall_src_id = -1;
+}
 static canvas_t *wall_source(int id)
 {
     if (wall_src && wall_src_id == id) return wall_src;
@@ -134,7 +138,7 @@ bool wallpaper_set_custom(const char *path, char *err, int cap) {
     canvas_free(test);
     vfs_mkdir_p("C:\\WRLD\\Custom");
     if (!vfs_write_file(CUSTOM_WALLPAPER, n->data, n->size)) { snprintf(err, cap, "There is no room to keep a copy of the picture."); return false; }
-    if (wall_src && wall_src_id == WALLPAPER_CUSTOM) { canvas_free(wall_src); wall_src = NULL; wall_src_id = -1; }
+    if (wall_src && wall_src_id == WALLPAPER_CUSTOM) wall_source_drop();
     wall_out_id = -1;
     wallpaper_id = WALLPAPER_CUSTOM;
     wall_gen++;
@@ -145,7 +149,10 @@ bool wallpaper_custom_exists(void) { vnode_t *n = vfs_resolve(CUSTOM_WALLPAPER, 
 void wallpaper_render(canvas_t *c, int id) {
     if (id < 0 || id >= wallpaper_count - 1) { gfx_clear(c, desktop_color); return; }
     if (!c) return;
-    if (wall_out && wall_out_id == id && wall_out_fit == wallpaper_fit && wall_out->w == c->w && wall_out->h == c->h) {
+    /* Only thumbnails are copied into the preview cache: the desktop already keeps its
+     * finished screen-sized wallpaper, and copying that again would waste megabytes. */
+    bool preview = c->w != SCREEN_W || c->h != SCREEN_H;
+    if (preview && wall_out && wall_out_id == id && wall_out_fit == wallpaper_fit && wall_out->w == c->w && wall_out->h == c->h) {
         memcpy(c->px, wall_out->px, (size_t)c->w * c->h * 4);
         return;
     }
@@ -154,11 +161,13 @@ void wallpaper_render(canvas_t *c, int id) {
     wall_scale(c, src, wallpaper_fit);
     /* remember this size: the theme thumbnails re-render the same 120x80 view
      * on every frame */
-    if (!wall_out || wall_out->w != c->w || wall_out->h != c->h) {
-        if (wall_out) canvas_free(wall_out);
-        wall_out = canvas_new(c->w, c->h);
+    if (preview) {
+        if (!wall_out || wall_out->w != c->w || wall_out->h != c->h) {
+            if (wall_out) canvas_free(wall_out);
+            wall_out = canvas_new(c->w, c->h);
+        }
+        if (wall_out) { memcpy(wall_out->px, c->px, (size_t)c->w * c->h * 4); wall_out_id = id; wall_out_fit = wallpaper_fit; }
     }
-    if (wall_out) { memcpy(wall_out->px, c->px, (size_t)c->w * c->h * 4); wall_out_id = id; wall_out_fit = wallpaper_fit; }
 }
 void shell_wallpaper_changed(void) {
     static int last_id = -1, last_w, last_h, last_fit = -1, last_gen; static uint32_t last_col;
@@ -171,6 +180,7 @@ void shell_wallpaper_changed(void) {
     else {
         if (!wallpaper) wallpaper = canvas_new(SCREEN_W, SCREEN_H);
         wallpaper_render(wallpaper, wallpaper_id);
+        wall_source_drop();        /* the screen-sized copy is enough until the choice or size changes */
     }
     last_gen = wall_gen; last_id = wallpaper_id; last_col = desktop_color; last_fit = wallpaper_fit; last_w = SCREEN_W; last_h = SCREEN_H;
     wm_need_redraw = true;
@@ -2661,6 +2671,8 @@ void shell_init(void) {
  * caches). The active wallpaper and font faces are baseline caches created at
  * boot and stay resident, so a fresh shell starts with its original memory. */
 void desktop_cache_clear(void) {
+    wall_source_drop();
+    if (wall_out) { canvas_free(wall_out); wall_out = NULL; wall_out_id = -1; wall_out_fit = -1; }
     for (int i = 0; i < (int)ARRAY_LEN(avatar_cache); i++)
         if (avatar_cache[i]) { canvas_free(avatar_cache[i]); avatar_cache[i] = NULL; }
     if (side_canvas) { canvas_free(side_canvas); side_canvas = NULL; }

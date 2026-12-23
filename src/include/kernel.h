@@ -76,7 +76,8 @@ void panic(const char *fmt, ...);
 extern bool boot_verbose;
 
 /* ---- timer / rtc ---- */
-#define TIMER_HZ 1000
+#define TIMER_HZ 250
+#define TIMER_STEP_MS (1000 / TIMER_HZ)   /* ticks still count milliseconds */
 extern void (*timer_tick_hook)(uint32_t ticks);
 struct regs;
 extern void (*watchdog_hook)(struct regs *r, uint32_t ticks);   /* timer interrupt, every 64 ms */

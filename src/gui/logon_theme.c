@@ -1194,12 +1194,20 @@ void logon_fullscreen_preview(const logon_skin_t *s) {
     }
     memcpy(screen.px, saved->px, (size_t)SCREEN_W * SCREEN_H * 4);
     canvas_free(saved);
+    logon_backgrounds_release();
     wm_redraw_all();
 }
 
-/* The welcome screen does not need full-screen cached backgrounds after it
- * has signed in. Kept here with the cache so logon.c does not own theme data. */
+/* The welcome screen and the skin previews do not need their decoded backgrounds,
+ * preview canvas or divider after they close. Kept here with the cache so logon.c
+ * and the skin apps do not own theme data. */
 void logon_backgrounds_release(void) {
-    for (int i = 0; i < 3; i++) { canvas_free(bgc[i].c); bgc[i].c = NULL; }
+    for (int i = 0; i < 3; i++) {
+        canvas_free(bgc[i].c); bgc[i].c = NULL; bgc[i].key = 0;
+    }
+    bgc_next = 0;
+    if (preview_canvas) { canvas_free(preview_canvas); preview_canvas = NULL; }
+    if (divider_img) { canvas_free(divider_img); divider_img = NULL; }
+    divider_tried = false;
 }
 

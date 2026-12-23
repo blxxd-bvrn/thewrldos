@@ -15,6 +15,9 @@ use core::ptr::{self, null_mut};
  * deadline in whole ticks is never reached before the clock shows it, and the real-time clock
  * moves with the monotonic one. */
 extern "C" { static tick_tsc: u64; fn vfs_node_ref(n: *mut Vnode); }
+/* Keep in step with TIMER_HZ in src/include/kernel.h: timer_ticks() advances by this many
+ * milliseconds per interrupt, while the TSC gives sub-tick precision. */
+const TICK_MS: u64 = 4;
 static mut TSC_PER_MS: u64 = 0;
 static mut LAST_NS: u64 = 0;
 /// Nanoseconds since boot.
@@ -35,8 +38,8 @@ pub(super) unsafe fn mono_ns() -> u64 {
         0
     } else {
         let mut delta = now.wrapping_sub(base);
-        if delta > TSC_PER_MS.saturating_mul(2) { delta = TSC_PER_MS; }
-        (delta.saturating_mul(1_000_000) / TSC_PER_MS).min(999_999)
+        if delta > TSC_PER_MS.saturating_mul(TICK_MS) { delta = TSC_PER_MS.saturating_mul(TICK_MS); }
+        (delta.saturating_mul(1_000_000) / TSC_PER_MS).min(TICK_MS * 1_000_000 - 1)
     };
     let ns = (t as u64 * 1_000_000 + sub).max(LAST_NS);
     LAST_NS = ns;
@@ -56,7 +59,7 @@ pub(super) unsafe fn real_ns() -> u64 {
 }
 unsafe fn epoch_ms() -> i64 { (real_ns() / 1_000_000) as i64 }
 /// The tick (timer_ticks) at which the monotonic clock has certainly reached `ns`.
-pub(super) fn tick_at(ns: u64) -> u32 { ns.div_ceil(1_000_000) as u32 }
+pub(super) fn tick_at(ns: u64) -> u32 { (ns.div_ceil(1_000_000).div_ceil(TICK_MS) * TICK_MS) as u32 }
 fn ns_ts(ns: u64) -> [i64; 2] { [(ns / 1_000_000_000) as i64, (ns % 1_000_000_000) as i64] }
 fn ts_ns(ts: [i64; 2]) -> u64 { if ts[0] < 0 || ts[1] < 0 { 0 } else { (ts[0] as u64).saturating_mul(1_000_000_000).saturating_add(ts[1] as u64) } }
 unsafe fn sys_clock_gettime(vm: *mut Uvm, clk: u64, ut: u64) -> i64 {

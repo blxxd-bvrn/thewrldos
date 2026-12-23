@@ -12,13 +12,13 @@ void (*watchdog_hook)(regs_t *r, uint32_t ticks);
  * time within a tick from it, so its nanoseconds stay in step with the tick */
 volatile uint64_t tick_tsc;
 static void timer_irq(regs_t *r) {
-    ticks++;
+    ticks += TIMER_STEP_MS;             /* ticks are milliseconds, at 250 interrupts/s */
     uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); tick_tsc = ((uint64_t)hi << 32) | lo;
     if (timer_tick_hook) timer_tick_hook(ticks);
     if (watchdog_hook && !(ticks & 63)) watchdog_hook(r, ticks);
-    if (!(ticks & 3)) { extern void ps2_poll(void); ps2_poll(); }
-    if (cpu_idle_flag) idle_ticks++;
-    else { task_t *t = task_current(); if (t) t->cpu_ms++; }
+    { extern void ps2_poll(void); ps2_poll(); }   /* every 4 ms, as the old 1 kHz / 4 counter did */
+    if (cpu_idle_flag) idle_ticks += TIMER_STEP_MS;
+    else { task_t *t = task_current(); if (t) t->cpu_ms += TIMER_STEP_MS; }
 }
 void timer_init(void) {
     uint32_t div = 1193182 / TIMER_HZ;
@@ -73,7 +73,7 @@ static void lapic_start(void) {
         uint32_t delta = 0xFFFFFFFFu - apic_timer_current();
         if (delta > 100000) per_ms = delta / 10;
     }
-    apic_timer_set_periodic(32, per_ms);         /* periodic, vector 32 */
+    apic_timer_set_periodic(32, per_ms * TIMER_STEP_MS);         /* periodic, vector 32 */
     lapic_on = true;
     klog("timer: 8259 timer silent, using the local APIC timer%s (%u counts/ms)",
          apic_x2apic() ? " (x2APIC)" : "", per_ms);
@@ -83,8 +83,8 @@ void timer_check(void) {
     if (boot_force_lapic) { klog("timer: the local APIC timer was requested on the command line"); lapic_start(); return; }
     uint32_t t0 = ticks;
     bool timed = timer_pit_wait_us(30000);
-    /* A working 1 kHz IRQ0 gives about 30 ticks in that window; a stray edge or
-     * two is not enough to run the scheduler on. */
+    /* A working timer advances the millisecond tick by at least 10 in that 30 ms
+     * window; a stray edge or two is not enough to run the scheduler on. */
     if (timed ? ticks - t0 >= 10 : ticks != t0) return;
     if (!timed) klog("timer: PIT channel 2 did not finish its delay");
     lapic_start();

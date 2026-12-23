@@ -223,7 +223,7 @@ static void scan_fixed(void) {
         if (ps2 & 2) add(DC_MOUSE, DS_WORKING, &drv_i8042mou, "ACPI\\PNP0F13", (ps2 & 4) ? "PS/2 wheel mouse (IntelliMouse-compatible)" : "PS/2-compatible mouse",
                          "Keyboard controller (ports 60h/64h), IRQ 12", "This device is working properly.");
     }
-    add(DC_SYSTEM, DS_WORKING, &drv_pit, "ACPI\\PNP0100", "System timer", "Ports 40h-43h, IRQ 0", "Ticks 1000 times a second.");
+    add(DC_SYSTEM, DS_WORKING, &drv_pit, "ACPI\\PNP0100", "System timer", "Ports 40h-43h, IRQ 0", "Ticks 250 times a second (millisecond timebase).");
     add(DC_SYSTEM, DS_WORKING, &drv_rtc, "ACPI\\PNP0B00", "System CMOS/real-time clock", "Ports 70h-71h", "This device is working properly.");
     add(DC_SOUND, DS_WORKING, &drv_pcspk, "ACPI\\PNP0800", "PC speaker", "Port 61h", "This device is working properly.");
     if (uart_present(0x3F8)) add(DC_PORTS, DS_WORKING, &drv_serial, "ACPI\\PNP0501", "Communications port (COM1)", "Ports 3F8h-3FFh", "Carries the kernel log.");

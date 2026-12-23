@@ -277,6 +277,7 @@ static void mk_destroy(window_t *w) {
     for (int i = 0; i < m->nwp; i++) kfree(m->wp_names[i]);
     if (m->prev) canvas_free(m->prev);
     kfree(m);
+    logon_backgrounds_release();
 }
 void logonmaker_open(const char *skin) {
     window_t *w = wm_create("Logon Skin Maker", -1, -1, MIN(940, SCREEN_W - 40), MIN(600, SCREEN_H - 70), WF_RESIZABLE);
@@ -399,6 +400,7 @@ static void th_destroy(window_t *w) {
     th_t *t = w->data;
     for (int i = 0; i < 32; i++) if (t->thumb[i]) canvas_free(t->thumb[i]);
     kfree(t);
+    logon_backgrounds_release();
 }
 static void th_activate(window_t *w, bool active) { if (active) { logon_skins_load(); w->dirty = true; } }
 void logonthemer_open(void) {
