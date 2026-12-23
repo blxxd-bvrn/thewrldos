@@ -1,19 +1,19 @@
 ; THE WRLD OS logon skin, made with Logon Skin Maker. You can also edit it here.
-; Layout is signin, classic, vista, longhorn or mac. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP
+; Layout is signin, classic, aurora, blue or galaxy. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP
 ; path (leave it empty for the drawn background).
 
 [Skin]
-Name=Mac OS X
-Description=Mac OS X-style login: a purple starfield aurora with a clean centred light panel, user tile, password field and Back / Forgot Password / Log In buttons.
-Layout=mac
+Name=THE WRLD OS Galaxy
+Description=THE WRLD OS galaxy login: a purple starfield with a centred light panel, user tile, password field and round action buttons.
+Layout=galaxy
 
 [Text]
-Title=Mac OS X
+Title=THE WRLD OS
 Subtitle=
 Brand=
 
 [Background]
-Image=
+Image=C:\WRLD\Wallpapers\WRLD Galaxy.jpg
 
 [Options]
 ShowClock=0

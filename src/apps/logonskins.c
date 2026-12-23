@@ -113,6 +113,7 @@ static void mk_set_layout(mk_t *m, int layout) {
     memcpy(m->sk.col, d.col, sizeof d.col);
     strlcpy(m->sk.title, d.title, sizeof m->sk.title); strlcpy(m->sk.subtitle, d.subtitle, sizeof m->sk.subtitle);
     strlcpy(m->sk.brand, d.brand, sizeof m->sk.brand);
+    if (d.image[0]) { strlcpy(m->sk.image, d.image, sizeof m->sk.image); mk_scan_wallpapers(m); }
     m->sk.layout = layout; m->role_shown = -1;
 }
 static void mk_general(window_t *w, mk_t *m, int x, int y, int cw) {
@@ -130,13 +131,13 @@ static void mk_general(window_t *w, mk_t *m, int x, int y, int cw) {
     draw_text(s, FONT_UI, x, y + 4, "Description:", T.text);
     ui_textbox(w, R(x + 80, y, cw - 80, 22), m->sk.desc, sizeof m->sk.desc);
     y += 34;
-    draw_group(s, R(x, y, cw, 74), "Layout");
+    draw_group(s, R(x, y, cw, 98), "Layout");
     if (ui_radio(w, x + 12, y + 20, "Sign-in screen", m->sk.layout == LOGON_LAYOUT_SIGNIN)) mk_set_layout(m, LOGON_LAYOUT_SIGNIN);
     if (ui_radio(w, x + 150, y + 20, "Classic (XP)", m->sk.layout == LOGON_LAYOUT_CLASSIC)) mk_set_layout(m, LOGON_LAYOUT_CLASSIC);
-    if (ui_radio(w, x + 12, y + 44, "Windows Vista", m->sk.layout == LOGON_LAYOUT_VISTA)) mk_set_layout(m, LOGON_LAYOUT_VISTA);
-    if (ui_radio(w, x + 150, y + 44, "Longhorn", m->sk.layout == LOGON_LAYOUT_LONGHORN)) mk_set_layout(m, LOGON_LAYOUT_LONGHORN);
-    if (ui_radio(w, x + 242, y + 44, "Mac OS X", m->sk.layout == LOGON_LAYOUT_MAC)) mk_set_layout(m, LOGON_LAYOUT_MAC);
-    y += 86;
+    if (ui_radio(w, x + 12, y + 44, "THE WRLD OS Aurora", m->sk.layout == LOGON_LAYOUT_AURORA)) mk_set_layout(m, LOGON_LAYOUT_AURORA);
+    if (ui_radio(w, x + 160, y + 44, "THE WRLD OS Blue", m->sk.layout == LOGON_LAYOUT_BLUE)) mk_set_layout(m, LOGON_LAYOUT_BLUE);
+    if (ui_radio(w, x + 12, y + 68, "THE WRLD OS Galaxy", m->sk.layout == LOGON_LAYOUT_GALAXY)) mk_set_layout(m, LOGON_LAYOUT_GALAXY);
+    y += 110;
     bool signin = m->sk.layout != LOGON_LAYOUT_CLASSIC;
     draw_text(s, FONT_UI, x, y + 4, signin ? "Title:" : "Signing in:", T.text);
     ui_textbox(w, R(x + 80, y, cw - 80, 22), m->sk.title, sizeof m->sk.title);

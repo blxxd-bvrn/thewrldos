@@ -75,7 +75,7 @@ static void signin_bg(canvas_t *c, const logon_skin_t *s) {
     }
     kfree(g);
 }
-/* ---------------- Vista / Longhorn / Mac backgrounds ---------------- */
+/* ---------------- Aurora / Blue / Galaxy backgrounds ---------------- */
 static int tri_wave(int a, int period) {
     if (period <= 0) return 0;
     int m = a % (period * 2);
@@ -122,7 +122,7 @@ static void bg_render_grid(canvas_t *c, const logon_skin_t *s, bg_sample_t fn, i
     }
     kfree(g);
 }
-static uint32_t vista_sample(const logon_skin_t *s, int W, int H, int x, int y) {
+static uint32_t aurora_sample(const logon_skin_t *s, int W, int H, int x, int y) {
     const uint32_t *k = s->col;
     int u = x * 256 / MAX(W, 1), v = y * 256 / MAX(H, 1);
     int t = CLAMP((v * 3 + u) / 4, 0, 255);
@@ -152,8 +152,8 @@ static uint32_t vista_sample(const logon_skin_t *s, int W, int H, int x, int y) 
     if (b) c = mix(c, mix(k[LC_GLOW1], WHITE, 180), b * 85 >> 8);
     return c;
 }
-static void vista_bg(canvas_t *c, const logon_skin_t *s) { bg_render_grid(c, s, vista_sample, 8); }
-static uint32_t longhorn_sample(const logon_skin_t *s, int W, int H, int x, int y) {
+static void aurora_bg(canvas_t *c, const logon_skin_t *s) { bg_render_grid(c, s, aurora_sample, 8); }
+static uint32_t blue_sample(const logon_skin_t *s, int W, int H, int x, int y) {
     const uint32_t *k = s->col;
     int u = x * 256 / MAX(W, 1), v = y * 256 / MAX(H, 1);
     int t = CLAMP((v * 4 + u) / 5, 0, 255);
@@ -185,8 +185,8 @@ static uint32_t longhorn_sample(const logon_skin_t *s, int W, int H, int x, int 
     if (b) c = mix(c, WHITE, b * 95 >> 8);
     return c;
 }
-static void longhorn_bg(canvas_t *c, const logon_skin_t *s) { bg_render_grid(c, s, longhorn_sample, 8); }
-static uint32_t mac_sample(const logon_skin_t *s, int W, int H, int x, int y) {
+static void blue_bg(canvas_t *c, const logon_skin_t *s) { bg_render_grid(c, s, blue_sample, 8); }
+static uint32_t galaxy_sample(const logon_skin_t *s, int W, int H, int x, int y) {
     const uint32_t *k = s->col;
     int u = x * 256 / MAX(W, 1), v = y * 256 / MAX(H, 1);
     int t = CLAMP((v * 3 + u) / 4, 0, 255);
@@ -219,9 +219,9 @@ static uint32_t xs32(uint32_t *state) {
     *state = x;
     return x;
 }
-static void mac_bg(canvas_t *c, const logon_skin_t *s) {
+static void galaxy_bg(canvas_t *c, const logon_skin_t *s) {
     int W = c->w, H = c->h;
-    bg_render_grid(c, s, mac_sample, 8);
+    bg_render_grid(c, s, galaxy_sample, 8);
     uint32_t seed = 0x9E3779B9u ^ ((uint32_t)W * 73856093u) ^ ((uint32_t)H * 19349663u);
     if (!seed) seed = 1;
     int count = CLAMP(W * H / 2600, 200, 380);
@@ -294,12 +294,14 @@ void logon_background(canvas_t *c, const logon_skin_t *s) {
         }
     canvas_t *n = canvas_new(c->w, c->h);
     canvas_t *dst = n ? n : c;
-    if (s->layout == LOGON_LAYOUT_CLASSIC) classic_bg(dst, s);
-    else if (s->layout == LOGON_LAYOUT_VISTA) vista_bg(dst, s);
-    else if (s->layout == LOGON_LAYOUT_LONGHORN) longhorn_bg(dst, s);
-    else if (s->layout == LOGON_LAYOUT_MAC) mac_bg(dst, s);
-    else signin_bg(dst, s);
-    if (s->image[0]) image_bg(dst, s->image);
+    bool drawn = s->image[0] && image_bg(dst, s->image);
+    if (!drawn) {
+        if (s->layout == LOGON_LAYOUT_CLASSIC) classic_bg(dst, s);
+        else if (s->layout == LOGON_LAYOUT_AURORA) aurora_bg(dst, s);
+        else if (s->layout == LOGON_LAYOUT_BLUE) blue_bg(dst, s);
+        else if (s->layout == LOGON_LAYOUT_GALAXY) galaxy_bg(dst, s);
+        else signin_bg(dst, s);
+    }
     if (!n) return;
     bgcache_t *e = &bgc[bgc_next]; bgc_next = (bgc_next + 1) % 3;
     if (e->c) canvas_free(e->c);
@@ -723,7 +725,7 @@ static void draw_double_left(canvas_t *c, int cx, int cy, int h, uint32_t col) {
         for (int i = 0; i < half; i++) fill_rect(c, tip + i, cy - i, 1, 2 * i + 1, col);
     }
 }
-static void longhorn_link(canvas_t *c, const logon_skin_t *s, rect_t r, const char *label, bool hot) {
+static void blue_link(canvas_t *c, const logon_skin_t *s, rect_t r, const char *label, bool hot) {
     int tx = r.x + 7, ty = r.y + (r.h - font_height(FONT_UI_BOLD)) / 2;
     if (hot) {
         gradient_round_rect(c, r.x, r.y, r.w, r.h, r.h / 2, s->col[LC_BUTTON_TOP], s->col[LC_BUTTON_BOTTOM]);
@@ -731,8 +733,8 @@ static void longhorn_link(canvas_t *c, const logon_skin_t *s, rect_t r, const ch
     } else draw_text(c, FONT_UI_BOLD, tx, ty, label, s->col[LC_TEXT]);
 }
 
-/* ---------------- the Vista welcome layout ---------------- */
-static void vista_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
+/* ---------------- the Aurora welcome layout ---------------- */
+static void aurora_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
     int W = c->w, H = c->h;
     const uint32_t *k = s->col;
     logon_background(c, s);
@@ -776,19 +778,11 @@ static void vista_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) 
                  mix(k[LC_GLOW3], WHITE, 70));
     draw_right_arrow(c, acx + 1, acy, 10, WHITE);
 
-    /* glossy blue bottom bar */
-    int bar_h = 52, bar_y = H - bar_h;
-    for (int j = 0; j < bar_h; j++) {
-        uint32_t col = mix(mix(k[LC_BG_BOTTOM], k[LC_GLOW3], 140), darken(k[LC_BG_BOTTOM], 30), j * 255 / MAX(1, bar_h - 1));
-        blend_rect(c, 0, bar_y + j, W, 1, col, 190);
-    }
-    blend_rect(c, 0, bar_y + 2, W, 10, WHITE, 35);
-    hline(c, 0, bar_y, W, mix(k[LC_GLOW2], WHITE, 150));
-    hline(c, 0, bar_y + 1, W, mix(k[LC_GLOW2], WHITE, 70));
-    hline(c, 0, H - 1, W, mix(k[LC_BG_BOTTOM], BLACK, 90));
+    /* no bottom banner: the controls and branding float over the background */
+    int cyb = H - 30;
 
-    /* ease of access button, left of the bar */
-    int bs = 32, bx = 18, by = bar_y + (bar_h - bs) / 2;
+    /* ease of access button, bottom left */
+    int bs = 32, bx = 18, by = cyb - bs / 2;
     if (s->show_help) {
         st->hit[HIT_HELP] = R(bx, by, bs, bs);
         bool hot = st->hot == HIT_HELP || st->help;
@@ -806,16 +800,18 @@ static void vista_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) 
         draw_thick_line(c, cx0, cy0 + 5, cx0 + 4, cy0 + 10, 2, WHITE);
     }
 
-    /* small WRLD globe, title and subtitle centred in the bar */
-    int gs = 32, cyb = bar_y + bar_h / 2;
+    /* small WRLD globe and title centred near the bottom */
+    int gs = 28;
     int tw = s->title[0] ? text_width(FONT_UI_BOLD, s->title) : 0;
     int sw = s->subtitle[0] ? text_width(FONT_UI, s->subtitle) : 0;
     int total = gs + (tw ? 10 + tw : 0) + (sw ? 12 + sw : 0);
     int cx0 = (W - total) / 2;
     draw_icon(c, ICON_LOGO, gs, cx0, cyb - gs / 2);
     int tx = cx0 + gs;
+    uint32_t shadow = mix(k[LC_BG_BOTTOM], BLACK, 140);
     if (tw) {
         tx += 10;
+        draw_text(c, FONT_UI_BOLD, tx + 1, cyb - font_height(FONT_UI_BOLD) / 2 + 1, s->title, shadow);
         draw_text(c, FONT_UI_BOLD, tx, cyb - font_height(FONT_UI_BOLD) / 2, s->title, WHITE);
         tx += tw;
     }
@@ -824,8 +820,8 @@ static void vista_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) 
         draw_text(c, FONT_UI, tx, cyb - font_height(FONT_UI) / 2, s->subtitle, mix(WHITE, k[LC_SUBTEXT], 100));
     }
 
-    /* glossy red/orange power button, right of the bar */
-    int pbw = 38, pbh = 24, pbx = W - 18 - pbw, pby = bar_y + (bar_h - pbh) / 2;
+    /* glossy red/orange power button, bottom right */
+    int pbw = 38, pbh = 24, pbx = W - 18 - pbw, pby = cyb - pbh / 2;
     st->hit[HIT_POWER] = R(pbx - 4, pby - 4, pbw + 8, pbh + 8);
     bool ph = st->hot == HIT_POWER;
     uint32_t ptop = lighten(k[LC_ACCENT], ph ? 110 : 70), pbot = ph ? k[LC_ACCENT] : darken(k[LC_ACCENT], 25);
@@ -856,8 +852,8 @@ static void vista_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) 
     if (st->help && s->show_help) help_panel(c, s, st, W - 318, 38);
 }
 
-/* ---------------- the Longhorn welcome layout ---------------- */
-static void longhorn_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
+/* ---------------- the Blue welcome layout ---------------- */
+static void blue_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
     int W = c->w, H = c->h;
     const uint32_t *k = s->col;
     logon_background(c, s);
@@ -887,7 +883,7 @@ static void longhorn_render(canvas_t *c, const logon_skin_t *s, logon_state_t *s
     draw_round_rect(c, px, py, pw, ph, 10, mix(k[LC_GLOW3], WHITE, 120));
 
     /* heading */
-    const char *title = s->title[0] ? s->title : "Please log on to Windows";
+    const char *title = s->title[0] ? s->title : "Please log on to THE WRLD OS";
     int tf = FONT_LARGE_BOLD;
     int tw = text_width(tf, title);
     int ty = py + 13;
@@ -965,14 +961,14 @@ static void longhorn_render(canvas_t *c, const logon_skin_t *s, logon_state_t *s
     int stw = text_width(FONT_UI_BOLD, shut), ctw = text_width(FONT_UI_BOLD, cancel);
     st->hit[HIT_POWER] = R(px + 14, fy - 1, stw + 14, 22);
     st->hit[HIT_CANCEL] = R(px + pw - 14 - ctw - 14, fy - 1, ctw + 14, 22);
-    longhorn_link(c, s, st->hit[HIT_POWER], shut, st->hot == HIT_POWER);
-    longhorn_link(c, s, st->hit[HIT_CANCEL], cancel, st->hot == HIT_CANCEL);
+    blue_link(c, s, st->hit[HIT_POWER], shut, st->hot == HIT_POWER);
+    blue_link(c, s, st->hit[HIT_CANCEL], cancel, st->hot == HIT_CANCEL);
 
     if (st->help && s->show_help) help_panel(c, s, st, W - 318, 38);
 }
 
-/* ---------------- the Mac OS X style layout ---------------- */
-static void mac_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
+/* ---------------- the Galaxy welcome layout ---------------- */
+static void galaxy_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
     int W = c->w, H = c->h;
     const uint32_t *k = s->col;
     uint32_t ink = k[LC_PANEL_TEXT];
@@ -994,14 +990,14 @@ static void mac_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
     /* top: globe, title, subtitle */
     if (s->show_globe) draw_globe(c, (W - 64) / 2, py + 12, 64, -36 + st->frame * 2);
     int title_y = py + (s->show_globe ? 72 : 16);
-    const char *title = s->title[0] ? s->title : "Mac OS X";
+    const char *title = s->title[0] ? s->title : "THE WRLD OS";
     int tw = text_width(FONT_XL, title);
     if (tw > pw - 30) draw_text_ellipsis(c, FONT_XL, px + 15, title_y, pw - 30, title, ink);
     else draw_text(c, FONT_XL, px + (pw - tw) / 2, title_y, title, ink);
     int sub_y = title_y + font_height(FONT_XL) + 1;
     char sub[96];
     if (s->subtitle[0]) snprintf(sub, sizeof sub, "%s", s->subtitle);
-    else snprintf(sub, sizeof sub, "%s's Mac", user_name[0] ? user_name : "User");
+    else snprintf(sub, sizeof sub, "%s's WRLD OS", user_name[0] ? user_name : "User");
     uint32_t sub_grey = mix(ink, WHITE, 150);
     int sw = text_width(FONT_UI, sub);
     if (sw > pw - 30) draw_text_ellipsis(c, FONT_UI, px + 15, sub_y, pw - 30, sub, sub_grey);
@@ -1120,9 +1116,9 @@ void logon_render(canvas_t *c, const logon_skin_t *s, logon_state_t *st) {
     for (int i = 0; i < HIT_COUNT; i++) st->hit[i] = R(0, 0, 0, 0);
     rect_t old = canvas_push_clip(c, R(0, 0, c->w, c->h));
     if (s->layout == LOGON_LAYOUT_CLASSIC) classic_render(c, s, st);
-    else if (s->layout == LOGON_LAYOUT_VISTA) vista_render(c, s, st);
-    else if (s->layout == LOGON_LAYOUT_LONGHORN) longhorn_render(c, s, st);
-    else if (s->layout == LOGON_LAYOUT_MAC) mac_render(c, s, st);
+    else if (s->layout == LOGON_LAYOUT_AURORA) aurora_render(c, s, st);
+    else if (s->layout == LOGON_LAYOUT_BLUE) blue_render(c, s, st);
+    else if (s->layout == LOGON_LAYOUT_GALAXY) galaxy_render(c, s, st);
     else signin_render(c, s, st);
     c->clip = old;
 }
@@ -1157,7 +1153,7 @@ void logon_preview(canvas_t *dst, rect_t r, const logon_skin_t *s, int vw, int v
     }
     logon_state_t st; memset(&st, 0, sizeof st);
     st.preview = true;
-    st.selected = (s->layout == LOGON_LAYOUT_SIGNIN || s->layout == LOGON_LAYOUT_VISTA || s->layout == LOGON_LAYOUT_MAC);
+    st.selected = (s->layout == LOGON_LAYOUT_SIGNIN || s->layout == LOGON_LAYOUT_AURORA || s->layout == LOGON_LAYOUT_GALAXY);
     logon_render(preview_canvas, s, &st);
     canvas_shrink_into(dst, r, preview_canvas);
 }
@@ -1167,7 +1163,7 @@ void logon_fullscreen_preview(const logon_skin_t *s) {
     memcpy(saved->px, screen.px, (size_t)SCREEN_W * SCREEN_H * 4);
     logon_state_t st; memset(&st, 0, sizeof st);
     st.preview = true;
-    st.selected = (s->layout == LOGON_LAYOUT_SIGNIN || s->layout == LOGON_LAYOUT_VISTA || s->layout == LOGON_LAYOUT_MAC);
+    st.selected = (s->layout == LOGON_LAYOUT_SIGNIN || s->layout == LOGON_LAYOUT_AURORA || s->layout == LOGON_LAYOUT_GALAXY);
     mouse_state_t ms; key_event_t ke;
     while (keyboard_poll(&ke)) {}
     int prev = 1;

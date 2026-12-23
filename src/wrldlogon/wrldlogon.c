@@ -34,9 +34,9 @@ const char *logon_color_label(int r, int layout) {
 const char *logon_layout_name(int l) {
     switch (l) {
     case LOGON_LAYOUT_CLASSIC: return "Classic (XP)";
-    case LOGON_LAYOUT_VISTA: return "Windows Vista";
-    case LOGON_LAYOUT_LONGHORN: return "Longhorn";
-    case LOGON_LAYOUT_MAC: return "Mac OS X";
+    case LOGON_LAYOUT_AURORA: return "THE WRLD OS Aurora";
+    case LOGON_LAYOUT_BLUE: return "THE WRLD OS Blue";
+    case LOGON_LAYOUT_GALAXY: return "THE WRLD OS Galaxy";
     default: return "Sign-in screen";
     }
 }
@@ -44,18 +44,18 @@ const char *logon_layout_name(int l) {
 static const char *layout_key(int l) {
     switch (l) {
     case LOGON_LAYOUT_CLASSIC: return "classic";
-    case LOGON_LAYOUT_VISTA: return "vista";
-    case LOGON_LAYOUT_LONGHORN: return "longhorn";
-    case LOGON_LAYOUT_MAC: return "mac";
+    case LOGON_LAYOUT_AURORA: return "aurora";
+    case LOGON_LAYOUT_BLUE: return "blue";
+    case LOGON_LAYOUT_GALAXY: return "galaxy";
     default: return "signin";
     }
 }
 
 static int layout_from_key(const char *v) {
     if (!strcasecmp(v, "classic")) return LOGON_LAYOUT_CLASSIC;
-    if (!strcasecmp(v, "vista")) return LOGON_LAYOUT_VISTA;
-    if (!strcasecmp(v, "longhorn")) return LOGON_LAYOUT_LONGHORN;
-    if (!strcasecmp(v, "mac")) return LOGON_LAYOUT_MAC;
+    if (!strcasecmp(v, "aurora")) return LOGON_LAYOUT_AURORA;
+    if (!strcasecmp(v, "blue")) return LOGON_LAYOUT_BLUE;
+    if (!strcasecmp(v, "galaxy")) return LOGON_LAYOUT_GALAXY;
     return LOGON_LAYOUT_SIGNIN;
 }
 
@@ -76,10 +76,11 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
         c[LC_PANEL_TOP] = HEX(0x00309C); c[LC_PANEL_BOTTOM] = HEX(0x5A7EDC); c[LC_PANEL_TEXT] = WHITE;
         c[LC_BUTTON_TOP] = HEX(0xFFC830); c[LC_BUTTON_BOTTOM] = WHITE; c[LC_BUTTON_TEXT] = HEX(0x0A2A8C);
         break;
-    case LOGON_LAYOUT_VISTA:
-        strlcpy(s->name, "Windows Vista", sizeof s->name);
-        strlcpy(s->title, "Windows Vista", sizeof s->title);
-        strlcpy(s->subtitle, "Home Basic", sizeof s->subtitle);
+    case LOGON_LAYOUT_AURORA:
+        strlcpy(s->name, "THE WRLD OS Aurora", sizeof s->name);
+        strlcpy(s->title, "THE WRLD OS", sizeof s->title);
+        strlcpy(s->desc, "THE WRLD OS welcome screen: a green aurora night sky, a glass user tile and account fields.", sizeof s->desc);
+        strlcpy(s->image, "C:\\WRLD\\Wallpapers\\WRLD Aurora.jpg", sizeof s->image);
         s->show_clock = false; s->show_guest = false; s->show_help = true; s->show_globe = false;
         c[LC_BG_TOP] = HEX(0xA8DCC4); c[LC_BG_BOTTOM] = HEX(0x1E6B9C);
         c[LC_GLOW1] = HEX(0xE8F6E8); c[LC_GLOW2] = HEX(0x5EB8C8); c[LC_GLOW3] = HEX(0x2A7EC4);
@@ -87,9 +88,11 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
         c[LC_PANEL_TOP] = HEX(0xF4F7F9); c[LC_PANEL_BOTTOM] = HEX(0xB8C8D2); c[LC_PANEL_TEXT] = HEX(0x162A36);
         c[LC_BUTTON_TOP] = HEX(0xF4FAFF); c[LC_BUTTON_BOTTOM] = HEX(0x8AC4E8); c[LC_BUTTON_TEXT] = HEX(0x0A2A4A);
         break;
-    case LOGON_LAYOUT_LONGHORN:
-        strlcpy(s->name, "Longhorn", sizeof s->name);
-        strlcpy(s->title, "Please log on to Windows", sizeof s->title);
+    case LOGON_LAYOUT_BLUE:
+        strlcpy(s->name, "THE WRLD OS Blue", sizeof s->name);
+        strlcpy(s->title, "Please log on to THE WRLD OS", sizeof s->title);
+        strlcpy(s->desc, "THE WRLD OS blue logon: deep blue light streaks, a glass panel with account tiles and Shut down / Cancel links.", sizeof s->desc);
+        strlcpy(s->image, "C:\\WRLD\\Wallpapers\\WRLD Blue.jpg", sizeof s->image);
         s->show_clock = false; s->show_guest = false; s->show_help = false; s->show_globe = true;
         c[LC_BG_TOP] = HEX(0x0A2A7A); c[LC_BG_BOTTOM] = HEX(0x2A62C8);
         c[LC_GLOW1] = HEX(0x1A4AB8); c[LC_GLOW2] = HEX(0x4A8AE8); c[LC_GLOW3] = HEX(0x8CC8FF);
@@ -97,9 +100,11 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
         c[LC_PANEL_TOP] = HEX(0x9CC8F0); c[LC_PANEL_BOTTOM] = HEX(0x3A7ACA); c[LC_PANEL_TEXT] = WHITE;
         c[LC_BUTTON_TOP] = HEX(0xF0F7FF); c[LC_BUTTON_BOTTOM] = HEX(0x8CC4F0); c[LC_BUTTON_TEXT] = HEX(0x0A2A5A);
         break;
-    case LOGON_LAYOUT_MAC:
-        strlcpy(s->name, "Mac OS X", sizeof s->name);
-        strlcpy(s->title, "Mac OS X", sizeof s->title);
+    case LOGON_LAYOUT_GALAXY:
+        strlcpy(s->name, "THE WRLD OS Galaxy", sizeof s->name);
+        strlcpy(s->title, "THE WRLD OS", sizeof s->title);
+        strlcpy(s->desc, "THE WRLD OS galaxy login: a purple starfield with a centred light panel, user tile, password field and round action buttons.", sizeof s->desc);
+        strlcpy(s->image, "C:\\WRLD\\Wallpapers\\WRLD Galaxy.jpg", sizeof s->image);
         s->show_clock = false; s->show_guest = false; s->show_help = false; s->show_globe = true;
         c[LC_BG_TOP] = HEX(0x14082E); c[LC_BG_BOTTOM] = HEX(0x521E86);
         c[LC_GLOW1] = HEX(0xB23AD8); c[LC_GLOW2] = HEX(0xF25CC8); c[LC_GLOW3] = HEX(0x4A4AC8);
@@ -127,7 +132,7 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
 static logon_skin_t skins[MAX_SKINS];
 static int nskins;
 static bool skins_loaded;
-static const char *const builtin_skins[] = { "Sign In", "XP Classic", "Midnight", "Sunrise", "Olive Classic", "Windows Vista", "Longhorn", "Mac OS X" };
+static const char *const builtin_skins[] = { "Sign In", "XP Classic", "Midnight", "Sunrise", "Olive Classic", "THE WRLD OS Aurora", "THE WRLD OS Blue", "THE WRLD OS Galaxy" };
 
 static uint32_t parse_col(const char *v) {
     while (*v == ' ') v++;
@@ -188,9 +193,9 @@ static int builtin_layout(const char *file) {
     if (!strcasecmp(file, "Sign In") || !strcasecmp(file, "Midnight") ||
         !strcasecmp(file, "Sunrise") || !strcasecmp(file, "Olive Classic")) return LOGON_LAYOUT_SIGNIN;
     if (!strcasecmp(file, "XP Classic")) return LOGON_LAYOUT_CLASSIC;
-    if (!strcasecmp(file, "Windows Vista")) return LOGON_LAYOUT_VISTA;
-    if (!strcasecmp(file, "Longhorn")) return LOGON_LAYOUT_LONGHORN;
-    if (!strcasecmp(file, "Mac OS X")) return LOGON_LAYOUT_MAC;
+    if (!strcasecmp(file, "THE WRLD OS Aurora")) return LOGON_LAYOUT_AURORA;
+    if (!strcasecmp(file, "THE WRLD OS Blue")) return LOGON_LAYOUT_BLUE;
+    if (!strcasecmp(file, "THE WRLD OS Galaxy")) return LOGON_LAYOUT_GALAXY;
     return -1;
 }
 
@@ -259,7 +264,7 @@ bool logon_skin_save(const logon_skin_t *s) {
     if (!t) return false;
     int o = snprintf(t, 4096,
         "; THE WRLD OS logon skin, made with Logon Skin Maker. You can also edit it here.\r\n"
-        "; Layout is signin, classic, vista, longhorn or mac. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP\r\n"
+        "; Layout is signin, classic, aurora, blue or galaxy. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP\r\n"
         "; path (leave it empty for the drawn background).\r\n\r\n"
         "[Skin]\r\nName=%s\r\nDescription=%s\r\nLayout=%s\r\n\r\n"
         "[Text]\r\nTitle=%s\r\nSubtitle=%s\r\nBrand=%s\r\n\r\n"

@@ -77,7 +77,7 @@ static void reset_for_skin(void) {
     bool help = ls.help && nonclassic;
     memset(&ls, 0, sizeof ls);
     login_pw[0] = 0;
-    ls.selected = (lay == LOGON_LAYOUT_SIGNIN || lay == LOGON_LAYOUT_VISTA || lay == LOGON_LAYOUT_MAC) && user_password[0];
+    ls.selected = (lay == LOGON_LAYOUT_SIGNIN || lay == LOGON_LAYOUT_AURORA || lay == LOGON_LAYOUT_GALAXY) && user_password[0];
     ls.help = help;
 }
 /* the user asked to sign in: true when that is done */
@@ -146,7 +146,7 @@ void welcome_screen(void) {
                 case HIT_HINT: ls.hint = !ls.hint; break;
                 case HIT_CANCEL:
                     login_pw[0] = 0; ls.bad_pw = false;
-                    if (cur_skin->layout == LOGON_LAYOUT_LONGHORN) ls.selected = false;
+                    if (cur_skin->layout == LOGON_LAYOUT_BLUE) ls.selected = false;
                     break;
                 case HIT_HELP_CLOSE: ls.help = false; break;
                 case HIT_NEXT_SKIN: {

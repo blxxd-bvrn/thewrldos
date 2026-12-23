@@ -1,19 +1,19 @@
 ; THE WRLD OS logon skin, made with Logon Skin Maker. You can also edit it here.
-; Layout is signin, classic, vista, longhorn or mac. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP
+; Layout is signin, classic, aurora, blue or galaxy. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP
 ; path (leave it empty for the drawn background).
 
 [Skin]
-Name=Windows Vista
-Description=Windows Vista-style welcome screen: soft green-to-blue aurora, a glass user tile, account fields and a glossy bottom bar.
-Layout=vista
+Name=THE WRLD OS Aurora
+Description=THE WRLD OS welcome screen: a green aurora night sky, a glass user tile and account fields.
+Layout=aurora
 
 [Text]
-Title=Windows Vista
-Subtitle=Home Basic
+Title=THE WRLD OS
+Subtitle=
 Brand=
 
 [Background]
-Image=
+Image=C:\WRLD\Wallpapers\WRLD Aurora.jpg
 
 [Options]
 ShowClock=0
