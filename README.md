@@ -1090,6 +1090,16 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       state/backend checks (including MOCS/L3CC context, self-test, resident-cache and 2D
       texture paths); `display` prints stage, BAR, forcewake, GTT, display, modeset, RCS and
       3D diagnostics. See [Intel GPU bring-up](docs/INTEL_GPU.md).
+    - **AMD GCN/DCE bring-up driver** (`amdgpu`, `src/kernel/amdgpu.c`,
+      `amdgpu_dce.c`, `src/include/amdgpu.h`): opt-in AMD GCN1-4/DCE6-11 support.
+      `amdgpu=probe` maps BAR5 read-only and logs the PCI ID/GCN/DCE family;
+      `amdgpu=validate` adds a read-only DCE timing/plane/clock snapshot; and
+      `amdgpu=modeset` performs an experimental DCE timing/primary-plane commit
+      using the generic modeset core, reusing the firmware framebuffer and
+      restoring every touched register on failure. No display PLL/link training,
+      VRAM/GART allocation or 3D path yet; no physical AMD validation has been
+      completed. See [AMD GCN/DCE](docs/AMD_GCN.md); `make check-amd` runs the
+      host tests.
     - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
       `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
@@ -1104,7 +1114,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
     - **Other GPU inventory** (`gpudetect.c`): a read-only PCI inventory names AMD/ATI,
       NVIDIA and other display-class adapters in the kernel log (vendor/device/class/revision)
       without writing config space or MMIO and without claiming a driver, modeset or 3D path.
-      `make check-intel` runs its matcher/summary tests.
+      `make check-intel` runs its matcher/summary tests. See
+      [Validation](docs/VALIDATION.md) for the host/QEMU validation runner and the
+      `gpuval` boot-time read-only GPU report.
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
       Native paravirtual 3D backends offload eligible D3D10/D3D11 draws and eligible large

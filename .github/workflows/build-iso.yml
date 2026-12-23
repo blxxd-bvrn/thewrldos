@@ -26,6 +26,11 @@ jobs:
       - name: Make room (the runner's unused SDKs)
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
 
+      - name: Host validation suites
+        run: |
+          sudo apt-get install -y -qq build-essential python3 >/dev/null
+          make check-all
+
       - name: Build both editions
         run: bash tools/build-iso.sh .
 
@@ -41,6 +46,24 @@ jobs:
           H=$(grep -a 'memory:' /tmp/ser-8192.log | sed 's/.*heap \([0-9]*\) MB.*/\1/')
           echo "8 GB heap: $H MB"
           if [ "${H:-0}" -le 4000 ]; then echo "heap not extended past 4 GiB"; exit 1; fi
+
+      - name: Validation report (ISO)
+        continue-on-error: true
+        run: |
+          if [ -f tools/validate.py ] && command -v qemu-system-x86_64 >/dev/null 2>&1; then
+            python3 tools/validate.py --skip-host --iso wrldos64.iso --mode quick || true
+          fi
+
+      - name: Keep validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-report
+          path: |
+            validation-report.*
+            reports/**
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Checksums
         run: |

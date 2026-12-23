@@ -16,6 +16,8 @@
 #include "virtgpu.h"
 #include "intelgpu.h"
 #include "gpudetect.h"
+#include "amdgpu.h"
+extern bool amdgpu_cmdline_requested(void);
 
 bool video_boot_framebuffer(void) {
     basicfb_mode_t m = { bootinfo.fb_width, bootinfo.fb_height, bootinfo.fb_pitch, bootinfo.fb_bpp,
@@ -305,6 +307,20 @@ void video_init(void) {
         for (int i = 0; i < shown; i++) {
             char gs[192];
             if (gpudetect_summary(i, gs, sizeof gs) > 0) klog("gpudetect: %s", gs);
+        }
+    }
+    /* AMD GCN read-only probe is strictly opt-in via amdgpu=... cmdline. */
+    if (amdgpu_cmdline_requested()) {
+        for (int i = 0; i < n; i++) {
+            if (!amdgpu_match(&devs[i])) continue;
+            bool ok = amdgpu_probe(&devs[i]);
+            klog("amdgpu: %s", amdgpu_status());
+            if (ok) {
+                char diag[640];
+                amdgpu_diagnostics(diag, sizeof diag);
+                klog("amdgpu: %s", diag);
+            }
+            break;
         }
     }
     if ((drv == DRV_SVGA || drv == DRV_VGPU || intelgpu_available()) && !boot_safe_mode) gpu3d_init();
