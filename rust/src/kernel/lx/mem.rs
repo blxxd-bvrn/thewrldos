@@ -277,6 +277,7 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
     }
     (*dst).brk_start = (*src).brk_start;
     (*dst).brk = (*src).brk;
+    (*dst).stack_floor = (*src).stack_floor;
     let mut v = (*dst).vmas;
     while !v.is_null() {
         let mut va = (*v).start;
@@ -479,10 +480,33 @@ pub unsafe fn uvm_protect(vm: *mut Uvm, start: u64, len: u64, prot: c_int) -> i6
     }
     0
 }
+/// Grow the main stack down to cover a fault at `a` when it is just below the current
+/// stack mapping. The fault must stay within STACK_GROW_STEP of the current bottom,
+/// remain above the reserved low guard page (`stack_floor`), and not overlap any
+/// existing mapping. Returns the (possibly extended) stack VMA, or null.
+unsafe fn grow_stack(vm: *mut Uvm, a: u64) -> *mut Vma {
+    let floor = (*vm).stack_floor;
+    if floor == 0 { return null_mut(); }
+    let va = a & !(PAGE - 1);
+    let lowest = floor.saturating_add(PAGE);          /* the guard page itself is never mapped */
+    if va < lowest { return null_mut(); }
+    let mut prev: *mut Vma = null_mut();
+    let mut v = (*vm).vmas;
+    while !v.is_null() && (*v).start <= va {
+        prev = v;
+        v = (*v).next;
+    }
+    if v.is_null() || (*v).flags & VMF_STACK == 0 { return null_mut(); }
+    if (*v).start.saturating_sub(va) > STACK_GROW_STEP { return null_mut(); }
+    if !prev.is_null() && (*prev).end > va { return null_mut(); }
+    (*v).start = va;
+    v
+}
 /// Demand paging; false = segmentation fault.
 pub unsafe fn uvm_fault(vm: *mut Uvm, a: u64, write: bool) -> bool {
     if !(USER_LO..USER_HI).contains(&a) { return false; }
-    let v = uvm_find(vm, a);
+    let mut v = uvm_find(vm, a);
+    if v.is_null() { v = grow_stack(vm, a); }
     if v.is_null() || (*v).prot == 0 { return false; }
     if write && (*v).prot & VM_WRITE == 0 { return false; }
     let va = a & !(PAGE - 1);

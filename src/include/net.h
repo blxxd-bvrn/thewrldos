@@ -10,6 +10,9 @@ static inline uint32_t htonl(uint32_t v) { return __builtin_bswap32(v); }
 static inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
 void ip_to_str(uint32_t ip, char *buf);                  /* buf >= 16 */
 bool str_to_ip(const char *s, uint32_t *ip);
+/* loopback route 127.0.0.0/8 (src/net/loopback.c) */
+bool net_ipv4_is_loopback(uint32_t ip);
+uint32_t net_loopback_addr(void);
 
 /* ---- packet parsers (rust/src/net.rs) ----
  * Each checks a received packet and returns false (or -1) for one to drop. Offsets are into

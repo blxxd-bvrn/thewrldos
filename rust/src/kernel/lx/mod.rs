@@ -155,7 +155,10 @@ pub const MMAP_TOP: u64 = 0x0000_7F00_0000_0000;     /* mmap() grows down from h
 pub const EXE_BASE: u64 = 0x0000_5555_5555_4000;     /* where a PIE executable goes */
 pub const INTERP_BASE: u64 = 0x0000_7FFF_F700_0000;  /* ld-linux */
 pub const STACK_TOP: u64 = 0x0000_7FFF_FFFF_F000;
-pub const STACK_SIZE: u64 = 8 << 20;
+pub const STACK_SIZE: u64 = 8 << 20;                  /* default RLIMIT_STACK */
+pub const STACK_INITIAL: u64 = 256 << 10;             /* initially mapped stack window */
+pub const STACK_GROW_STEP: u64 = 1 << 20;             /* furthest a single fault may grow the stack */
+pub const STACK_LIMIT_MAX: u64 = 64 << 20;            /* hard cap on automatic stack growth */
 pub const PAGE: u64 = 4096;
 #[inline] pub fn palign(x: u64) -> u64 { x.wrapping_add(PAGE - 1) & !(PAGE - 1) }
 
@@ -237,6 +240,7 @@ pub struct Uvm {
     pub pml4: *mut u64,
     pub vmas: *mut Vma,                             /* sorted by address */
     pub brk_start: u64, pub brk: u64,
+    pub stack_floor: u64,                           /* guard page below the grow-down stack; 0: none */
     pub pages: u32,                                 /* resident pages */
 }
 
@@ -263,6 +267,8 @@ pub struct SigAction { pub handler: u64, pub flags: u64, pub restorer: u64, pub 
 pub struct LxProc {
     pub pid: c_int,                                 /* = pid of the main thread's task */
     pub ppid: c_int,                                /* pid of the parent process, 0 for the shell's children */
+    pub pgid: c_int,                                /* process group id */
+    pub sid: c_int,                                 /* session id */
     pub vm: *mut Uvm,
     pub fds: [*mut LxFile; LX_MAXFD],
     pub fdflags: [c_int; LX_MAXFD],                 /* FD_CLOEXEC */
@@ -284,6 +290,9 @@ pub struct LxProc {
     pub alarm_iv: u32,
     pub sig_child_pid: c_int, pub sig_child_status: c_int,   /* what the next SIGCHLD reports */
     pub vm_borrowed: bool,                          /* vfork child: runs in its parent's memory until execve or exit */
+    pub stopped: bool,                              /* job control: stopped by SIGSTOP/SIGTSTP/... */
+    pub stop_sig: c_int,                            /* signal that stopped the process */
+    pub execed: bool,                               /* the image has been replaced by execve */
 }
 
 #[repr(C)]

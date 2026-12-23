@@ -198,8 +198,13 @@ unsafe fn build_image(p: *mut LxProc, n: *mut Vnode, vm: *mut Uvm, argv: &[Vec<u
         let lin = lp::wrld_to_linux(&wp, 256);
         setstr(&mut (*p).exe, &lin);
     }
-    /* stack */
-    if uvm_map(vm, STACK_TOP - STACK_SIZE, STACK_SIZE, VM_READ | VM_WRITE, VMF_STACK, true, ptr::null(), 0, 0, null_mut()) < 0 {
+    /* stack: start with a small window and grow down on demand to RLIMIT_STACK,
+     * leaving an unmapped guard page at the low boundary. */
+    let stack_max = (*p).rlim[3][0].min(STACK_LIMIT_MAX).max(2 * PAGE);
+    let stack_guard = STACK_TOP - stack_max;
+    let stack_init = STACK_INITIAL.min(stack_max - PAGE).max(PAGE);
+    (*vm).stack_floor = stack_guard;
+    if uvm_map(vm, STACK_TOP - stack_init, stack_init, VM_READ | VM_WRITE, VMF_STACK, true, ptr::null(), 0, 0, null_mut()) < 0 {
         bprintf(err, format_args!("Could not map the stack.")); return false;
     }
     const DEFENV: [&[u8]; 8] = [b"PATH=/usr/local/bin:/usr/bin:/bin", b"HOME=/home/user", b"USER=user", b"LOGNAME=user",
@@ -299,6 +304,8 @@ pub unsafe extern "C" fn lx_spawn(wrld_path: *const c_char, argc: c_int, argv: *
     let t = thread_new(p, basename(&wpath), &r, 0);
     if t.is_null() { bprintf(errb, format_args!("Not enough memory to start the program.")); return fail(p); }
     (*p).pid = (*t).pid;
+    (*p).pgid = (*p).pid;
+    (*p).sid = (*p).pid;
     lxlog!("linux: started {} as pid {} (entry {:x})", B(&(*p).exe), (*p).pid, r.eip);
     (*p).pid
 }
@@ -357,6 +364,7 @@ pub unsafe fn lx_fork_ex(r: *mut Regs, stack: u64, set_tls: bool, tls: u64, flag
     if vfork { (*c).vm = (*p).vm; (*c).vm_borrowed = true; } else { (*c).vm = uvm_clone((*p).vm); }
     if (*c).vm.is_null() { zfree(c); return -ENOMEM; }
     (*c).con = (*p).con; (*c).umask = (*p).umask; (*c).ppid = (*p).pid;
+    (*c).pgid = (*p).pgid; (*c).sid = (*p).sid;                  /* child inherits group and session */
     (*c).acts = (*p).acts;                                       /* fork inherits the dispositions */
     (*c).rlim = (*p).rlim;
     (*c).no_new_privs = (*p).no_new_privs; (*c).dumpable = (*p).dumpable; (*c).pdeathsig = (*p).pdeathsig;
@@ -485,6 +493,7 @@ pub unsafe fn lx_execve(r: *mut Regs, upath: u64, uargv: u64, uenvp: u64) -> i64
     arch_set_user_fs(0);
     lx_sig_reset(p);
     (*p).exiting = false; (*p).exit_code = 0; (*p).term_sig = 0;
+    (*p).execed = true;
     let exe = (*p).exe;
     setstr(&mut (*self_).name, basename(&exe));
     *r = nr;
@@ -492,15 +501,101 @@ pub unsafe fn lx_execve(r: *mut Regs, upath: u64, uargv: u64, uenvp: u64) -> i64
     0
 }
 
-/* wait4(): collect a child that has ended */
-struct Zombie { pid: c_int, ppid: c_int, status: c_int, next: *mut Zombie }
-static mut ZOMBIES: *mut Zombie = null_mut();
+/* ---------------- process groups and sessions ---------------- */
+/// getpgid(): the process group of pid (0: the caller).
+pub unsafe fn lx_getpgid(p: *mut LxProc, pid: c_int) -> i64 {
+    if pid < 0 { return -EINVAL; }
+    let q = if pid == 0 || pid == (*p).pid { p } else {
+        let q = lx_proc_by_pid(pid);
+        if q.is_null() { return -ESRCH; }
+        q
+    };
+    (*q).pgid as i64
+}
+/// getsid(): the session of pid (0: the caller).
+pub unsafe fn lx_getsid(p: *mut LxProc, pid: c_int) -> i64 {
+    if pid < 0 { return -EINVAL; }
+    let q = if pid == 0 || pid == (*p).pid { p } else {
+        let q = lx_proc_by_pid(pid);
+        if q.is_null() { return -ESRCH; }
+        q
+    };
+    if (*q).sid != (*p).sid { return -EPERM; }
+    (*q).sid as i64
+}
+/// setpgid(): move a process (the caller or one of its children before execve) into a
+/// process group of the same session.
+pub unsafe fn lx_setpgid(p: *mut LxProc, pid: c_int, pgid: c_int) -> i64 {
+    if pid < 0 || pgid < 0 { return -EINVAL; }
+    let target = if pid == 0 || pid == (*p).pid { p } else {
+        let q = lx_proc_by_pid(pid);
+        if q.is_null() { return -ESRCH; }
+        if (*q).ppid != (*p).pid { return -EPERM; }
+        if (*q).execed { return -EACCES; }
+        q
+    };
+    let pgid = if pgid == 0 { (*target).pid } else { pgid };
+    if (*target).sid != (*p).sid { return -EPERM; }
+    if (*target).pid == (*target).sid { return -EPERM; }          /* a session leader cannot change group */
+    if pgid != (*target).pid {
+        let mut found = false;
+        let mut t = task_list();
+        while !t.is_null() {
+            let l = lx_of(t);
+            if !l.is_null() && !(*l).proc_.is_null() {
+                let q = (*l).proc_;
+                if (*q).pgid == pgid && (*q).sid == (*p).sid { found = true; break; }
+            }
+            t = (*t).next;
+        }
+        if !found { return -EPERM; }                             /* no such group in this session */
+    }
+    (*target).pgid = pgid;
+    0
+}
+/// setsid(): new session and process group, led by the caller.
+pub unsafe fn lx_setsid(p: *mut LxProc) -> i64 {
+    if (*p).pid == (*p).pgid { return -EPERM; }                   /* already a group leader */
+    (*p).sid = (*p).pid;
+    (*p).pgid = (*p).pid;
+    (*p).sid as i64
+}
 
+/* ---------------- wait4(), waitid() ---------------- */
+struct Zombie { pid: c_int, ppid: c_int, pgid: c_int, status: c_int, next: *mut Zombie }
+static mut ZOMBIES: *mut Zombie = null_mut();
+pub const JOB_STOP: c_int = 1;
+pub const JOB_CONT: c_int = 2;
+struct JobEvent { pid: c_int, ppid: c_int, pgid: c_int, kind: c_int, status: c_int, next: *mut JobEvent }
+static mut JOB_EVENTS: *mut JobEvent = null_mut();
+
+/// Remember a stop or continue for the parent's wait4()/waitid().
+pub unsafe fn lx_job_event(p: *mut LxProc, kind: c_int, status: c_int) {
+    if p.is_null() || (*p).ppid <= 0 { return; }
+    let e = kmalloc(core::mem::size_of::<JobEvent>()) as *mut JobEvent;
+    if e.is_null() { return; }
+    (*e).pid = (*p).pid; (*e).ppid = (*p).ppid; (*e).pgid = (*p).pgid;
+    (*e).kind = kind; (*e).status = status;
+    (*e).next = JOB_EVENTS; JOB_EVENTS = e;
+}
+unsafe fn drop_job_events(pid: c_int) {
+    let mut jp: *mut *mut JobEvent = ptr::addr_of_mut!(JOB_EVENTS);
+    while !(*jp).is_null() {
+        let e = *jp;
+        if (*e).pid == pid {
+            *jp = (*e).next;
+            kfree(e as *mut c_void);
+        } else {
+            jp = ptr::addr_of_mut!((*e).next);
+        }
+    }
+}
 unsafe fn record_zombie(p: *mut LxProc) {
+    drop_job_events((*p).pid);
     if (*p).ppid <= 0 { return; }
     let z = kmalloc(core::mem::size_of::<Zombie>()) as *mut Zombie;
     if z.is_null() { return; }
-    (*z).pid = (*p).pid; (*z).ppid = (*p).ppid;
+    (*z).pid = (*p).pid; (*z).ppid = (*p).ppid; (*z).pgid = (*p).pgid;
     (*z).status = if (*p).term_sig != 0 { (*p).term_sig & 0x7F } else { ((*p).exit_code & 0xFF) << 8 };
     (*z).next = ZOMBIES; ZOMBIES = z;
 }
@@ -513,8 +608,41 @@ unsafe fn child_exists(p: *mut LxProc, pid: c_int) -> bool {
     }
     false
 }
+fn wait_id_matches(idtype: c_int, id: c_int, pid: c_int, pgid: c_int) -> bool {
+    match idtype { 0 => true, 1 => pid == id, 2 => pgid == id, _ => false }
+}
+unsafe fn wait_child_id_exists(p: *mut LxProc, idtype: c_int, id: c_int) -> bool {
+    let mut t = task_list();
+    while !t.is_null() {
+        let l = lx_of(t);
+        if !l.is_null() && !(*l).proc_.is_null() {
+            let q = (*l).proc_;
+            if q != p && (*q).ppid == (*p).pid && wait_id_matches(idtype, id, (*q).pid, (*q).pgid) { return true; }
+        }
+        t = (*t).next;
+    }
+    let mut z = ptr::read_volatile(ptr::addr_of!(ZOMBIES));
+    while !z.is_null() {
+        if (*z).ppid == (*p).pid && wait_id_matches(idtype, id, (*z).pid, (*z).pgid) { return true; }
+        z = (*z).next;
+    }
+    false
+}
+unsafe fn wait_siginfo(p: *mut LxProc, uinfo: u64, pid: c_int, code: c_int, status: c_int) -> bool {
+    if uinfo == 0 { return true; }
+    let mut si = [0u8; 128];
+    si[0..4].copy_from_slice(&SIGCHLD.to_le_bytes());
+    si[8..12].copy_from_slice(&code.to_le_bytes());
+    si[16..20].copy_from_slice(&pid.to_le_bytes());
+    si[20..24].copy_from_slice(&1000u32.to_le_bytes());
+    si[24..28].copy_from_slice(&status.to_le_bytes());
+    super::sig::uwrite((*p).vm, uinfo, si.as_ptr(), 128)
+}
 pub unsafe fn lx_wait4(p: *mut LxProc, pid: c_int, ustatus: u64, options: c_int, urusage: u64) -> i64 {
-    let nohang = options & 1 != 0;                               /* WNOHANG */
+    const WNOHANG: c_int = 1;
+    const WUNTRACED: c_int = 2;
+    const WCONTINUED: c_int = 8;
+    let nohang = options & WNOHANG != 0;
     loop {
         let mut pp: *mut *mut Zombie = ptr::addr_of_mut!(ZOMBIES);
         let mut z: *mut Zombie = null_mut();
@@ -530,7 +658,80 @@ pub unsafe fn lx_wait4(p: *mut LxProc, pid: c_int, ustatus: u64, options: c_int,
             if urusage != 0 { let ru = [0u8; 144]; if !uout((*p).vm, urusage, ru.as_ptr(), 144) { return -EFAULT; } }
             return reaped as i64;
         }
+        if options & (WUNTRACED | WCONTINUED) != 0 {
+            let mut jp: *mut *mut JobEvent = ptr::addr_of_mut!(JOB_EVENTS);
+            while !(*jp).is_null() {
+                let e = *jp;
+                let want = ((*e).kind == JOB_STOP && options & WUNTRACED != 0) ||
+                           ((*e).kind == JOB_CONT && options & WCONTINUED != 0);
+                if want && (*e).ppid == (*p).pid && (pid <= 0 || (*e).pid == pid) {
+                    *jp = (*e).next;
+                    let (status, reaped) = ((*e).status, (*e).pid);
+                    kfree(e as *mut c_void);
+                    if ustatus != 0 && !uput((*p).vm, ustatus, &status) { return -EFAULT; }
+                    if urusage != 0 { let ru = [0u8; 144]; if !uout((*p).vm, urusage, ru.as_ptr(), 144) { return -EFAULT; } }
+                    return reaped as i64;
+                }
+                jp = ptr::addr_of_mut!((*e).next);
+            }
+        }
         if !child_exists(p, pid) { return -ECHILD; }
+        if nohang { return 0; }
+        if interrupted() { return -EINTR; }
+        super::wait_event(0);
+    }
+}
+/// waitid(): wait for a child to exit, stop or continue, leaving a siginfo_t.
+pub unsafe fn lx_waitid(p: *mut LxProc, idtype: c_int, mut id: c_int, uinfo: u64, options: c_int) -> i64 {
+    const P_ALL: c_int = 0;
+    const P_PGID: c_int = 2;
+    const WNOHANG: c_int = 1;
+    const WSTOPPED: c_int = 2;
+    const WEXITED: c_int = 4;
+    const WCONTINUED: c_int = 8;
+    const WNOWAIT: c_int = 0x0100_0000;
+    const CLD_EXITED: c_int = 1;
+    const CLD_KILLED: c_int = 2;
+    const CLD_STOPPED: c_int = 5;
+    const CLD_CONTINUED: c_int = 6;
+    if options & !(WNOHANG | WSTOPPED | WEXITED | WCONTINUED | WNOWAIT) != 0 { return -EINVAL; }
+    if options & (WEXITED | WSTOPPED | WCONTINUED) == 0 { return -EINVAL; }
+    if !(P_ALL..=P_PGID).contains(&idtype) { return -EINVAL; }
+    if idtype == P_PGID && id == 0 { id = (*p).pgid; }
+    if idtype != P_ALL && id < 0 { return -EINVAL; }
+    let nohang = options & WNOHANG != 0;
+    let nowait = options & WNOWAIT != 0;
+    loop {
+        if options & WEXITED != 0 {
+            let mut zp: *mut *mut Zombie = ptr::addr_of_mut!(ZOMBIES);
+            while !(*zp).is_null() {
+                let z = *zp;
+                if (*z).ppid == (*p).pid && wait_id_matches(idtype, id, (*z).pid, (*z).pgid) {
+                    let st = (*z).status;
+                    let (code, si_status) = if st & 0x7F == 0 { (CLD_EXITED, (st >> 8) & 0xFF) } else { (CLD_KILLED, st & 0x7F) };
+                    if !wait_siginfo(p, uinfo, (*z).pid, code, si_status) { return -EFAULT; }
+                    if !nowait { *zp = (*z).next; kfree(z as *mut c_void); }
+                    return 0;
+                }
+                zp = ptr::addr_of_mut!((*z).next);
+            }
+        }
+        if options & (WSTOPPED | WCONTINUED) != 0 {
+            let mut jp: *mut *mut JobEvent = ptr::addr_of_mut!(JOB_EVENTS);
+            while !(*jp).is_null() {
+                let e = *jp;
+                let want = ((*e).kind == JOB_STOP && options & WSTOPPED != 0) ||
+                           ((*e).kind == JOB_CONT && options & WCONTINUED != 0);
+                if want && (*e).ppid == (*p).pid && wait_id_matches(idtype, id, (*e).pid, (*e).pgid) {
+                    let (code, si_status) = if (*e).kind == JOB_STOP { (CLD_STOPPED, ((*e).status >> 8) & 0xFF) } else { (CLD_CONTINUED, SIGCONT) };
+                    if !wait_siginfo(p, uinfo, (*e).pid, code, si_status) { return -EFAULT; }
+                    if !nowait { *jp = (*e).next; kfree(e as *mut c_void); }
+                    return 0;
+                }
+                jp = ptr::addr_of_mut!((*e).next);
+            }
+        }
+        if !wait_child_id_exists(p, idtype, id) { return -ECHILD; }
         if nohang { return 0; }
         if interrupted() { return -EINTR; }
         super::wait_event(0);
@@ -646,11 +847,31 @@ pub unsafe extern "C" fn lx_return_check(r: *mut Regs) {
     let t = task_current();
     let th = lx_of(t);
     if th.is_null() { return; }
-    if (*(*th).proc_).exiting { lx_thread_exit((*(*th).proc_).exit_code); }
-    if (*th).sig_frame { (*th).sig_frame = false; }      /* a fault already built the frame */
-    else { lx_signal_deliver(r); }
+    let p = (*th).proc_;
+    /* a stopped process blocks here before it can enter ring 3 again; SIGCONT or SIGKILL
+     * gets it out of the loop */
+    loop {
+        if (*p).exiting { lx_thread_exit((*p).exit_code); }
+        if (*p).stopped {
+            let all = (*p).sig_pending | (*th).sig_pending;
+            if all & sig_bit(SIGKILL) == 0 {
+                if all & sig_bit(SIGCONT) != 0 {
+                    lx_process_continue(p);
+                } else {
+                    wait_event(0);
+                    continue;
+                }
+            }
+        }
+        if (*th).sig_frame { (*th).sig_frame = false; }  /* a fault already built the frame */
+        else { lx_signal_deliver(r); }
+        if (*p).exiting { lx_thread_exit((*p).exit_code); }
+        if !(*p).stopped { break; }
+        let all = (*p).sig_pending | (*th).sig_pending;
+        if all & (sig_bit(SIGKILL) | sig_bit(SIGCONT)) != 0 { continue; }
+        wait_event(0);
+    }
     (*th).sys_eintr = false;                             /* one restart opportunity per call */
-    if (*(*th).proc_).exiting { lx_thread_exit((*(*th).proc_).exit_code); }
     (*r).eflags = ((*r).eflags & 0x0CD5) | 0x202;        /* user flags only, interrupts on */
     (*r).cs = 0x2B; (*r).ss = 0x23;
     let now = timer_ticks();

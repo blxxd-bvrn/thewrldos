@@ -73,7 +73,10 @@ struct Sock {
     laddr: u32, raddr: u32,
     lport: u16, rport: u16,
     udp_bound: bool,
-    reuseaddr: bool, nodelay: bool,
+    stack_listen: bool,              /* port registered with the kernel TCP stack */
+    lb: bool,                        /* loopback socket: queues stay local, no Ethernet */
+    reuseaddr: bool, reuseport: bool, nodelay: bool,
+    rcv_timeout_ms: u32, snd_timeout_ms: u32,
     so_error: c_int,
     tcb: *mut Tcb,                   /* stream socket */
     inet_next: *mut Sock,
@@ -223,13 +226,19 @@ unsafe fn sock_take(s: *mut Sock, peek: bool) -> *mut Msg {
 }
 unsafe fn sock_recv(s: *mut Sock, d: *mut u8, n: u64, nb: bool, peek: bool) -> i64 {
     let mut got = 0u64;
+    let timeout = (*s).rcv_timeout_ms;
+    let t0 = timer_ticks();
     while got < n {
         let m = sock_take(s, peek);
         if m.is_null() {
             if (*s).peer_gone || (*s).peer.is_null() { return got as i64; }
             if nb { return if got != 0 { got as i64 } else { -EAGAIN }; }
             if interrupted() { return -EINTR; }
-            super::wait_event(0);
+            if timeout != 0 {
+                let el = timer_ticks().wrapping_sub(t0);
+                if el >= timeout { return if got != 0 { got as i64 } else { -EAGAIN }; }
+                super::wait_event(timeout - el);
+            } else { super::wait_event(0); }
             continue;
         }
         let avail = (*m).len - (*m).off;
@@ -248,10 +257,16 @@ unsafe fn sock_recv(s: *mut Sock, d: *mut u8, n: u64, nb: bool, peek: bool) -> i
 }
 unsafe fn sock_send(s: *mut Sock, src: *const u8, n: u64, nb: bool, fds: &[*mut LxFile]) -> i64 {
     if (*s).peer.is_null() || (*s).peer_gone { return -EPIPE; }
+    let timeout = (*s).snd_timeout_ms;
+    let t0 = timer_ticks();
     while (*(*s).peer).qlen > SOCK_QLEN {
         if nb { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        super::wait_event(0);
+        if timeout != 0 {
+            let el = timer_ticks().wrapping_sub(t0);
+            if el >= timeout { return -EAGAIN; }
+            super::wait_event(timeout - el);
+        } else { super::wait_event(0); }
     }
     let m = msg_new(src, n);
     if m.is_null() { return -ENOMEM; }
@@ -264,10 +279,53 @@ unsafe fn sock_send(s: *mut Sock, src: *const u8, n: u64, nb: bool, fds: &[*mut 
 /// Linux sockaddr_in, as it appears in memory: 16 bytes, network byte order.
 #[repr(C)] #[derive(Clone, Copy, Default)] struct SockIn { family: u16, port: u16, addr: u32, zero: [u8; 8] }
 
+extern "C" {
+    fn net_ipv4_is_loopback(ip: u32) -> c_int;
+    fn net_loopback_addr() -> u32;
+}
+/// The loopback route (127.0.0.0/8) lives in the interface/route table in src/net/loopback.c.
+unsafe fn is_loopback(ip: u32) -> bool { net_ipv4_is_loopback(ip) != 0 }
+unsafe fn loopback_addr() -> u32 { net_loopback_addr() }
+
 unsafe fn inet_port_used(port: u16, except: *mut Sock) -> bool {
     let mut o = INET_SOCKS;
     while !o.is_null() { if o != except && (*o).bound && (*o).lport == port { return true; } o = (*o).inet_next; }
     false
+}
+unsafe fn inet_bind_conflict(port: u16, except: *mut Sock) -> bool {
+    let mut o = INET_SOCKS;
+    while !o.is_null() {
+        if o != except && (*o).bound && (*o).lport == port {
+            let share = ((*except).reuseport && (*o).reuseport) || (*except).reuseaddr;
+            if !share { return true; }
+        }
+        o = (*o).inet_next;
+    }
+    false
+}
+/// A listener that should receive a connection to `ip:port` on the loopback route.
+unsafe fn inet_lb_listener(ip: u32, port: u16) -> *mut Sock {
+    let mut o = INET_SOCKS;
+    while !o.is_null() {
+        if (*o).family == AF_INET && (*o).ty == SOCK_STREAM && (*o).listening && (*o).lport == port
+            && ((*o).laddr == 0 || (*o).laddr == ip || (is_loopback((*o).laddr) && is_loopback(ip))) {
+            return o;
+        }
+        o = (*o).inet_next;
+    }
+    null_mut()
+}
+/// A bound UDP socket receiving a loopback datagram. Reuseport shares are picked in bind-list order.
+unsafe fn inet_lb_udp_sock(ip: u32, port: u16) -> *mut Sock {
+    let mut o = INET_SOCKS;
+    while !o.is_null() {
+        if (*o).family == AF_INET && (*o).ty == SOCK_DGRAM && (*o).bound && (*o).lport == port
+            && ((*o).laddr == 0 || (*o).laddr == ip || (is_loopback((*o).laddr) && is_loopback(ip))) {
+            return o;
+        }
+        o = (*o).inet_next;
+    }
+    null_mut()
 }
 unsafe fn inet_link(s: *mut Sock) { (*s).inet_next = INET_SOCKS; INET_SOCKS = s; }
 unsafe fn inet_unlink(s: *mut Sock) {
@@ -341,17 +399,34 @@ unsafe fn inet_udp_send(s: *mut Sock, buf: *const u8, n: u64, mut dip: u32, mut 
     if n > 1472 { return -EMSGSIZE; }                    /* no IP fragmentation in this stack */
     let r = inet_auto_bind(s);
     if r < 0 { return r; }
+    if is_loopback(dip) {
+        let src = if is_loopback((*s).laddr) { (*s).laddr } else { loopback_addr() };
+        let dst = inet_lb_udp_sock(dip, dport);
+        if dst.is_null() { return n as i64; }              /* UDP to a closed local port is not an error */
+        if (*dst).qlen.wrapping_add(n as u32) > SOCK_QLEN { return -ENOBUFS; }
+        let m = msg_new(buf, n);
+        if m.is_null() { return -ENOMEM; }
+        (*m).src_ip = src; (*m).src_port = (*s).lport;
+        q_push(dst, m);
+        return n as i64;
+    }
     if k::udp_send(dip, (*s).lport, dport, buf, n as u32) == 0 { return -ENOBUFS; }
     n as i64
 }
 unsafe fn inet_tcp_send(s: *mut Sock, buf: *const u8, n: u64, nb: bool) -> i64 {
     if (*s).tcb.is_null() { return -ENOTCONN; }
+    let timeout = (*s).snd_timeout_ms;
+    let t0 = timer_ticks();
     inet_sync(s);
     if k::tcp_status((*s).tcb) == 0 {
         if nb { return -EAGAIN; }
         while k::tcp_status((*s).tcb) == 0 {
             if interrupted() { return -EINTR; }
-            super::wait_event(0);
+            if timeout != 0 {
+                let el = timer_ticks().wrapping_sub(t0);
+                if el >= timeout { return -EAGAIN; }
+                super::wait_event(timeout - el);
+            } else { super::wait_event(0); }
         }
         inet_sync(s);
     }
@@ -363,7 +438,11 @@ unsafe fn inet_tcp_send(s: *mut Sock, buf: *const u8, n: u64, nb: bool) -> i64 {
         if r == 0 {
             if nb { return if done != 0 { done as i64 } else { -EAGAIN }; }
             if interrupted() { return if done != 0 { done as i64 } else { -EINTR }; }
-            super::wait_event(0);
+            if timeout != 0 {
+                let el = timer_ticks().wrapping_sub(t0);
+                if el >= timeout { return if done != 0 { done as i64 } else { -EAGAIN }; }
+                super::wait_event(timeout - el);
+            } else { super::wait_event(0); }
             continue;
         }
         done += r as u64;
@@ -404,17 +483,25 @@ unsafe fn inet_udp_recv(s: *mut Sock, buf: *mut u8, n: u64, peek: bool, sip: &mu
 }
 unsafe fn inet_read(s: *mut Sock, buf: *mut u8, n: u64, nb: bool, sip: &mut u32, sport: &mut u16, full: &mut u32, peek: bool) -> i64 {
     if n == 0 { return 0; }
+    if (*s).lb && (*s).ty == SOCK_STREAM { return sock_recv(s, buf, n, nb, peek); }
+    let timeout = (*s).rcv_timeout_ms;
+    let t0 = timer_ticks();
     loop {
         let r = if (*s).ty == SOCK_DGRAM { inet_udp_recv(s, buf, n, peek, sip, sport, full) } else { inet_tcp_recv(s, buf, n, peek) };
         if r != -EAGAIN { return r; }
         if nb { return -EAGAIN; }
         if interrupted() { return -EINTR; }
-        super::wait_event(0);
+        if timeout != 0 {
+            let el = timer_ticks().wrapping_sub(t0);
+            if el >= timeout { return -EAGAIN; }
+            super::wait_event(timeout - el);
+        } else { super::wait_event(0); }
     }
 }
 unsafe fn inet_write(s: *mut Sock, buf: *const u8, n: u64, nb: bool, dip: u32, dport: u16, have_dest: bool) -> i64 {
     if (*s).ty == SOCK_DGRAM { return inet_udp_send(s, buf, n, dip, dport, have_dest); }
     if have_dest { return -EISCONN; }
+    if (*s).lb { return sock_send(s, buf, n, nb, &[]); }
     inet_tcp_send(s, buf, n, nb)
 }
 
@@ -444,9 +531,19 @@ pub unsafe fn lx_ipc_ready(f: *mut LxFile, want: u32) -> bool {
             let s = (*f).obj as *mut Sock;
             if (*s).family == AF_INET {
                 inet_sync(s);
+                if (*s).lb && (*s).ty == SOCK_STREAM {
+                    if want & POLLIN != 0 { return sock_readable(s); }
+                    if want & POLLOUT != 0 { return sock_writable(s) && (*s).qlen < SOCK_QLEN; }
+                    if want & POLLERR != 0 { return (*s).so_error != 0 || (*s).peer_gone; }
+                    if want & POLLHUP != 0 { return (*s).peer_gone; }
+                    return false;
+                }
                 if want & POLLIN != 0 {
                     if (*s).ty == SOCK_DGRAM { return !(*s).qhead.is_null(); }
-                    if (*s).listening { return k::tcp_accept_ready((*s).lport) != 0; }
+                    if (*s).listening {
+                        if !(*s).accept_head.is_null() { return true; }
+                        return if (*s).lb { false } else { k::tcp_accept_ready((*s).lport) != 0 };
+                    }
                     if (*s).tcb.is_null() { return true; }        /* unconnected: read reports ENOTCONN */
                     if !(*s).connected { return k::tcp_status((*s).tcb) != 0; }   /* failed connect is readable */
                     return k::tcp_recv_ready((*s).tcb) != 0;
@@ -581,8 +678,28 @@ pub unsafe fn lx_ipc_release(f: *mut LxFile) {
                 if (*s).ty == SOCK_DGRAM {
                     if (*s).udp_bound { k::udp_unbind((*s).lport); (*s).udp_bound = false; }
                 } else {
-                    if (*s).listening { k::tcp_unlisten((*s).lport); (*s).listening = false; }
+                    if (*s).stack_listen { k::tcp_unlisten((*s).lport); (*s).stack_listen = false; }
+                    if (*s).listening { (*s).listening = false; }
                     if !(*s).tcb.is_null() { k::tcp_close((*s).tcb); (*s).tcb = null_mut(); }
+                }
+                if (*s).lb {
+                    /* Drop connections waiting on a loopback listener and tear down a peer. */
+                    let mut c = (*s).accept_head;
+                    (*s).accept_head = null_mut();
+                    while !c.is_null() {
+                        let next = (*c).accept_next;
+                        (*c).accept_next = null_mut();
+                        if !(*c).peer.is_null() && (*(*c).peer).peer == c {
+                            (*(*c).peer).peer = null_mut(); (*(*c).peer).peer_gone = true;
+                        }
+                        inet_unlink(c);
+                        q_clear(c);
+                        zfree(c);
+                        c = next;
+                    }
+                    if !(*s).peer.is_null() && (*(*s).peer).peer == s {
+                        (*(*s).peer).peer = null_mut(); (*(*s).peer).peer_gone = true;
+                    }
                 }
                 q_clear(s);
                 zfree(s);
@@ -688,16 +805,22 @@ unsafe fn do_bind(p: *mut LxProc, fd: c_int, uaddr: u64, len: c_int) -> i64 {
         let r = in_parse(p, uaddr, len, &mut ip, &mut port);
         if r < 0 { return r; }
         let me = (*ptr::addr_of!(k::netif)).ip;
-        if ip != 0 && me != 0 && ip != me && ip != 0x7F00_0001 { return -EADDRNOTAVAIL; }
+        if ip != 0 && !is_loopback(ip) && ip != me { return -EADDRNOTAVAIL; }
         if port == 0 {
             let mut i = 0;
             while i < 128 && port == 0 { let cand = k::net_ephemeral_port(); if !inet_port_used(cand, s) { port = cand; } i += 1; }
             if port == 0 { return -EADDRINUSE; }
-        } else if inet_port_used(port, s) && !(*s).reuseaddr { return -EADDRINUSE; }
+        } else if inet_bind_conflict(port, s) { return -EADDRINUSE; }
         if (*s).ty == SOCK_DGRAM {
-            if k::udp_bind(port, Some(inet_udp_input), s as *mut c_void) == 0 { return -EADDRINUSE; }
-            (*s).udp_bound = true;
+            if !is_loopback(ip) {
+                if k::udp_bind(port, Some(inet_udp_input), s as *mut c_void) != 0 {
+                    (*s).udp_bound = true;
+                } else if !(*s).reuseport {
+                    return -EADDRINUSE;
+                }
+            }
         }
+        if is_loopback(ip) { (*s).lb = true; }
         (*s).laddr = ip; (*s).lport = port; (*s).bound = true;
         return 0;
     }
@@ -717,7 +840,13 @@ unsafe fn do_listen(p: *mut LxProc, fd: c_int) -> i64 {
         if (*s).ty != SOCK_STREAM { return -EOPNOTSUPP; }
         if (*s).listening { return 0; }
         if !(*s).bound { let r = inet_auto_bind(s); if r < 0 { return r; } }
-        if k::tcp_listen((*s).lport) != 0 { return -EADDRINUSE; }
+        if is_loopback((*s).laddr) {
+            (*s).lb = true;
+        } else if k::tcp_listen((*s).lport) == 0 {
+            (*s).stack_listen = true;
+        } else if !(*s).reuseport {
+            return -EADDRINUSE;
+        }
         (*s).listening = true;
         return 0;
     }
@@ -737,6 +866,27 @@ unsafe fn do_connect(p: *mut LxProc, fd: c_int, uaddr: u64, len: c_int) -> i64 {
         if (*s).ty == SOCK_DGRAM { (*s).raddr = ip; (*s).rport = port; (*s).connected = true; return 0; }
         if (*s).connected { return -EISCONN; }
         if !(*s).tcb.is_null() { return -EALREADY; }
+        if is_loopback(ip) {
+            /* The loopback route terminates in this machine: no link or ARP is needed. */
+            if !(*s).bound { let r = inet_auto_bind(s); if r < 0 { return r; } }
+            let l = inet_lb_listener(ip, port);
+            if l.is_null() { return -ECONNREFUSED; }
+            let srcip = if is_loopback((*s).laddr) { (*s).laddr } else { loopback_addr() };
+            let srv = inet_new(SOCK_STREAM);
+            if srv.is_null() { return -ENOMEM; }
+            (*s).lb = true; (*s).laddr = srcip;
+            (*s).raddr = ip; (*s).rport = port; (*s).connected = true;
+            (*srv).lb = true; (*srv).connected = true;
+            (*srv).laddr = ip; (*srv).lport = port;
+            (*srv).raddr = srcip; (*srv).rport = (*s).lport;
+            (*srv).cred_pid = (*l).cred_pid;
+            (*s).peer = srv; (*srv).peer = s;
+            (*srv).accept_next = null_mut();
+            if (*l).accept_head.is_null() { (*l).accept_head = srv; }
+            else { let mut q = (*l).accept_head; while !(*q).accept_next.is_null() { q = (*q).accept_next; } (*q).accept_next = srv; }
+            super::wake_events();
+            return 0;
+        }
         let nb = self_nb(p, fd);
         if k::net_ready() == 0 {
             if !nb && k::net_wait_ready(8000) == 0 { return -ENETUNREACH; }
@@ -793,21 +943,37 @@ unsafe fn do_accept(p: *mut LxProc, fd: c_int, uaddr: u64, ualen: u64, flags: c_
     loop {
         if (*s).family == AF_INET {
             if !(*s).listening { return -EINVAL; }
-            let c = k::tcp_accept((*s).lport);
-            if !c.is_null() {
-                let ns = inet_new(SOCK_STREAM);
-                if ns.is_null() { k::tcp_close(c); return -ENOMEM; }
-                (*ns).tcb = c; (*ns).connected = true;
-                (*ns).laddr = (*s).laddr; (*ns).lport = (*s).lport;
-                (*ns).raddr = k::tcp_remote_ip(c); (*ns).rport = k::tcp_remote_port(c);
-                let f = wrap(FD_SOCKET, ns as *mut c_void);
-                if f.is_null() { inet_unlink(ns); zfree(ns); k::tcp_close(c); return -ENOMEM; }
+            if !(*s).accept_head.is_null() {
+                let c = (*s).accept_head;
+                (*s).accept_head = (*c).accept_next;
+                (*c).accept_next = null_mut();
+                let f = wrap(FD_SOCKET, c as *mut c_void);
+                if f.is_null() { return -ENOMEM; }
                 (*f).oflags = O_RDWR_F | if flags & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
                 let nfd = install(p, f, flags);
                 if nfd < 0 { return nfd; }
-                let rr = in_put(p, uaddr, ualen, (*ns).raddr, (*ns).rport);
+                let rr = in_put(p, uaddr, ualen, (*c).raddr, (*c).rport);
                 if rr < 0 { return rr; }
                 return nfd;
+            }
+            if (*s).lb { /* no kernel listener for a loopback-only bind */ }
+            else {
+                let c = k::tcp_accept((*s).lport);
+                if !c.is_null() {
+                    let ns = inet_new(SOCK_STREAM);
+                    if ns.is_null() { k::tcp_close(c); return -ENOMEM; }
+                    (*ns).tcb = c; (*ns).connected = true;
+                    (*ns).laddr = (*s).laddr; (*ns).lport = (*s).lport;
+                    (*ns).raddr = k::tcp_remote_ip(c); (*ns).rport = k::tcp_remote_port(c);
+                    let f = wrap(FD_SOCKET, ns as *mut c_void);
+                    if f.is_null() { inet_unlink(ns); zfree(ns); k::tcp_close(c); return -ENOMEM; }
+                    (*f).oflags = O_RDWR_F | if flags & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
+                    let nfd = install(p, f, flags);
+                    if nfd < 0 { return nfd; }
+                    let rr = in_put(p, uaddr, ualen, (*ns).raddr, (*ns).rport);
+                    if rr < 0 { return rr; }
+                    return nfd;
+                }
             }
         } else if !(*s).accept_head.is_null() {
             let c = (*s).accept_head;
@@ -1056,6 +1222,12 @@ unsafe fn do_shutdown(p: *mut LxProc, fd: c_int, how: c_int) -> i64 {
     if s.is_null() { return -ENOTSOCK; }
     if (*s).family == AF_INET {
         if (*s).ty == SOCK_DGRAM { if how != 0 { (*s).connected = false; } return 0; }   /* stop using the default peer */
+        if (*s).lb {
+            if (how == 1 || how == 2) && !(*s).peer.is_null() { (*(*s).peer).peer_gone = true; }
+            if how == 0 || how == 2 { (*s).peer_gone = true; }
+            super::wake_events();
+            return 0;
+        }
         if (*s).tcb.is_null() { return -ENOTCONN; }
         if how == 1 || how == 2 { k::tcp_shutdown_wr((*s).tcb); }   /* SHUT_WR, SHUT_RDWR */
         return 0;                                        /* discarding input is not modelled */
@@ -1083,13 +1255,44 @@ unsafe fn do_getname(p: *mut LxProc, fd: c_int, uaddr: u64, ualen: u64, peer: bo
     if put(p, ualen, &l, 4) { 0 } else { -EFAULT }
 }
 unsafe fn put_i32(p: *mut LxProc, a: u64, v: i32) -> i64 { if put(p, a, &v, 4) { 0 } else { -EFAULT } }
+/// SO_RCVTIMEO / SO_SNDTIMEO: Linux `struct timeval` (two longs; 32-bit or 64-bit userspace).
+unsafe fn timeval_to_ms(p: *mut LxProc, uval: u64, ulen: u64) -> Result<u32, i64> {
+    if uval == 0 || ulen < 8 { return Err(-EINVAL); }
+    let mut raw = [0u8; 16];
+    let n = ulen.min(16) as usize;
+    if !get(p, raw.as_mut_ptr(), uval, n as u64) { return Err(-EFAULT); }
+    let (sec, usec): (i64, i64) = if ulen >= 16 {
+        (i64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]),
+         i64::from_le_bytes([raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]]))
+    } else {
+        (i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as i64,
+         i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as i64)
+    };
+    if sec < 0 || usec < 0 || usec >= 1_000_000 { return Err(-EINVAL); }
+    let ms = (sec as u64).saturating_mul(1000).saturating_add((usec as u64 + 999) / 1000);
+    Ok(if ms > u32::MAX as u64 { u32::MAX } else { ms as u32 })
+}
+unsafe fn put_timeval(p: *mut LxProc, uval: u64, ulen: u64, ms: u32) -> i64 {
+    if uval == 0 || ulen == 0 { return 0; }
+    let sec = ms / 1000; let usec = (ms % 1000) * 1000;
+    let mut raw = [0u8; 16];
+    if ulen >= 16 {
+        raw[0..8].copy_from_slice(&(sec as i64).to_le_bytes());
+        raw[8..16].copy_from_slice(&(usec as i64).to_le_bytes());
+    } else {
+        raw[0..4].copy_from_slice(&(sec as i32).to_le_bytes());
+        raw[4..8].copy_from_slice(&(usec as i32).to_le_bytes());
+    }
+    if put(p, uval, raw.as_ptr(), ulen.min(16) as u64) { 0 } else { -EFAULT }
+}
 unsafe fn do_sockopt(p: *mut LxProc, fd: c_int, level: c_int, opt: c_int, uval: u64, ulen: u64, get_opt: bool) -> i64 {
     let s = sock_fd(p, fd);
     if s.is_null() { return -ENOTSOCK; }
     if get_opt {
         if level == SOL_SOCKET {
             return match opt {
-                2 | 15 => put_i32(p, uval, (*s).reuseaddr as i32),
+                2 => put_i32(p, uval, (*s).reuseaddr as i32),
+                15 => put_i32(p, uval, (*s).reuseport as i32),
                 3 => put_i32(p, uval, (*s).ty),
                 4 => {                                   /* SO_ERROR clears on read */
                     let v = (*s).so_error; (*s).so_error = 0;
@@ -1100,7 +1303,8 @@ unsafe fn do_sockopt(p: *mut LxProc, fd: c_int, level: c_int, opt: c_int, uval: 
                 38 => put_i32(p, uval, (*s).proto),     /* SO_PROTOCOL */
                 39 => put_i32(p, uval, (*s).family),    /* SO_DOMAIN */
                 18 | 19 => put_i32(p, uval, 1),
-                20 | 21 => { let tv = [0u8; 16]; if put(p, uval, tv.as_ptr(), ulen.min(16)) { 0 } else { -EFAULT } }   /* no timeout */
+                20 => put_timeval(p, uval, ulen, (*s).rcv_timeout_ms),
+                21 => put_timeval(p, uval, ulen, (*s).snd_timeout_ms),
                 9 | 13 => put_i32(p, uval, 0),
                 17 => {                                  /* SO_PEERCRED: the peer's pid, uid and gid (Wayland asks) */
                     if (*s).family == AF_INET || (*s).peer.is_null() { return -ENOTCONN; }
@@ -1122,13 +1326,19 @@ unsafe fn do_sockopt(p: *mut LxProc, fd: c_int, level: c_int, opt: c_int, uval: 
         if level == 0 && (opt == 2 || opt == 1 || opt == 10 || opt == 11) { return put_i32(p, uval, if opt == 2 { 64 } else { 0 }); }
         return -ENOPROTOOPT;
     }
+    if level == SOL_SOCKET && (opt == 20 || opt == 21) {
+        let ms = match timeval_to_ms(p, uval, ulen) { Ok(v) => v, Err(e) => return e };
+        if opt == 20 { (*s).rcv_timeout_ms = ms; } else { (*s).snd_timeout_ms = ms; }
+        return 0;
+    }
     let mut v = 0i32;
     if uval == 0 || ulen < 4 { return -EINVAL; }
     if !get(p, &mut v, uval, 4) { return -EFAULT; }
     if level == SOL_SOCKET {
         return match opt {
-            2 | 15 => { (*s).reuseaddr = v != 0; 0 }
-            6 | 9 | 10 | 12 | 13 | 20 | 21 | 18 | 19 | 1 | 5 | 7 | 8 | 16 | 32 | 33 => 0,   /* accepted no-ops */
+            2 => { (*s).reuseaddr = v != 0; 0 }
+            15 => { (*s).reuseport = v != 0; 0 }
+            6 | 9 | 10 | 12 | 13 | 18 | 19 | 1 | 5 | 7 | 8 | 16 | 32 | 33 => 0,   /* accepted no-ops */
             _ => -ENOPROTOOPT,
         };
     }

@@ -495,8 +495,11 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
         102 | 104 | 107 | 108 => 1000,                           /* getuid, getgid, geteuid, getegid */
         118 | 120 => { let id: u32 = 1000; for o in [a0, a1, a2] { if !uput(vm, o, &id) { return -EFAULT; } } 0 }   /* getres[ug]id */
         105 | 106 | 113 | 114 | 117 | 119 => 0,                  /* set*id */
-        111 | 121 | 124 => (*p).pid as i64,                      /* getpgrp, getpgid, getsid */
-        109 | 112 => 0,                                         /* setpgid, setsid */
+        111 => (*p).pgid as i64,                                /* getpgrp */
+        121 => lx_getpgid(p, a0 as c_int),                      /* getpgid */
+        124 => lx_getsid(p, a0 as c_int),                       /* getsid */
+        109 => lx_setpgid(p, a0 as c_int, a1 as c_int),         /* setpgid */
+        112 => lx_setsid(p),                                    /* setsid */
         115 => 0,                                               /* getgroups: none */
         63 => sys_uname(vm, a0),
         95 => { let o = (*p).umask; (*p).umask = (a0 & 0o777) as u32; o as i64 }
@@ -591,6 +594,7 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
         57 | 58 => lx_fork(r),                                   /* fork, vfork (vfork does not suspend the parent) */
         59 => lx_execve(r, a0, a1, a2),
         61 => lx_wait4(p, a0 as c_int, a1, a2 as c_int, a3),
+        247 => lx_waitid(p, a0 as c_int, a1 as c_int, a2, a3 as c_int),   /* waitid */
         60 => lx_thread_exit(a0 as c_int & 0xFF),
         231 => { lx_exit_group(p, a0 as c_int & 0xFF); 0 }
         334 | 435 | 425 | 426 | 427 => -ENOSYS,                  /* rseq, clone3, io_uring */

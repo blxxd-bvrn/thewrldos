@@ -128,6 +128,32 @@ pub unsafe fn lx_signal_child_exit(p: *mut LxProc, pid: c_int, status: c_int) {
     (*par).sig_child_status = status;
     lx_signal_raise(par, SIGCHLD);
 }
+/// Stop a process for job control (SIGSTOP, or a default stop signal). All of its threads
+/// block before returning to ring 3; SIGCONT wakes them.
+pub unsafe fn lx_process_stop(p: *mut LxProc, sig: c_int) {
+    if p.is_null() || (*p).stopped { return; }
+    (*p).stopped = true;
+    (*p).stop_sig = sig;
+    super::proc_::lx_job_event(p, super::proc_::JOB_STOP, (sig << 8) | 0x7F);
+    super::wake_events();
+}
+/// Resume a stopped process: discard pending stop signals and tell the parent it continued.
+pub unsafe fn lx_process_continue(p: *mut LxProc) -> bool {
+    if p.is_null() || !(*p).stopped { return false; }
+    (*p).stopped = false;
+    (*p).stop_sig = 0;
+    let stopmask = sig_bit(SIGSTOP) | sig_bit(SIGTSTP) | sig_bit(SIGTTIN) | sig_bit(SIGTTOU);
+    (*p).sig_pending &= !stopmask;
+    let mut t = task_list();
+    while !t.is_null() {
+        let l = lx_of(t);
+        if !l.is_null() && (*l).proc_ == p { (*l).sig_pending &= !stopmask; }
+        t = (*t).next;
+    }
+    super::proc_::lx_job_event(p, super::proc_::JOB_CONT, 0xFFFF);
+    super::wake_events();
+    true
+}
 pub unsafe fn lx_signal_alarm_check(p: *mut LxProc) {
     if (*p).alarm_at == 0 { return; }
     if (timer_ticks().wrapping_sub((*p).alarm_at) as i32) < 0 { return; }
@@ -140,6 +166,7 @@ pub unsafe fn lx_signal_check(th: *mut LxThread) -> bool {
     if th.is_null() { return false; }
     let p = (*th).proc_;
     if (*p).exiting { return true; }
+    if (*p).stopped && ((*th).sig_pending | (*p).sig_pending) & sig_bit(SIGCONT) == 0 { return true; }
     if (*p).alarm_at == 0 && ((*th).sig_pending | (*p).sig_pending) == 0 { return false; }
     lx_signal_alarm_check(p);
     let all = (*th).sig_pending | (*p).sig_pending;
@@ -147,9 +174,11 @@ pub unsafe fn lx_signal_check(th: *mut LxThread) -> bool {
     for sig in 1..=LX_NSIG {
         let bit = sig_bit(sig);
         if all & bit == 0 { continue; }
+        if sig == SIGCONT && (*p).stopped { lx_process_continue(p); }
         if !(sig == SIGKILL || sig == SIGSTOP) && (*th).sigmask & bit != 0 { continue; }
         let a = &(*p).acts[(sig - 1) as usize];
-        if a.handler == SIG_IGN || (a.handler == SIG_DFL && ignored_by_default(sig)) {
+        if sig != SIGKILL && sig != SIGSTOP &&
+           (a.handler == SIG_IGN || (a.handler == SIG_DFL && ignored_by_default(sig))) {
             (*th).sig_pending &= !bit; (*p).sig_pending &= !bit; continue;
         }
         return true;
@@ -258,13 +287,37 @@ pub unsafe fn lx_signal_deliver(r: *mut Regs) {
         let thread_dir = (*th).sig_pending & bit != 0;
         let proc_dir = !thread_dir && (*p).sig_pending & bit != 0;
         if !thread_dir && !proc_dir { continue; }
-        if !(sig == SIGKILL || sig == SIGSTOP) && (*th).sigmask & bit != 0 { continue; }
+        macro_rules! clear_sig { () => { if thread_dir { (*th).sig_pending &= !bit; } else { (*p).sig_pending &= !bit; } }; }
+        /* SIGKILL always terminates, even stopped or with a handler; SIGSTOP always stops,
+         * is never blocked and cannot be caught or ignored. */
+        if sig == SIGKILL {
+            clear_sig!();
+            (*p).term_sig = SIGKILL;
+            lx_exit_group(p, 128 + SIGKILL);
+            return;
+        }
+        if sig == SIGSTOP {
+            clear_sig!();
+            lx_process_stop(p, SIGSTOP);
+            return;
+        }
+        if !(sig == SIGKILL || sig == SIGSTOP) && (*th).sigmask & bit != 0 {
+            if sig == SIGCONT { lx_process_continue(p); }  /* SIGCONT resumes even when blocked */
+            continue;
+        }
+        if sig == SIGCONT { lx_process_continue(p); }
         let a = ptr::addr_of_mut!((*p).acts[(sig - 1) as usize]);
-        let clear = || if thread_dir { (*th).sig_pending &= !bit; } else { (*p).sig_pending &= !bit; };
-        if (*a).handler == SIG_IGN { clear(); continue; }
+        if (*a).handler == SIG_IGN { clear_sig!(); continue; }
         if (*a).handler == SIG_DFL {
-            if sig_default(sig) != 1 { clear(); continue; }
-            clear();
+            if sig_default(sig) != 1 {
+                clear_sig!();
+                if sig_default(sig) == 2 && sig != SIGCONT {
+                    lx_process_stop(p, sig);
+                    return;
+                }
+                continue;
+            }
+            clear_sig!();
             /* signals that mean the program gave up on itself, rather than being stopped by
                someone: those get a short report, because they usually arrive in silence */
             if matches!(sig, 3 | 4 | 5 | 6 | 7 | 8 | 11 | 16 | 31) { super::proc_::lx_abort_where(p, r, sig); }
@@ -275,7 +328,7 @@ pub unsafe fn lx_signal_deliver(r: *mut Regs) {
         let mut sender = if thread_dir { (*th).tid } else { (*p).pid };
         let (mut code, mut status) = (0, 0);
         if sig == SIGCHLD { sender = (*p).sig_child_pid; status = (*p).sig_child_status; code = 1; }
-        clear();
+        clear_sig!();
         if !push_frame(th, r, sig, a, code, 0, sender, status) {
             (*p).term_sig = SIGSEGV;
             lx_exit_group(p, 128 + SIGSEGV);
