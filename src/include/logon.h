@@ -7,7 +7,7 @@
 
 /* Rendering. The screen and the previews in the two apps share this code. */
 enum { HIT_NONE, HIT_USER, HIT_POWER, HIT_HELP, HIT_GUEST, HIT_SIGNIN, HIT_PW,
-       HIT_NEXT_SKIN, HIT_HELP_CLOSE, HIT_HINT, HIT_COUNT };
+       HIT_NEXT_SKIN, HIT_HELP_CLOSE, HIT_HINT, HIT_CANCEL, HIT_COUNT };
 typedef struct {
     int hot;                        /* HIT_* under the pointer */
     bool selected;                  /* sign-in: the user's panel is open */

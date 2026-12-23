@@ -10,7 +10,7 @@
 #define LOGON_SKIN_EXT "wrldlogon"
 #define LOGON_DEFAULT_SKIN "Sign In"
 
-enum { LOGON_LAYOUT_SIGNIN, LOGON_LAYOUT_CLASSIC, LOGON_LAYOUT_COUNT };
+enum { LOGON_LAYOUT_SIGNIN, LOGON_LAYOUT_CLASSIC, LOGON_LAYOUT_VISTA, LOGON_LAYOUT_LONGHORN, LOGON_LAYOUT_MAC, LOGON_LAYOUT_COUNT };
 
 /* Colour roles, in file order; names are the keys in [Colors]. */
 enum {
@@ -31,7 +31,7 @@ typedef struct {
 
 const char *logon_color_key(int role);                  /* "bg_top" ... */
 const char *logon_color_label(int role, int layout);    /* NULL: the layout does not use it */
-const char *logon_layout_name(int layout);              /* "Sign-in screen" / "Classic (XP)" */
+const char *logon_layout_name(int layout);              /* "Sign-in screen", "Classic (XP)", "Windows Vista", "Longhorn", "Mac OS X" */
 
 void logon_skin_defaults(logon_skin_t *s, int layout);
 void logon_skins_load(void);                            /* (re)scan LOGON_SKIN_DIR */

@@ -72,18 +72,19 @@ static void welcome_paint(void) {
 static void present(void) { gfx_present(ls.hot ? CURSOR_HAND : CURSOR_ARROW, wm_mouse_x, wm_mouse_y); }
 static void reset_for_skin(void) {
     cur_skin = logon_skin_current();
-    bool signin = cur_skin->layout == LOGON_LAYOUT_SIGNIN;
-    bool help = ls.help && signin;
+    int lay = cur_skin->layout;
+    bool nonclassic = lay != LOGON_LAYOUT_CLASSIC;
+    bool help = ls.help && nonclassic;
     memset(&ls, 0, sizeof ls);
     login_pw[0] = 0;
-    ls.selected = signin && user_password[0];          /* one account: open it straight away */
+    ls.selected = (lay == LOGON_LAYOUT_SIGNIN || lay == LOGON_LAYOUT_VISTA || lay == LOGON_LAYOUT_MAC) && user_password[0];
     ls.help = help;
 }
 /* the user asked to sign in: true when that is done */
 static bool try_sign_in(void) {
     if (!user_password[0]) return true;
     if (cur_skin->layout == LOGON_LAYOUT_CLASSIC && !ls.ask_pw) { ls.ask_pw = true; ls.bad_pw = false; login_pw[0] = 0; return false; }
-    if (cur_skin->layout == LOGON_LAYOUT_SIGNIN && !ls.selected) { ls.selected = true; return false; }
+    if (cur_skin->layout != LOGON_LAYOUT_CLASSIC && !ls.selected) { ls.selected = true; return false; }
     if (password_matches(login_pw)) return true;
     ls.bad_pw = true; login_pw[0] = 0;
     return false;
@@ -103,8 +104,8 @@ void welcome_screen(void) {
     for (;;) {
         bool login = false, redraw = false;
         gui_heartbeat = timer_ticks();
-        bool signin = cur_skin->layout == LOGON_LAYOUT_SIGNIN;
-        bool typing = signin ? ls.selected && user_password[0] : ls.ask_pw;
+        bool nonclassic = cur_skin->layout != LOGON_LAYOUT_CLASSIC;
+        bool typing = nonclassic ? (ls.selected && user_password[0]) : ls.ask_pw;
         while (keyboard_poll(&ke)) {
             if (!ke.pressed) continue;
             redraw = true;
@@ -114,7 +115,7 @@ void welcome_screen(void) {
                 if (ke.key == KEY_ESC) {
                     ls.bad_pw = false;
                     if (login_pw[0]) login_pw[0] = 0;
-                    else if (!signin) ls.ask_pw = false;
+                    else if (!nonclassic) ls.ask_pw = false;
                 } else if (ke.key == KEY_BACKSPACE) { int l = strlen(login_pw); if (l) login_pw[l - 1] = 0; }
                 else if (ke.key == KEY_ENTER) login = try_sign_in();
                 else if (ke.ch >= 32 && ke.ch < 127 && strlen(login_pw) < sizeof login_pw - 1) {
@@ -143,6 +144,10 @@ void welcome_screen(void) {
                     break;
                 case HIT_HELP: ls.help = !ls.help; break;
                 case HIT_HINT: ls.hint = !ls.hint; break;
+                case HIT_CANCEL:
+                    login_pw[0] = 0; ls.bad_pw = false;
+                    if (cur_skin->layout == LOGON_LAYOUT_LONGHORN) ls.selected = false;
+                    break;
                 case HIT_HELP_CLOSE: ls.help = false; break;
                 case HIT_NEXT_SKIN: {
                     int n = logon_skin_count(), i = (logon_skin_current_index() + 1) % MAX(n, 1);
@@ -183,7 +188,7 @@ void welcome_screen(void) {
     }
     welcome_active = false;
     ls.logging_in = true; ls.hot = HIT_NONE; ls.help = false; ls.bad_pw = false; ls.notice = NULL;
-    if (cur_skin->layout == LOGON_LAYOUT_SIGNIN) ls.selected = true;
+    if (cur_skin->layout != LOGON_LAYOUT_CLASSIC) ls.selected = true;
     for (int f = 0; f < 50; f++) {
         ls.frame = f;
         gui_heartbeat = timer_ticks();

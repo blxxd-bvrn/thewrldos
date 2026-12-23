@@ -31,14 +31,42 @@ const char *logon_color_label(int r, int layout) {
     if (r < 0 || r >= LC_COUNT) return NULL;
     return layout == LOGON_LAYOUT_CLASSIC ? roles[r].classic : roles[r].signin;
 }
-const char *logon_layout_name(int l) { return l == LOGON_LAYOUT_CLASSIC ? "Classic (XP)" : "Sign-in screen"; }
+const char *logon_layout_name(int l) {
+    switch (l) {
+    case LOGON_LAYOUT_CLASSIC: return "Classic (XP)";
+    case LOGON_LAYOUT_VISTA: return "Windows Vista";
+    case LOGON_LAYOUT_LONGHORN: return "Longhorn";
+    case LOGON_LAYOUT_MAC: return "Mac OS X";
+    default: return "Sign-in screen";
+    }
+}
+
+static const char *layout_key(int l) {
+    switch (l) {
+    case LOGON_LAYOUT_CLASSIC: return "classic";
+    case LOGON_LAYOUT_VISTA: return "vista";
+    case LOGON_LAYOUT_LONGHORN: return "longhorn";
+    case LOGON_LAYOUT_MAC: return "mac";
+    default: return "signin";
+    }
+}
+
+static int layout_from_key(const char *v) {
+    if (!strcasecmp(v, "classic")) return LOGON_LAYOUT_CLASSIC;
+    if (!strcasecmp(v, "vista")) return LOGON_LAYOUT_VISTA;
+    if (!strcasecmp(v, "longhorn")) return LOGON_LAYOUT_LONGHORN;
+    if (!strcasecmp(v, "mac")) return LOGON_LAYOUT_MAC;
+    return LOGON_LAYOUT_SIGNIN;
+}
 
 void logon_skin_defaults(logon_skin_t *s, int layout) {
+    if (layout < 0 || layout >= LOGON_LAYOUT_COUNT) layout = LOGON_LAYOUT_SIGNIN;
     memset(s, 0, sizeof *s);
-    s->layout = layout == LOGON_LAYOUT_CLASSIC ? LOGON_LAYOUT_CLASSIC : LOGON_LAYOUT_SIGNIN;
+    s->layout = layout;
     s->show_clock = s->show_guest = s->show_help = s->show_globe = true;
     uint32_t *c = s->col;
-    if (s->layout == LOGON_LAYOUT_CLASSIC) {
+    switch (s->layout) {
+    case LOGON_LAYOUT_CLASSIC:
         strlcpy(s->name, "Classic", sizeof s->name);
         strlcpy(s->title, "welcome", sizeof s->title);
         strlcpy(s->subtitle, "To begin, click your user name", sizeof s->subtitle);
@@ -47,7 +75,39 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
         c[LC_ACCENT] = HEX(0xE88A30); c[LC_TEXT] = WHITE; c[LC_SUBTEXT] = HEX(0xD8E4F8);
         c[LC_PANEL_TOP] = HEX(0x00309C); c[LC_PANEL_BOTTOM] = HEX(0x5A7EDC); c[LC_PANEL_TEXT] = WHITE;
         c[LC_BUTTON_TOP] = HEX(0xFFC830); c[LC_BUTTON_BOTTOM] = WHITE; c[LC_BUTTON_TEXT] = HEX(0x0A2A8C);
-    } else {
+        break;
+    case LOGON_LAYOUT_VISTA:
+        strlcpy(s->name, "Windows Vista", sizeof s->name);
+        strlcpy(s->title, "Windows Vista", sizeof s->title);
+        strlcpy(s->subtitle, "Home Basic", sizeof s->subtitle);
+        s->show_clock = false; s->show_guest = false; s->show_help = true; s->show_globe = false;
+        c[LC_BG_TOP] = HEX(0xA8DCC4); c[LC_BG_BOTTOM] = HEX(0x1E6B9C);
+        c[LC_GLOW1] = HEX(0xE8F6E8); c[LC_GLOW2] = HEX(0x5EB8C8); c[LC_GLOW3] = HEX(0x2A7EC4);
+        c[LC_ACCENT] = HEX(0xD84A2A); c[LC_TEXT] = WHITE; c[LC_SUBTEXT] = HEX(0xE4F3F7);
+        c[LC_PANEL_TOP] = HEX(0xF4F7F9); c[LC_PANEL_BOTTOM] = HEX(0xB8C8D2); c[LC_PANEL_TEXT] = HEX(0x162A36);
+        c[LC_BUTTON_TOP] = HEX(0xF4FAFF); c[LC_BUTTON_BOTTOM] = HEX(0x8AC4E8); c[LC_BUTTON_TEXT] = HEX(0x0A2A4A);
+        break;
+    case LOGON_LAYOUT_LONGHORN:
+        strlcpy(s->name, "Longhorn", sizeof s->name);
+        strlcpy(s->title, "Please log on to Windows", sizeof s->title);
+        s->show_clock = false; s->show_guest = false; s->show_help = false; s->show_globe = true;
+        c[LC_BG_TOP] = HEX(0x0A2A7A); c[LC_BG_BOTTOM] = HEX(0x2A62C8);
+        c[LC_GLOW1] = HEX(0x1A4AB8); c[LC_GLOW2] = HEX(0x4A8AE8); c[LC_GLOW3] = HEX(0x8CC8FF);
+        c[LC_ACCENT] = HEX(0xD8442A); c[LC_TEXT] = WHITE; c[LC_SUBTEXT] = HEX(0xDCE8FF);
+        c[LC_PANEL_TOP] = HEX(0x9CC8F0); c[LC_PANEL_BOTTOM] = HEX(0x3A7ACA); c[LC_PANEL_TEXT] = WHITE;
+        c[LC_BUTTON_TOP] = HEX(0xF0F7FF); c[LC_BUTTON_BOTTOM] = HEX(0x8CC4F0); c[LC_BUTTON_TEXT] = HEX(0x0A2A5A);
+        break;
+    case LOGON_LAYOUT_MAC:
+        strlcpy(s->name, "Mac OS X", sizeof s->name);
+        strlcpy(s->title, "Mac OS X", sizeof s->title);
+        s->show_clock = false; s->show_guest = false; s->show_help = false; s->show_globe = true;
+        c[LC_BG_TOP] = HEX(0x14082E); c[LC_BG_BOTTOM] = HEX(0x521E86);
+        c[LC_GLOW1] = HEX(0xB23AD8); c[LC_GLOW2] = HEX(0xF25CC8); c[LC_GLOW3] = HEX(0x4A4AC8);
+        c[LC_ACCENT] = HEX(0x3A8EE8); c[LC_TEXT] = HEX(0x1A1A1E); c[LC_SUBTEXT] = HEX(0x3A3A42);
+        c[LC_PANEL_TOP] = HEX(0xFFFFFF); c[LC_PANEL_BOTTOM] = HEX(0xEDEDF2); c[LC_PANEL_TEXT] = HEX(0x1A1A1E);
+        c[LC_BUTTON_TOP] = HEX(0xFFFFFF); c[LC_BUTTON_BOTTOM] = HEX(0xD8DCE4); c[LC_BUTTON_TEXT] = HEX(0x1A1A1E);
+        break;
+    default:
         strlcpy(s->name, "Sign In", sizeof s->name);
         strlcpy(s->title, "welcome to", sizeof s->title);
         strlcpy(s->subtitle, "Click on your name to sign in", sizeof s->subtitle);
@@ -57,6 +117,7 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
         c[LC_ACCENT] = HEX(0xD8442A); c[LC_TEXT] = WHITE; c[LC_SUBTEXT] = HEX(0xC4D2FF);
         c[LC_PANEL_TOP] = HEX(0xDCEBFF); c[LC_PANEL_BOTTOM] = HEX(0x86ACF0); c[LC_PANEL_TEXT] = HEX(0x08123C);
         c[LC_BUTTON_TOP] = WHITE; c[LC_BUTTON_BOTTOM] = HEX(0xC4D6F6); c[LC_BUTTON_TEXT] = HEX(0x0A2A8C);
+        break;
     }
     strlcpy(s->file, s->name, sizeof s->file);
 }
@@ -66,7 +127,7 @@ void logon_skin_defaults(logon_skin_t *s, int layout) {
 static logon_skin_t skins[MAX_SKINS];
 static int nskins;
 static bool skins_loaded;
-static const char *const builtin_skins[] = { "Sign In", "XP Classic", "Midnight", "Sunrise", "Olive Classic" };
+static const char *const builtin_skins[] = { "Sign In", "XP Classic", "Midnight", "Sunrise", "Olive Classic", "Windows Vista", "Longhorn", "Mac OS X" };
 
 static uint32_t parse_col(const char *v) {
     while (*v == ' ') v++;
@@ -104,7 +165,7 @@ static bool parse_skin(const char *file, logon_skin_t *s) {
     if (!txt) { kfree(raw); return false; }
     memcpy(txt, raw, len); txt[len] = 0; kfree(raw);
     char v[200];
-    int layout = ini_find(txt, "Layout", v, sizeof v) && !strcasecmp(v, "classic") ? LOGON_LAYOUT_CLASSIC : LOGON_LAYOUT_SIGNIN;
+    int layout = ini_find(txt, "Layout", v, sizeof v) ? layout_from_key(v) : LOGON_LAYOUT_SIGNIN;
     logon_skin_defaults(s, layout);
     strlcpy(s->file, file, sizeof s->file);
     strlcpy(s->name, file, sizeof s->name);
@@ -123,14 +184,25 @@ static bool parse_skin(const char *file, logon_skin_t *s) {
     return true;
 }
 
+static int builtin_layout(const char *file) {
+    if (!strcasecmp(file, "Sign In") || !strcasecmp(file, "Midnight") ||
+        !strcasecmp(file, "Sunrise") || !strcasecmp(file, "Olive Classic")) return LOGON_LAYOUT_SIGNIN;
+    if (!strcasecmp(file, "XP Classic")) return LOGON_LAYOUT_CLASSIC;
+    if (!strcasecmp(file, "Windows Vista")) return LOGON_LAYOUT_VISTA;
+    if (!strcasecmp(file, "Longhorn")) return LOGON_LAYOUT_LONGHORN;
+    if (!strcasecmp(file, "Mac OS X")) return LOGON_LAYOUT_MAC;
+    return -1;
+}
+
 static void add_skin(const char *file, bool builtin) {
     if (nskins >= MAX_SKINS) return;
     for (int i = 0; i < nskins; i++) if (!strcasecmp(skins[i].file, file)) return;
     logon_skin_t *s = &skins[nskins];
     if (!parse_skin(file, s)) {
         if (!builtin) return;
-        logon_skin_defaults(s, !strcasecmp(file, "XP Classic") ? LOGON_LAYOUT_CLASSIC : LOGON_LAYOUT_SIGNIN);
-        if (strcasecmp(file, "Sign In") && strcasecmp(file, "XP Classic")) return;
+        int layout = builtin_layout(file);
+        if (layout < 0) return;
+        logon_skin_defaults(s, layout);
         strlcpy(s->file, file, sizeof s->file); strlcpy(s->name, file, sizeof s->name);
     }
     s->builtin = builtin;
@@ -187,13 +259,13 @@ bool logon_skin_save(const logon_skin_t *s) {
     if (!t) return false;
     int o = snprintf(t, 4096,
         "; THE WRLD OS logon skin, made with Logon Skin Maker. You can also edit it here.\r\n"
-        "; Layout is signin or classic. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP\r\n"
+        "; Layout is signin, classic, vista, longhorn or mac. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP\r\n"
         "; path (leave it empty for the drawn background).\r\n\r\n"
         "[Skin]\r\nName=%s\r\nDescription=%s\r\nLayout=%s\r\n\r\n"
         "[Text]\r\nTitle=%s\r\nSubtitle=%s\r\nBrand=%s\r\n\r\n"
         "[Background]\r\nImage=%s\r\n\r\n"
         "[Options]\r\nShowClock=%d\r\nShowGuest=%d\r\nShowHelp=%d\r\nShowGlobe=%d\r\n\r\n[Colors]\r\n",
-        s->name, s->desc, s->layout == LOGON_LAYOUT_CLASSIC ? "classic" : "signin",
+        s->name, s->desc, layout_key(s->layout),
         s->title, s->subtitle, s->brand, s->image,
         s->show_clock, s->show_guest, s->show_help, s->show_globe);
     for (int i = 0; i < LC_COUNT && o < 4000; i++) o += snprintf(t + o, 4096 - o, "%s=#%06X\r\n", roles[i].key, s->col[i] & 0xFFFFFF);

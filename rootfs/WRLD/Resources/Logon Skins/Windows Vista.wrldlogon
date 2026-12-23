@@ -1,0 +1,38 @@
+; THE WRLD OS logon skin, made with Logon Skin Maker. You can also edit it here.
+; Layout is signin, classic, vista, longhorn or mac. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP
+; path (leave it empty for the drawn background).
+
+[Skin]
+Name=Windows Vista
+Description=Windows Vista-style welcome screen: soft green-to-blue aurora, a glass user tile, account fields and a glossy bottom bar.
+Layout=vista
+
+[Text]
+Title=Windows Vista
+Subtitle=Home Basic
+Brand=
+
+[Background]
+Image=
+
+[Options]
+ShowClock=0
+ShowGuest=0
+ShowHelp=1
+ShowGlobe=0
+
+[Colors]
+bg_top=#A8DCC4
+bg_bottom=#1E6B9C
+glow1=#E8F6E8
+glow2=#5EB8C8
+glow3=#2A7EC4
+accent=#D84A2A
+text=#FFFFFF
+subtext=#E4F3F7
+panel_top=#F4F7F9
+panel_bottom=#B8C8D2
+panel_text=#162A36
+button_top=#F4FAFF
+button_bottom=#8AC4E8
+button_text=#0A2A4A

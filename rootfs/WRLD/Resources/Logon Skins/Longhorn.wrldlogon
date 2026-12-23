@@ -1,0 +1,38 @@
+; THE WRLD OS logon skin, made with Logon Skin Maker. You can also edit it here.
+; Layout is signin, classic, vista, longhorn or mac. Colours are #RRGGBB. Image is a PNG, JPEG, GIF or BMP
+; path (leave it empty for the drawn background).
+
+[Skin]
+Name=Longhorn
+Description=Longhorn-style welcome screen: deep blue aurora, a glass logon panel with account tiles and Shut down / Cancel links.
+Layout=longhorn
+
+[Text]
+Title=Please log on to Windows
+Subtitle=
+Brand=
+
+[Background]
+Image=
+
+[Options]
+ShowClock=0
+ShowGuest=0
+ShowHelp=0
+ShowGlobe=1
+
+[Colors]
+bg_top=#0A2A7A
+bg_bottom=#2A62C8
+glow1=#1A4AB8
+glow2=#4A8AE8
+glow3=#8CC8FF
+accent=#D8442A
+text=#FFFFFF
+subtext=#DCE8FF
+panel_top=#9CC8F0
+panel_bottom=#3A7ACA
+panel_text=#FFFFFF
+button_top=#F0F7FF
+button_bottom=#8CC4F0
+button_text=#0A2A5A

@@ -2099,17 +2099,31 @@ device manager's job is to say what the computer has and which driver runs it.
     close (as its close button would), with the desktop still running so programs can ask
     about unsaved work; cancelling such a question cancels the shutdown, and programs that do
     not close within 10 seconds are ended.
-- **Logon skins**, all `.wrldlogon` files in `C:\WRLD\Resources\Logon Skins`:
+- **Logon skins**, all `.wrldlogon` files in `C:\WRLD\Resources\Logon Skins`
+  (layouts `signin`, `classic`, `vista`, `longhorn` and `mac`):
   - **Sign In** (the default): your account on the left of a deep blue glass background,
     with the clock, **Power Off** and **Help and Settings** at the top right and
     **Sign in as Guest** at the bottom left. With a password, the account opens into a panel
     with the password box and a **Sign In** button.
   - **XP Classic:** the previous XP-style screen with the divider down the middle.
   - **Midnight**, **Sunrise** (sign-in layout) and **Olive Classic** (classic layout).
+  - **Windows Vista** (`vista` layout): a soft green-to-blue aurora background with a glossy
+    glass square user tile, **User name** and **Password** fields, and a blue circular arrow
+    button. A translucent bottom bar holds the ease-of-access button, the WRLD globe with
+    **Windows Vista / Home Basic** and a glossy red power button; Enter or the arrow signs in.
+  - **Longhorn** (`longhorn` layout): a deep blue aurora background with diagonal light streaks,
+    a glossy WRLD globe above a glass centre panel titled **Please log on to Windows**, and a
+    white account list with the account picture and name (select the account to reveal the
+    password field), with **Shut down >** and **Cancel** links in the footer.
+  - **Mac OS X** (`mac` layout): a purple/pink starfield aurora background with a centred light
+    silver/white panel holding the WRLD globe, **Mac OS X** title and **<user>'s Mac** subtitle,
+    an inner user box with avatar, name and **Password** field, and circular **Back**,
+    **Forgot Password** and **Log In** buttons underneath; **Power Off** sits subtly at the top
+    right. All three use WRLD branding rather than Apple or Windows logos.
   - **Logon Skin Themer** (All Programs, or Personalization > Welcome screen) shows every skin
     as a thumbnail. You can apply one, preview it full screen, edit it or delete your own.
   - **Logon Skin Maker** (All Programs) makes a skin from scratch or from an existing one:
-    - the layout;
+    - the layout (all five choices: `signin`, `classic`, `vista`, `longhorn` and `mac`);
     - the title, subtitle and corner text;
     - a background picture;
     - which items are shown;
