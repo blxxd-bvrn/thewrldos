@@ -47,7 +47,7 @@ static uint32_t cmd_sim_exec_marker, cmd_sim_exec_first;
 static int sim_elsp_writes, sim_elsp_count, sim_submissions;
 static uint32_t sim_elsp[4];
 static uint32_t max_read_off, max_write_off;
-static char logs[6][256];
+static char logs[8][512];
 static int log_calls;
 static uint32_t *display_fb;
 static int checks, failures;
@@ -933,12 +933,58 @@ static void modeset_tests(void) {
           log_calls >= 3 && strstr(logs[2], "modeset:") && gfx_refresh_calls == 1);
 }
 
+static void validate_tests(void) {
+    pci_dev_t p = dev(0x8086, 0x1916, 0x03);
+    char diag[2048];
+
+    reset(); bootinfo.cmdline = "intelgpu=validate"; prepare_modeset();
+    bool ok = intelgpu_probe(&p);
+    check("intelgpu=validate parses, implies GTT, and runs read-only validation",
+          ok && intelgpu_stage_gtt_passed() && !intelgpu_stage_modeset_active() &&
+          strstr(intelgpu_modeset_status(), "validate:") != NULL);
+    check("validate reports pipe/trans/DDI/mode/clock plan",
+          strstr(intelgpu_modeset_status(), "pipe A") &&
+          strstr(intelgpu_modeset_status(), "trans A") &&
+          strstr(intelgpu_modeset_status(), "DDI A") &&
+          strstr(intelgpu_modeset_status(), "1920x1080@60") &&
+          strstr(intelgpu_modeset_status(), "CDCLK 337500 kHz") &&
+          strstr(intelgpu_modeset_status(), "DPLL1") &&
+          strstr(intelgpu_modeset_status(), "physical validation not performed"));
+    check("validate never writes display or clock registers",
+          display_writes == 0 && display_surf_writes == 0 && display_other_writes == 0 &&
+          other_writes == 0);
+    check("validate logs register snapshots and guard/clock results",
+          log_calls >= 6 && strstr(logs[2], "validate:") &&
+          strstr(logs[2], "TRANS_CONF=") &&
+          strstr(logs[3], "HTOTAL=") && strstr(logs[3], "DSP") &&
+          strstr(logs[4], "guards PW1=on") && strstr(logs[4], "clock") &&
+          strstr(logs[5], "physical validation not performed"));
+    intelgpu_diagnostics(diag, sizeof diag);
+    check("validate diagnostics remain read-only and inactive",
+          strstr(diag, "Intel modeset: validate:") && strstr(diag, "active=0"));
+
+    reset(); bootinfo.cmdline = "intelgpu=probe,gtt,validate"; prepare_modeset();
+    check("comma-combined intelgpu=probe,gtt,validate runs validation",
+          intelgpu_probe(&p) && strstr(intelgpu_modeset_status(), "validate:") &&
+          display_writes == 0 && other_writes == 0);
+
+    pci_dev_t lp = dev(0x8086, 0x3185, 0x03);
+    reset(); bootinfo.cmdline = "intelgpu=validate"; prepare_modeset();
+    check("validate on Gen9 LP declines safely without display writes",
+          intelgpu_probe(&lp) && !intelgpu_stage_modeset_active() &&
+          strstr(intelgpu_modeset_status(), "Gen9 LP") &&
+          display_writes == 0 && display_surf_writes == 0 &&
+          display_other_writes == 0 && other_writes == 0 &&
+          fb_info.addr == (uintptr_t)display_fb);
+}
+
 int main(void) {
     match_tests();
     probe_tests();
     gtt_tests();
     display_tests();
     modeset_tests();
+    validate_tests();
     cmd_tests();
     printf("Intel Gen9 bring-up tests: %s (%d checks)\n", failures ? "FAILED" : "passed", checks);
     return failures ? 1 : 0;

@@ -66,6 +66,7 @@ const char *intelgpu_display_status(void);
 
 /* ---- Gen9 modeset (intelgpu_modeset.c) -------------------------------- */
 bool intelgpu_modeset_probe(void);        /* read topology/timing into generic core */
+bool intelgpu_modeset_validate(void);     /* read-only snapshot/guard/clock report */
 bool intelgpu_modeset_apply(uint32_t width, uint32_t height); /* 0,0 = current mode */
 bool intelgpu_modeset_active(void);
 const char *intelgpu_modeset_status(void);

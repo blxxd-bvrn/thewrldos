@@ -46,6 +46,8 @@ void gfx_refresh_framebuffer(void);
 #define REG_SKL_WM_TRANS(p)      (0x70004u + (uint32_t)(p) * 0x1000u)
 #define REG_SKL_WM_PIPE(p)       (0x70008u + (uint32_t)(p) * 0x1000u)
 #define REG_SKL_WM_PLANE(p, pl)  (0x70200u + (uint32_t)(p) * 0x1000u + (uint32_t)(pl) * 0x40u)
+#define REG_DSP_FBC_CTL(p)       (0x43208u + (uint32_t)(p) * 0x40u)
+#define REG_DSP_PSR_CTL(p)       (0x60800u + (uint32_t)(p) * 0x1000u)
 
 #define TRANS_ENABLE             0x80000000u
 #define TRANS_STATE_ENABLED      0x40000000u
@@ -70,7 +72,7 @@ typedef struct {
     int pll;
     ms_regsave_t saved[IM_MAX_SAVED];
     int nsaved;
-    char status[256];
+    char status[384];
     char why[96];
 } im_state_t;
 static im_state_t IM;
@@ -262,7 +264,11 @@ static bool im_commit(void *ctx, const ms_display_t *old_s, const ms_display_t *
     im_save(REG_TRANS_CONF(IM.trans));
     im_wr(REG_TRANS_CONF(IM.trans), im_rd(REG_TRANS_CONF(IM.trans)) & ~(TRANS_ENABLE | TRANS_STATE_ENABLED));
     if (!im_wait_mask(REG_TRANS_CONF(IM.trans), TRANS_ENABLE | TRANS_STATE_ENABLED, 0, 50)) {
-        im_restore(); snprintf(err, cap, "transcoder did not disable"); return false;
+        uint32_t tc = im_rd(REG_TRANS_CONF(IM.trans));
+        im_restore();
+        snprintf(err, cap, "transcoder %c did not disable (TRANS_CONF=%08x)",
+                 'A' + IM.trans, tc);
+        return false;
     }
     im_save(REG_DSP_CTL(IM.pipe));
     im_wr(REG_DSP_CTL(IM.pipe), im_rd(REG_DSP_CTL(IM.pipe)) & ~PLANE_ENABLE);
@@ -286,11 +292,19 @@ static bool im_commit(void *ctx, const ms_display_t *old_s, const ms_display_t *
     im_wr(REG_TRANS_CONF(IM.trans), TRANS_ENABLE | TRANS_STATE_ENABLED);
     if (!im_wait_mask(REG_TRANS_CONF(IM.trans), TRANS_ENABLE | TRANS_STATE_ENABLED,
                       TRANS_ENABLE | TRANS_STATE_ENABLED, 50)) {
-        im_restore(); snprintf(err, cap, "transcoder did not enable"); return false;
+        uint32_t tc = im_rd(REG_TRANS_CONF(IM.trans));
+        im_restore();
+        snprintf(err, cap, "transcoder %c did not enable (TRANS_CONF=%08x)",
+                 'A' + IM.trans, tc);
+        return false;
     }
     im_wr(REG_DSP_CTL(IM.pipe), im_rd(REG_DSP_CTL(IM.pipe)) | PLANE_ENABLE);
     if (!im_wait_mask(REG_DSP_LIVE(IM.pipe), 0xFFFFF000u, cr->fb & 0xFFFFF000u, 200)) {
-        im_restore(); snprintf(err, cap, "plane did not latch new framebuffer"); return false;
+        uint32_t live = im_rd(REG_DSP_LIVE(IM.pipe));
+        im_restore();
+        snprintf(err, cap, "plane %c did not latch framebuffer (SURFLIVE=%08x want=%08x)",
+                 'A' + IM.pipe, live, cr->fb & 0xFFFFF000u);
+        return false;
     }
     return true;
 }
@@ -339,6 +353,76 @@ bool intelgpu_modeset_probe(void) {
     return true;
 }
 
+/* Read-only physical-validation diagnostics: reads the active topology,
+ * timing, display/guard/clock registers and reports the clock plan. It never
+ * writes a display or clock register and never claims physical validation. */
+bool intelgpu_modeset_validate(void) {
+    if (!intelgpu_modeset_probe()) {
+        im_status("validate: rejected: %s; read-only, physical validation not performed",
+                  IM.why[0] ? IM.why : "probe failed");
+        return false;
+    }
+    int p = IM.pipe, t = IM.trans, port = IM.port;
+    const ms_mode_t *m = &IM.cur_mode;
+    uint32_t transconf = im_rd(REG_TRANS_CONF(t));
+    uint32_t transddi = im_rd(REG_TRANS_DDI_CTL(t));
+    uint32_t transddi2 = im_rd(REG_TRANS_DDI_CTL2(t));
+    uint32_t ddibuf = im_rd(REG_DDI_BUF_CTL(port));
+    uint32_t cdclk_ctl = im_rd(REG_CDCLK_CTL);
+    uint32_t dbuf = im_rd(REG_DBUF_CTL);
+    uint32_t pw1 = im_rd(REG_PW_CTL1);
+    uint32_t pw2 = im_rd(REG_PW_CTL2);
+    uint32_t ht = im_rd(REG_PIPE_HTOTAL(p));
+    uint32_t hb = im_rd(REG_PIPE_HBLANK(p));
+    uint32_t hs = im_rd(REG_PIPE_HSYNC(p));
+    uint32_t vt = im_rd(REG_PIPE_VTOTAL(p));
+    uint32_t vb = im_rd(REG_PIPE_VBLANK(p));
+    uint32_t vs = im_rd(REG_PIPE_VSYNC(p));
+    uint32_t ps = im_rd(REG_PIPE_PIPESRC(p));
+    uint32_t pm = im_rd(REG_PIPE_PIPEMISC(p));
+    uint32_t dctl = im_rd(REG_DSP_CTL(p));
+    uint32_t dstride = im_rd(REG_DSP_STRIDE(p));
+    uint32_t dsize = im_rd(REG_DSP_SIZE(p));
+    uint32_t dsurf = im_rd(REG_DSP_SURF(p));
+    uint32_t dlive = im_rd(REG_DSP_LIVE(p));
+    uint32_t wml = im_rd(REG_SKL_WM_LINETIME(p));
+    uint32_t wmt = im_rd(REG_SKL_WM_TRANS(p));
+    uint32_t wmp = im_rd(REG_SKL_WM_PIPE(p));
+    uint32_t wmpl = im_rd(REG_SKL_WM_PLANE(p, 0));
+    uint32_t dpll1 = im_rd(REG_DPLL_CTRL1);
+    uint32_t dpll2 = im_rd(REG_DPLL_CTRL2);
+    uint32_t fbc = im_rd(REG_DSP_FBC_CTL(p));
+    uint32_t psr = im_rd(REG_DSP_PSR_CTL(p));
+    bool pw1_ok = (pw1 & PW_STATE_ENABLED) == PW_STATE_ENABLED;
+    bool pw2_ok = !p || (pw2 & PW_STATE_ENABLED) == PW_STATE_ENABLED;
+    bool dbuf_ok = (dbuf & 0x40000000u) != 0;
+    bool fbc_ok = !(fbc & 0x80000000u);
+    bool psr_ok = !(psr & 0x80000000u);
+    bool guards_ok = pw1_ok && pw2_ok && dbuf_ok && fbc_ok && psr_ok;
+    uint32_t cdclk = 0, sel = 0, c1 = 0, c2 = 0; int pll = 0;
+    bool clock_ok = im_choose_cdclk(m->pixel_clock_khz, &cdclk, &sel) &&
+                    im_pll_calc(m->pixel_clock_khz, cdclk, &pll, &c1, &c2);
+    const char *conn = ms_connector_name(IM.disp.connectors[IM.conn].type);
+    const char *result = (guards_ok && clock_ok) ? "read-only checks consistent"
+                                                 : "read-only checks need attention";
+    klog("intelgpu: validate: pipe=%c trans=%c DDI=%c %s mode=%s pclk=%u kHz; TRANS_CONF=%08x TRANS_DDI_CTL=%08x TRANS_DDI_CTL2=%08x DDI_BUF_CTL=%08x CDCLK_CTL=%08x DBUF_CTL=%08x PW1=%08x PW2=%08x",
+         'A' + p, 'A' + t, 'A' + port, conn, m->name, m->pixel_clock_khz,
+         transconf, transddi, transddi2, ddibuf, cdclk_ctl, dbuf, pw1, pw2);
+    klog("intelgpu: validate: timing HTOTAL=%08x HBLANK=%08x HSYNC=%08x VTOTAL=%08x VBLANK=%08x VSYNC=%08x PIPESRC=%08x PIPEMISC=%08x; DSP CTL=%08x STRIDE=%08x SIZE=%08x SURF=%08x LIVE=%08x; WM LINE=%08x TRANS=%08x PIPE=%08x PLANE=%08x",
+         ht, hb, hs, vt, vb, vs, ps, pm, dctl, dstride, dsize, dsurf, dlive,
+         wml, wmt, wmp, wmpl);
+    klog("intelgpu: validate: guards PW1=%s PW2=%s DBUF=%s FBC=%s PSR=%s; DPLL_CTRL1=%08x DPLL_CTRL2=%08x; clock pclk=%u cdclk=%u sel=%u pll=%d cfg1=%08x cfg2=%08x calc=%s; %s; physical validation not performed",
+         pw1_ok ? "on" : "OFF", pw2_ok ? "on" : "OFF", dbuf_ok ? "on" : "OFF",
+         fbc_ok ? "off" : "ON", psr_ok ? "off" : "ON", dpll1, dpll2,
+         m->pixel_clock_khz, cdclk, sel, pll, c1, c2,
+         clock_ok ? "consistent" : "failed", result);
+    im_status("validate: pipe %c trans %c DDI %c %s, mode %s (pclk %u kHz), CDCLK %u kHz sel %u, DPLL%d cfg1=%08x cfg2=%08x; guards %s; clock %s; read-only, physical validation not performed",
+              'A' + p, 'A' + t, 'A' + port, conn, m->name, m->pixel_clock_khz,
+              cdclk, sel, pll, c1, c2, guards_ok ? "ok" : "check",
+              clock_ok ? "plan ok" : "calc failed");
+    return guards_ok && clock_ok;
+}
+
 bool intelgpu_modeset_apply(uint32_t width, uint32_t height) {
     if (!IM.probed && !intelgpu_modeset_probe()) return false;
     if (IM.failed) { IM.failed = false; IM.why[0] = 0; }
@@ -374,7 +458,9 @@ bool intelgpu_modeset_apply(uint32_t width, uint32_t height) {
         IM.fb_bytes = had_old ? old_obj.bytes : 0; IM.owns_fb = had_old;
         intelgpu_gtt_free(&obj);
         IM.failed = true;
-        im_status("modeset: commit failed: %s; firmware scanout restored", err);
+        im_status("modeset: commit failed on pipe %c/trans %c/DDI %c mode %s (pclk %u kHz): %s; firmware scanout restored",
+                  'A' + IM.pipe, 'A' + IM.trans, 'A' + IM.port, target->name,
+                  target->pixel_clock_khz, err);
         return false;
     }
     if (had_old) intelgpu_gtt_free(&old_obj);
@@ -389,8 +475,9 @@ bool intelgpu_modeset_apply(uint32_t width, uint32_t height) {
     fb_info.blue_pos = 0; fb_info.blue_bits = 8;
     fb_info.write_combining = false;
     gfx_refresh_framebuffer();
-    im_status("modeset: %s on pipe %c/trans %c/DDI %c, CDCLK %u kHz, DPLL%d, framebuffer %08x; active",
-              target->name, 'A' + IM.pipe, 'A' + IM.trans, 'A' + IM.port, IM.cdclk_khz, IM.pll, obj.ggtt_va);
+    im_status("modeset: %s on pipe %c/trans %c/DDI %c, pclk %u kHz, CDCLK %u kHz, DPLL%d, framebuffer %08x; active",
+              target->name, 'A' + IM.pipe, 'A' + IM.trans, 'A' + IM.port,
+              target->pixel_clock_khz, IM.cdclk_khz, IM.pll, obj.ggtt_va);
     return true;
 }
 bool intelgpu_modeset_active(void) { return IM.active; }

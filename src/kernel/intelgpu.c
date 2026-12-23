@@ -138,15 +138,16 @@ static uint32_t fw_last_ack;
 static int fw_last_stage;      /* 0 = stale ack, 1 = request ack, 2 = release ack */
 static uint32_t reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail, reg_mode, reg_mi_mode;
 
-/* Boot options: intelgpu=off|probe|gtt|submit|display|3d|3dtest|all
- * (comma-separated values after '=' are accepted; default is the read-only
- * stage-1 probe).  3d/3dtest/all run the deterministic 3D self-test at
- * backend init before any user draw is allowed. */
-typedef struct { bool off, gtt, submit, display, d3d, modeset; } intelgpu_options_t;
+/* Boot options: intelgpu=off|probe|gtt|validate|submit|display|3d|3dtest|
+ * modeset|all (comma-separated values after '=' are accepted; default is the
+ * read-only stage-1 probe).  validate implies GTT probe/self-test and only
+ * reads display/clock registers. 3d/3dtest/all run the deterministic 3D
+ * self-test at backend init before any user draw is allowed. */
+typedef struct { bool off, gtt, submit, display, d3d, modeset, validate; } intelgpu_options_t;
 static intelgpu_options_t active_options;
 bool intelgpu_option_3d(void) { return active_options.d3d; }
 static intelgpu_options_t intelgpu_options(void) {
-    intelgpu_options_t o = { false, false, false, false, false, false };
+    intelgpu_options_t o = { false, false, false, false, false, false, false };
     const char *p = bootinfo.cmdline;
     while (p && *p) {
         while (*p == ' ' || *p == '\t') p++;
@@ -157,9 +158,10 @@ static intelgpu_options_t intelgpu_options(void) {
             while (v < ve) {
                 const char *c = v; while (c < ve && *c != ',') c++;
                 size_t l = (size_t)(c - v);
-                if (l == 3 && !strncmp(v, "off", 3)) { o.off = true; o.gtt = o.submit = o.display = o.d3d = o.modeset = false; }
+                if (l == 3 && !strncmp(v, "off", 3)) { o.off = true; o.gtt = o.submit = o.display = o.d3d = o.modeset = o.validate = false; }
                 else if (l == 5 && !strncmp(v, "probe", 5)) { o.off = false; }
                 else if (l == 3 && !strncmp(v, "gtt", 3)) { o.gtt = true; }
+                else if (l == 8 && !strncmp(v, "validate", 8)) { o.gtt = o.validate = true; }
                 else if (l == 6 && !strncmp(v, "submit", 6)) { o.gtt = o.submit = true; }
                 else if (l == 7 && !strncmp(v, "display", 7)) { o.gtt = o.display = true; }
                 else if (l == 7 && !strncmp(v, "modeset", 7)) { o.gtt = o.modeset = true; }
@@ -376,6 +378,11 @@ bool intelgpu_probe(const pci_dev_t *p) {
             if (opts.submit) {
                 if (intelgpu_gtt_selftest_passed()) (void)intelgpu_cmd_probe();
                 klog("intelgpu: %s", intelgpu_cmd_status());
+            }
+            if (opts.validate) {
+                if (intelgpu_gtt_selftest_passed()) (void)intelgpu_modeset_validate();
+                else klog("intelgpu: validate skipped: GTT self-test not passed");
+                klog("intelgpu: %s", intelgpu_modeset_status());
             }
             if (opts.display) {
                 if (intelgpu_gtt_selftest_passed() && intelgpu_display_probe()) {

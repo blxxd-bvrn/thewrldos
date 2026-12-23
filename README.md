@@ -1028,8 +1028,8 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       render-forcewake handshake (`FORCEWAKE_RENDER_GEN9`/`FORCEWAKE_ACK_RENDER_GEN9`)
       and read the RCS ring registers. No GTT, ring or display register is written by
       default, so firmware scanout, WRLD Basic Display and all CPU renderers stay active.
-      **Opt-in stages** (`intelgpu=gtt`, `submit`, `display`, `modeset`, comma-combinable,
-      or `all`; `intelgpu=off` declines the adapter) add:
+      **Opt-in stages** (`intelgpu=gtt`, `validate`, `submit`, `display`, `modeset`,
+      comma-combinable, or `all`; `intelgpu=off` declines the adapter) add:
       - **GTT (`intelgpu_gtt.c`):** PCI GGMS geometry (1/2/4 GiB), safe 64-bit BAR2/GMADR
         sizing and chunk mapping, reservation of low 1 MiB, top 18 MiB GuC area and every
         active/stale display plane/cursor surface, allocation only over all-zero PTEs in
@@ -1059,7 +1059,11 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         new framebuffer; the current mode must still match the firmware framebuffer size
         until the resolution handoff is wired. It is host-mock tested (including rollback
         and option integration) and remains opt-in pending physical hardware validation;
-        `all` does not include `modeset`.
+        `all` does not include `modeset`. `intelgpu=validate` is the read-only companion
+        diagnostic: it logs topology, guard/clock/register snapshots and the CDCLK/DPLL plan
+        without writing display or clock registers. Real-hardware steps are in
+        [Physical GPU validation](docs/PHYSICAL_GPU_VALIDATION.md); no physical validation
+        has been completed yet.
       - **3D (`intelgpu=3d`, `3dtest`, `selftest` or `all`):** `intelgpu_3d_eu.c` compiles
         the SM3 subset (MOV/ADD/SUB/MUL/MAD-lowered/DP3/DP4/RCP/RSQ/EXP/LOG/FRC and 2D
         `TEX`/`TEXL` sampling, with Gen9 hardware opcodes, VS URB-write and PS render-target-
@@ -1097,6 +1101,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       shaders still render on the CPU unless a VMware SVGA3D backend below is used or the
       host advertises `VIRTIO_GPU_F_VIRGL`, in which case the same control queue drives the
       bounded virgl 3D backend. The VirtIO Venus/Vulkan stream is not implemented.
+    - **Other GPU inventory** (`gpudetect.c`): a read-only PCI inventory names AMD/ATI,
+      NVIDIA and other display-class adapters in the kernel log (vendor/device/class/revision)
+      without writing config space or MMIO and without claiming a driver, modeset or 3D path.
+      `make check-intel` runs its matcher/summary tests.
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
       Native paravirtual 3D backends offload eligible D3D10/D3D11 draws and eligible large

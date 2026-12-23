@@ -1035,13 +1035,17 @@ build64/intelgpu_3dtest: tools/intelgpu_3dtest.c src/kernel/intelgpu_3d_backend.
 build64/modesettest: tools/modesettest.c src/kernel/modeset.c src/include/modeset.h $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/modesettest.c src/kernel/modeset.c
+build64/gpudetecttest: tools/gpudetecttest.c src/kernel/gpudetect.c src/include/gpudetect.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/gpudetecttest.c src/kernel/gpudetect.c
 check-modeset: build64/modesettest
 	./build64/modesettest
-check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest
+check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest build64/gpudetecttest
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest
 	./build64/modesettest
+	./build64/gpudetecttest
 build64/parttest: tools/parttest.c src/kernel/part.c src/include/part.h src/include/disk.h $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/parttest.c src/kernel/part.c

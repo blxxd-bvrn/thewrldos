@@ -15,6 +15,7 @@
 #include "basicfb.h"
 #include "virtgpu.h"
 #include "intelgpu.h"
+#include "gpudetect.h"
 
 bool video_boot_framebuffer(void) {
     basicfb_mode_t m = { bootinfo.fb_width, bootinfo.fb_height, bootinfo.fb_pitch, bootinfo.fb_bpp,
@@ -295,6 +296,17 @@ void video_init(void) {
     }
     if (drv == DRV_NONE) klog("video: %s, firmware mode %ux%u; VRAM size unknown; CPU rendering", name, fb_info.width, fb_info.height);
     else klog("video: %s, max %ux%u, %u MB video memory", name, max_w, max_h, vram >> 20);
+    /* Read-only inventory of non-Intel GPUs; no driver or mode change is implied. */
+    int gpus = gpudetect_probe_all(devs, n);
+    if (gpus > 0) {
+        klog("gpudetect: %d non-Intel GPU%s found (read-only inventory; no driver, no modeset, no 3D)",
+             gpus, gpus == 1 ? "" : "s");
+        int shown = gpus < 4 ? gpus : 4;
+        for (int i = 0; i < shown; i++) {
+            char gs[192];
+            if (gpudetect_summary(i, gs, sizeof gs) > 0) klog("gpudetect: %s", gs);
+        }
+    }
     if ((drv == DRV_SVGA || drv == DRV_VGPU || intelgpu_available()) && !boot_safe_mode) gpu3d_init();
 }
 bool video_svga_start(void) {
