@@ -142,11 +142,11 @@ static uint32_t reg_ring_ctl, reg_ring_start, reg_ring_head, reg_ring_tail, reg_
  * (comma-separated values after '=' are accepted; default is the read-only
  * stage-1 probe).  3d/3dtest/all run the deterministic 3D self-test at
  * backend init before any user draw is allowed. */
-typedef struct { bool off, gtt, submit, display, d3d; } intelgpu_options_t;
+typedef struct { bool off, gtt, submit, display, d3d, modeset; } intelgpu_options_t;
 static intelgpu_options_t active_options;
 bool intelgpu_option_3d(void) { return active_options.d3d; }
 static intelgpu_options_t intelgpu_options(void) {
-    intelgpu_options_t o = { false, false, false, false, false };
+    intelgpu_options_t o = { false, false, false, false, false, false };
     const char *p = bootinfo.cmdline;
     while (p && *p) {
         while (*p == ' ' || *p == '\t') p++;
@@ -157,11 +157,12 @@ static intelgpu_options_t intelgpu_options(void) {
             while (v < ve) {
                 const char *c = v; while (c < ve && *c != ',') c++;
                 size_t l = (size_t)(c - v);
-                if (l == 3 && !strncmp(v, "off", 3)) { o.off = true; o.gtt = o.submit = o.display = o.d3d = false; }
+                if (l == 3 && !strncmp(v, "off", 3)) { o.off = true; o.gtt = o.submit = o.display = o.d3d = o.modeset = false; }
                 else if (l == 5 && !strncmp(v, "probe", 5)) { o.off = false; }
                 else if (l == 3 && !strncmp(v, "gtt", 3)) { o.gtt = true; }
                 else if (l == 6 && !strncmp(v, "submit", 6)) { o.gtt = o.submit = true; }
                 else if (l == 7 && !strncmp(v, "display", 7)) { o.gtt = o.display = true; }
+                else if (l == 7 && !strncmp(v, "modeset", 7)) { o.gtt = o.modeset = true; }
                 else if (l == 2 && !strncmp(v, "3d", 2)) { o.gtt = o.submit = o.d3d = true; }
                 else if (l == 6 && !strncmp(v, "3dtest", 6)) { o.gtt = o.submit = o.d3d = true; }
                 else if (l == 8 && !strncmp(v, "selftest", 8)) { o.gtt = o.submit = o.d3d = true; }
@@ -207,30 +208,35 @@ const pci_dev_t *intelgpu_pci(void) { return detected ? &probed_pci : NULL; }
 bool intelgpu_stage_gtt_passed(void) { return ready && intelgpu_gtt_selftest_passed(); }
 bool intelgpu_stage_cmd_ready(void) { return ready && intelgpu_cmd_ready(); }
 bool intelgpu_stage_display_active(void) { return ready && intelgpu_display_flip_active(); }
+bool intelgpu_stage_modeset_active(void) { return ready && intelgpu_modeset_active(); }
 bool intelgpu_stage_3d_ready(void) { return ready && intelgpu_3d_available_internal(); }
 const char *intelgpu_stage_summary(void) {
     static char summary[192];
     if (!ready) return "not active";
     bool gtt = intelgpu_stage_gtt_passed(), cmd = intelgpu_stage_cmd_ready();
-    bool disp = intelgpu_stage_display_active(), g3d = intelgpu_stage_3d_ready();
-    if (!gtt && !cmd && !disp && !g3d) return "MMIO/forcewake probe only";
-    snprintf(summary, sizeof summary, "MMIO/forcewake%s%s%s%s",
+    bool disp = intelgpu_stage_display_active(), mset = intelgpu_stage_modeset_active();
+    bool g3d = intelgpu_stage_3d_ready();
+    if (!gtt && !cmd && !disp && !mset && !g3d) return "MMIO/forcewake probe only";
+    snprintf(summary, sizeof summary, "MMIO/forcewake%s%s%s%s%s",
              gtt ? " + GTT self-test" : "", cmd ? " + RCS execlist probe" : "",
-             disp ? " + WRLD GGTT scanout" : "", g3d ? " + Gen9 3D non-textured backend" : "");
+             disp ? " + WRLD GGTT scanout" : "", mset ? " + Gen9 full modeset" : "",
+             g3d ? " + Gen9 3D non-textured backend" : "");
     return summary;
 }
 const char *intelgpu_device_detail(void) {
     static char detail[280];
     if (!ready) return "Intel Gen9 bring-up driver is not active. Firmware scanout and CPU rendering are used.";
     bool gtt = intelgpu_stage_gtt_passed(), cmd = intelgpu_stage_cmd_ready();
-    bool disp = intelgpu_stage_display_active(), g3d = intelgpu_stage_3d_ready();
-    if (!gtt && !cmd && !disp && !g3d)
+    bool disp = intelgpu_stage_display_active(), mset = intelgpu_stage_modeset_active();
+    bool g3d = intelgpu_stage_3d_ready();
+    if (!gtt && !cmd && !disp && !mset && !g3d)
         return "Intel Gen9 bring-up driver mapped the GPU and passed the render forcewake handshake. Firmware framebuffer scanout and CPU rendering remain active; GTT, rings and 3D commands are not submitted by default.";
     snprintf(detail, sizeof detail,
-             "Intel Gen9 bring-up driver: %s%s%s%s. Unsupported 3D draws and all non-3D rendering use the multi-core CPU fallback; full runtime modeset is not implemented.",
+             "Intel Gen9 bring-up driver: %s%s%s%s%s. Unsupported 3D draws and all non-3D rendering use the multi-core CPU fallback; modeset is opt-in and still needs physical-hardware validation.",
              gtt ? "GTT allocation/self-test passed" : "forcewake probe only",
              cmd ? ", RCS execlist probe passed" : "",
              disp ? ", scanout moved to a WRLD GGTT framebuffer" : "",
+             mset ? ", Gen9 full modeset active" : "",
              g3d ? ", Gen9 non-textured 3D backend active" : "");
     return detail;
 }
@@ -377,6 +383,10 @@ bool intelgpu_probe(const pci_dev_t *p) {
                 }
                 klog("intelgpu: %s", intelgpu_display_status());
             }
+            if (opts.modeset) {
+                if (intelgpu_gtt_selftest_passed() && intelgpu_modeset_probe()) (void)intelgpu_modeset_apply(0, 0);
+                klog("intelgpu: %s", intelgpu_modeset_status());
+            }
             if (opts.d3d) {
                 if (intelgpu_cmd_ready())
                     klog("intelgpu: Gen9 3D backend requested (deterministic self-test runs at backend init; MOCS/L3CC programmed in LRC; unsupported draws use CPU fallback)");
@@ -409,6 +419,9 @@ void intelgpu_diagnostics(char *out, size_t cap) {
     n += snprintf(out + n, cap - (size_t)n, "%s", line);
     if (n < 0 || (size_t)n >= cap) return;
     intelgpu_display_diagnostics(line, sizeof line);
+    n += snprintf(out + n, cap - (size_t)n, "%s", line);
+    if (n < 0 || (size_t)n >= cap) return;
+    intelgpu_modeset_diagnostics(line, sizeof line);
     n += snprintf(out + n, cap - (size_t)n, "%s", line);
     if (n < 0 || (size_t)n >= cap) return;
     intelgpu_cmd_diagnostics(line, sizeof line);

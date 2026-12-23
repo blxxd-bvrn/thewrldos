@@ -169,12 +169,12 @@ QEMU_BIN := $(if $(filter x86_64,$(ARCH)),qemu-system-x86_64,qemu-system-i386)
 QEMU    := $(QEMU_BIN) -m 256 -vga $(VGA) -serial stdio -nic user,model=e1000 \
            -audiodev $(AUDIO),id=snd0 $(SOUND_DEV_$(SOUND)) -machine pcspk-audiodev=snd0
 
-.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-hda check-acpi check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
+.PHONY: all both classic dual limine-test iso run run-headless run-install run-disk disk clean samples dmg assets check-tools check-hid check-wmm check-audio check-hda check-acpi check-animations check-composite check-shaders check-intel check-modeset check-disk bench-shaders check-display bench-display shader-fixtures FORCE rust-test
 
 # ---- toolchain check: fail early with a useful message ----
 UNAME := $(shell uname -s 2>/dev/null)
 GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
-ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-hda check-acpi check-animations check-composite check-shaders check-intel check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
+ifneq ($(filter-out clean check-tools check-hid check-wmm check-audio check-hda check-acpi check-animations check-composite check-shaders check-intel check-modeset check-disk bench-shaders check-display bench-display shader-fixtures,$(GOALS)),)
 ifneq ($(findstring MINGW,$(UNAME))$(findstring MSYS,$(UNAME))$(findstring CYGWIN,$(UNAME)),)
 $(error This is $(UNAME) (MSYS2/Cygwin). Its gcc makes Windows PE files, not the ELF kernels THE WRLD OS needs. Build inside WSL instead - see README.md, section "Building on Windows")
 endif
@@ -1023,19 +1023,25 @@ build64/hdatest: tools/hdatest.c src/kernel/hda_route.c src/include/hda_route.h 
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/hdatest.c src/kernel/hda_route.c
 # Intel Gen9 bring-up driver: PCI matching, BAR mapping, forcewake sequencing,
 # bounded timeouts and the "MMIO only below the GTT half" rule, all mocked.
-build64/intelgputest: tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_3d.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c src/include/intelgpu.h src/include/intelgpu_internal.h $(wildcard src/include/*.h)
+build64/intelgputest: tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_modeset.c src/kernel/modeset.c src/kernel/intelgpu_3d.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c src/include/intelgpu.h src/include/intelgpu_internal.h src/include/modeset.h $(wildcard src/include/*.h)
 	@mkdir -p build64
-	$(HOSTCC) $(SHADER_HOST_FLAGS) -DINTELGPU_HOST_TEST -o $@ tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_3d.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -DINTELGPU_HOST_TEST -o $@ tools/intelgputest.c src/kernel/intelgpu.c src/kernel/intelgpu_gtt.c src/kernel/intelgpu_cmd.c src/kernel/intelgpu_display.c src/kernel/intelgpu_modeset.c src/kernel/modeset.c src/kernel/intelgpu_3d.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c
 build64/intelgpu_eutest: tools/intelgpu_eutest.c src/kernel/intelgpu_3d_eu.c src/include/intelgpu_3d_eu.h $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/intelgpu_eutest.c src/kernel/intelgpu_3d_eu.c
 build64/intelgpu_3dtest: tools/intelgpu_3dtest.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c src/include/intelgpu_3d_backend.h src/include/intelgpu_3d_eu.h $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/intelgpu_3dtest.c src/kernel/intelgpu_3d_backend.c src/kernel/intelgpu_3d_eu.c
-check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest
+build64/modesettest: tools/modesettest.c src/kernel/modeset.c src/include/modeset.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/modesettest.c src/kernel/modeset.c
+check-modeset: build64/modesettest
+	./build64/modesettest
+check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest
+	./build64/modesettest
 build64/parttest: tools/parttest.c src/kernel/part.c src/include/part.h src/include/disk.h $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/parttest.c src/kernel/part.c

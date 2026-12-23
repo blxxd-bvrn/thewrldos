@@ -20,6 +20,7 @@ const char *intelgpu_status(void);     /* last probe result, one line */
 bool intelgpu_stage_gtt_passed(void);
 bool intelgpu_stage_cmd_ready(void);
 bool intelgpu_stage_display_active(void);
+bool intelgpu_stage_modeset_active(void);
 bool intelgpu_stage_3d_ready(void);
 const char *intelgpu_stage_summary(void);
 const char *intelgpu_device_detail(void);

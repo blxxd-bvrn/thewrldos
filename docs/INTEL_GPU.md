@@ -13,13 +13,27 @@ opt-ins because none of them has been validated on physical Intel hardware yet.
 | 2. Global GTT | `intelgpu=gtt` | GGTT geometry, BAR2 sizing/mapping, display-safe reservation, zero-PTE allocation, PTE+GMADR self-test |
 | 3. RCS execlist | `intelgpu=submit` | Minimal Gen9 LRC + WABB + ring + batch submission with completion fence, timeout diagnostics, bounded reset and one retry |
 | 4. Display | `intelgpu=display` | Read-only display guard probe + same-mode linear primary-plane flip to a WRLD-owned GGTT framebuffer, with rollback |
-| 5. 3D | `intelgpu=3d` | Opt-in minimal VS/PS + 2D-texture Gen9 3D backend (`intelgpu_3d_backend.c` + `intelgpu_3d_eu.c`) selected by `gpu3d.c` when RCS is ready; unsupported draws use CPU fallback |
+| 5. Modeset | `intelgpu=modeset` | Generic modeset core + Gen9 full-pipeline commit: CDCLK, shared DPLL, DDI/transcoder, pipe timing, watermarks and primary plane with register snapshot/rollback (host-tested; physical validation pending) |
+| 6. 3D | `intelgpu=3d` | Opt-in minimal VS/PS + 2D-texture Gen9 3D backend (`intelgpu_3d_backend.c` + `intelgpu_3d_eu.c`) selected by `gpu3d.c` when RCS is ready; unsupported draws use CPU fallback |
 
 Options can be combined (`intelgpu=gtt,display` or `intelgpu=all`; later stages
-imply GTT); `intelgpu=off` declines the adapter. `video=basic`/`basicdisplay`
-and safe mode skip the driver entirely. The driver does not change the
-resolution or the active mode: WRLD Basic Display, the firmware framebuffer and
-the CPU renderers remain available throughout.
+imply GTT); `intelgpu=modeset` is separate and not part of `all`;
+`intelgpu=off` declines the adapter. `video=basic`/`basicdisplay` and safe mode
+skip the driver entirely. The modeset stage currently commits the current
+firmware-compatible mode; other resolutions still need the display-resize
+handoff. WRLD Basic Display, the firmware framebuffer and the CPU renderers
+remain available throughout.
+
+## Generic modeset core (`modeset.c`)
+
+- EDID 1.3/1.4 base block: header/checksum/version validation, manufacturer,
+  product/serial, digital/size, monitor name, range limits, established and
+  standard timings, four detailed timing descriptors and preferred mode.
+- Standard timing table (640x480 through 3840x2160), mode validation, refresh
+  calculation, connector/CRTC/plane state and atomic validation/change planning.
+- `ms_atomic_commit` runs driver `check` → `commit` → `rollback` callbacks and
+  only replaces the current state after hardware commit succeeds.
+- Host tests: `make check-modeset` (also part of `make check-intel`).
 
 ## Stage 1 — probe and forcewake
 

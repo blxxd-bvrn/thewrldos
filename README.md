@@ -1011,8 +1011,15 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         xHCI use UEFI-assigned USB-controller registers above 4 GiB. Other native
         drivers retain their existing limits until ported; this is not universal
         Windows/Linux driver compatibility.
+    - **Generic modeset core** (`modeset.c`, `src/include/modeset.h`): EDID 1.3/1.4 base-block
+      parsing (manufacturer, monitor name, range limits, established/standard timings, four
+      detailed timing descriptors), standard timing table, mode validation and refresh
+      calculation, connector/CRTC/plane state, and atomic validation/change planning with
+      driver `check`/`commit`/`rollback` callbacks. `make check-modeset` (also run by
+      `make check-intel`) exercises EDID parsing and atomic failure/rollback paths on the host.
     - **Intel Gen9 bring-up driver** (`intelgpu`, `src/kernel/intelgpu.c`,
-      `intelgpu_gtt.c`, `intelgpu_cmd.c`, `intelgpu_display.c`, `src/include/intelgpu.h`):
+      `intelgpu_gtt.c`, `intelgpu_cmd.c`, `intelgpu_display.c`, `intelgpu_modeset.c`,
+      `src/include/intelgpu.h`):
       the optional vendor backend alongside the universal Basic Display fallback in the
       WRLD Basic GPU approach. It claims 93 Intel Gen9 integrated-graphics IDs (Skylake,
       Kaby Lake, Coffee Lake, Whiskey Lake, Amber Lake, Comet Lake and Gen9 LP
@@ -1021,8 +1028,8 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       render-forcewake handshake (`FORCEWAKE_RENDER_GEN9`/`FORCEWAKE_ACK_RENDER_GEN9`)
       and read the RCS ring registers. No GTT, ring or display register is written by
       default, so firmware scanout, WRLD Basic Display and all CPU renderers stay active.
-      **Opt-in stages** (`intelgpu=gtt`, `submit`, `display`, comma-combinable, or `all`;
-      `intelgpu=off` declines the adapter) add:
+      **Opt-in stages** (`intelgpu=gtt`, `submit`, `display`, `modeset`, comma-combinable,
+      or `all`; `intelgpu=off` declines the adapter) add:
       - **GTT (`intelgpu_gtt.c`):** PCI GGMS geometry (1/2/4 GiB), safe 64-bit BAR2/GMADR
         sizing and chunk mapping, reservation of low 1 MiB, top 18 MiB GuC area and every
         active/stale display plane/cursor surface, allocation only over all-zero PTEs in
@@ -1042,6 +1049,17 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
         framebuffer, copy the current image, write only `PLANE_SURF`, wait for
         `PLANE_SURFLIVE`, redirect `fb_info` and roll back on timeout. No CDCLK/PLL/DDI/
         transcoder/watermark/power writes and no runtime modeset yet.
+      - **Modeset (`intelgpu=modeset`, `intelgpu_modeset.c`):** reads the active
+        pipe/transcoder/DDI and pipe timing into the generic modeset core, then runs a full
+        atomic commit: snapshots every touched register, disables the plane/transcoder,
+        programs CDCLK (337.5/450/540/675 MHz), a shared DPLL, DDI buffer and transcoder DDI
+        control, pipe timings and polarity, conservative watermarks, the primary plane and
+        its GGTT framebuffer, then waits for transcoder enable and `PLANE_SURFLIVE` with
+        bounded timeouts. Any failure restores the saved register snapshot and frees the
+        new framebuffer; the current mode must still match the firmware framebuffer size
+        until the resolution handoff is wired. It is host-mock tested (including rollback
+        and option integration) and remains opt-in pending physical hardware validation;
+        `all` does not include `modeset`.
       - **3D (`intelgpu=3d`, `3dtest`, `selftest` or `all`):** `intelgpu_3d_eu.c` compiles
         the SM3 subset (MOV/ADD/SUB/MUL/MAD-lowered/DP3/DP4/RCP/RSQ/EXP/LOG/FRC and 2D
         `TEX`/`TEXL` sampling, with Gen9 hardware opcodes, VS URB-write and PS render-target-
@@ -1064,10 +1082,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       Safe mode, `video=basic` and `intelgpu=off` skip everything; failed stages leave
       Basic Display and CPU rendering in charge. No physical Intel hardware validation has
       been performed yet, which is why mutating/submitting stages are opt-in.
-      `make check-intel` runs the driver-mock, EU/SM3 compiler and Gen9 3D state/backend
-      checks (including MOCS/L3CC context, self-test, resident-cache and 2D texture paths); `display`
-      prints stage, BAR, forcewake, GTT, display, RCS and 3D diagnostics. See
-      [Intel GPU bring-up](docs/INTEL_GPU.md).
+      `make check-intel` runs the generic modeset, driver-mock, EU/SM3 compiler and Gen9 3D
+      state/backend checks (including MOCS/L3CC context, self-test, resident-cache and 2D
+      texture paths); `display` prints stage, BAR, forcewake, GTT, display, modeset, RCS and
+      3D diagnostics. See [Intel GPU bring-up](docs/INTEL_GPU.md).
     - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
       `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
@@ -1090,11 +1108,11 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
     - On real hardware the bootloader asks for the display's preferred 32-bit mode (a
       1920x1080x32-through-1024x768x32 list, then `auto`) and the kernel marks the framebuffer
       write-combining, so a real GPU gets a native-resolution, faster surface; a 24-bit boot mode
-      is converted too. The Intel Gen9 bring-up driver above has opt-in GTT, RCS probe and
-      same-mode scanout-flip stages, but is not yet a **3D or modeset GPU-engine** driver;
-      NVIDIA and AMD have no driver, WRLD Basic Display remains the universal scanout
-      fallback, and the display-engine half of HDMI audio still needs a full GPU display
-      driver.
+      is converted too. The Intel Gen9 bring-up driver above has opt-in GTT, RCS probe,
+      same-mode scanout-flip and host-tested full-modeset stages, but physical Intel
+      validation is still pending; NVIDIA and AMD have no driver, WRLD Basic Display remains
+      the universal scanout fallback, and the display-engine half of HDMI audio still needs a
+      full GPU display driver.
   - **Sound (`audio.c`):**
     - **Intel HD Audio:** CORB/RIRB codec commands, and a search for the output path from the
       DAC to the speaker or headphone pins. Every codec on the link and every audio function

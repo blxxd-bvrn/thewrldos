@@ -39,6 +39,7 @@ static int gtt_pte_writes, gtt_flush_writes, display_writes;
 static int display_surf_writes, display_other_writes;
 static int gfx_refresh_calls, cmd_flush_calls, cmd_invalidate_calls;
 static bool display_auto_flip;
+static bool modeset_auto;
 static int gmadr_read_calls, gmadr_write_calls, gmadr_bad;
 static bool cmd_sim_auto, cmd_sim_fail_once, cmd_reset_fail, cmd_gdrst_fail;
 static bool cmd_sim_ctx_ok, cmd_sim_wabb_ok, cmd_sim_csb_ok, cmd_sim_exec_ok, cmd_sim_mocs_ok;
@@ -76,6 +77,7 @@ static void reset(void) {
     gtt_pte_writes = gtt_flush_writes = display_writes = 0;
     display_surf_writes = display_other_writes = 0; gfx_refresh_calls = 0;
     display_auto_flip = false;
+    modeset_auto = false;
     gmadr_read_calls = gmadr_write_calls = gmadr_bad = 0;
     cmd_flush_calls = cmd_invalidate_calls = 0;
     cmd_sim_auto = true; cmd_sim_fail_once = false; cmd_reset_fail = false; cmd_gdrst_fail = false;
@@ -343,6 +345,14 @@ void intelgpu_test_mmio_write(uint32_t off, uint32_t value) {
         if (off == 0x101008u) { gtt_flush_writes++; regs[off / 4] = value; return; }
         if (off != TEST_FW_RENDER) other_writes++;
         regs[off / 4] = value;
+        if (modeset_auto) {
+            if (off >= 0x60408u && off <= 0x62408u && (off & 0xFFFu) == 0x408u)
+                regs[off / 4] = (value & 0x80000000u) ? (value | 0x40000000u) : (value & ~0x40000000u);
+            if (off == 0x70180u && (value & 0x80000000u)) {
+                uint32_t surf = regs[0x7019C / 4] & 0xFFFFF000u;
+                if (surf) regs[0x701AC / 4] = surf;
+            }
+        }
         if (off == TEST_FW_RENDER) {
             writes_fw++;
             if (value & 1) { if (auto_ack) regs[TEST_FW_ACK / 4] = 1; }
@@ -846,11 +856,89 @@ static void cmd_tests(void) {
           strstr(diag, "Intel RCS exec:") && strstr(diag, "wedged=1"));
 }
 
+static void prepare_modeset(void) {
+    prepare_display();
+    regs[0x60408 / 4] = 0xC0000000u;             /* TRANS_CONF A enabled */
+    regs[0x60400 / 4] = 0x80000000u;             /* TRANS_DDI_FUNC_CTL A: DDI A */
+    regs[0x6001C / 4] = ((1080u - 1u) << 16) | (1920u - 1u);
+    regs[0x60000 / 4] = 2200u - 1u;
+    regs[0x60004 / 4] = 280u - 1u;
+    regs[0x60008 / 4] = (2008u - 1u) | ((2052u - 1u) << 16);
+    regs[0x6000C / 4] = 1125u - 1u;
+    regs[0x60010 / 4] = 45u - 1u;
+    regs[0x60014 / 4] = (1084u - 1u) | ((1089u - 1u) << 16);
+    regs[0x60024 / 4] = 0x18u;
+    regs[0x45400 / 4] = 0x30000000u;
+    regs[0x45008 / 4] = 0x40000000u;
+    modeset_auto = true;
+}
+
+static void modeset_tests(void) {
+    pci_dev_t p = dev(0x8086, 0x1916, 0x03);
+    char diag[1536];
+    reset(); prime(&p); prepare_modeset();
+    check("modeset probe reads pipe/transcoder/DDI and current timing",
+          intelgpu_modeset_probe() && strstr(intelgpu_modeset_status(), "pipe A trans A DDI A eDP") &&
+          strstr(intelgpu_modeset_status(), "1920x1080@60") && !intelgpu_modeset_active());
+    check("modeset setup gtt probe+selftest", intelgpu_gtt_probe(&p) && intelgpu_gtt_selftest());
+    display_writes = display_surf_writes = display_other_writes = 0; gfx_refresh_calls = 0;
+    check("full Gen9 modeset commits current mode and swaps framebuffer",
+          intelgpu_modeset_apply(0, 0) && intelgpu_modeset_active() &&
+          strstr(intelgpu_modeset_status(), "CDCLK 337500 kHz") && strstr(intelgpu_modeset_status(), "DPLL1") &&
+          fb_info.addr != (uintptr_t)display_fb && gfx_refresh_calls == 1 &&
+          display_surf_writes == 1 && display_other_writes > 0);
+    check("modeset programmed CDCLK/DPLL/DDI/transcoder/pipe/watermarks/plane",
+          ((regs[0x46000 / 4] >> 25) & 7u) == 0 &&
+          (regs[0x6C05C / 4] & 1u) != 0 && regs[0x6C000 / 4] != 0 && regs[0x6C004 / 4] != 0 &&
+          (regs[0x64000 / 4] & 0x80000000u) != 0 &&
+          (regs[0x60400 / 4] & 0x80000000u) != 0 && (regs[0x60408 / 4] & 0xC0000000u) == 0xC0000000u &&
+          regs[0x60000 / 4] == 2199 && regs[0x6000C / 4] == 1124 &&
+          regs[0x70000 / 4] != 0 && regs[0x70004 / 4] != 0 && regs[0x70008 / 4] != 0 &&
+          regs[0x70200 / 4] != 0 && (regs[0x70180 / 4] & 0x80000000u) != 0 &&
+          (regs[0x701AC / 4] & 0xFFFFF000u) == (regs[0x7019C / 4] & 0xFFFFF000u));
+    check("modeset framebuffer is mapped in GGTT and prefilled",
+          (fake_pte(regs[0x7019C / 4] & 0xFFFFF000u) & 1u) != 0 &&
+          memcmp((const void *)(uintptr_t)fb_info.addr, display_fb, 7680u * 1080u) == 0);
+    intelgpu_diagnostics(diag, sizeof diag);
+    check("modeset diagnostics appended", strstr(diag, "Intel modeset:") && strstr(diag, "active=1"));
+    check("modeset summary and detail reflect active modeset",
+          strstr(intelgpu_stage_summary(), "Gen9 full modeset") && strstr(intelgpu_device_detail(), "modeset active"));
+
+    /* Failure paths: power-well guard, invalid target, rollback and cleanup. */
+    reset(); prime(&p); prepare_modeset(); regs[0x45400 / 4] = 0;
+    check("modeset PW1 setup", intelgpu_gtt_probe(&p) && intelgpu_gtt_selftest());
+    check("modeset check rejects PW1 off", intelgpu_modeset_probe() && !intelgpu_modeset_apply(0, 0) &&
+          strstr(intelgpu_modeset_status(), "commit failed") && !intelgpu_modeset_active());
+    reset(); prime(&p); prepare_modeset();
+    check("modeset rejects unsupported target mode", intelgpu_modeset_probe() &&
+          !intelgpu_modeset_apply(800, 600) && strstr(intelgpu_modeset_status(), "not in the connector list"));
+
+    reset(); prime(&p); prepare_modeset();
+    check("modeset rollback setup", intelgpu_gtt_probe(&p) && intelgpu_gtt_selftest() && intelgpu_modeset_probe());
+    uint32_t old_ht = regs[0x60000 / 4], old_cdclk = regs[0x46000 / 4], old_ctl = regs[0x70180 / 4];
+    modeset_auto = false;   /* plane enable will never latch SURFLIVE */
+    check("modeset timeout restores every touched register",
+          !intelgpu_modeset_apply(0, 0) && strstr(intelgpu_modeset_status(), "commit failed") &&
+          regs[0x60000 / 4] == old_ht && regs[0x46000 / 4] == old_cdclk &&
+          regs[0x70180 / 4] == old_ctl && (regs[0x7019C / 4] & 0xFFFFF000u) == 0x00400000u &&
+          fb_info.addr == (uintptr_t)display_fb && gfx_refresh_calls == 0);
+    bool leaked = false;
+    for (uint32_t i = 0; i < TEST_GTT_PTES; i++)
+        if (i != (0x00400000u >> 12) && (gtt_words[i * 2] & 1u)) leaked = true;
+    check("modeset rollback frees its GGTT framebuffer", !leaked);
+
+    reset(); bootinfo.cmdline = "intelgpu=modeset"; prepare_modeset();
+    check("intelgpu=modeset option probes and commits current mode",
+          intelgpu_probe(&p) && intelgpu_modeset_active() && intelgpu_stage_modeset_active() &&
+          log_calls >= 3 && strstr(logs[2], "modeset:") && gfx_refresh_calls == 1);
+}
+
 int main(void) {
     match_tests();
     probe_tests();
     gtt_tests();
     display_tests();
+    modeset_tests();
     cmd_tests();
     printf("Intel Gen9 bring-up tests: %s (%d checks)\n", failures ? "FAILED" : "passed", checks);
     return failures ? 1 : 0;

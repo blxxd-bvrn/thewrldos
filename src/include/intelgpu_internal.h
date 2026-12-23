@@ -64,6 +64,13 @@ bool intelgpu_display_flip(void);         /* opt-in same-mode linear plane flip 
 bool intelgpu_display_flip_active(void);
 const char *intelgpu_display_status(void);
 
+/* ---- Gen9 modeset (intelgpu_modeset.c) -------------------------------- */
+bool intelgpu_modeset_probe(void);        /* read topology/timing into generic core */
+bool intelgpu_modeset_apply(uint32_t width, uint32_t height); /* 0,0 = current mode */
+bool intelgpu_modeset_active(void);
+const char *intelgpu_modeset_status(void);
+void intelgpu_modeset_diagnostics(char *out, size_t cap);
+
 /* ---- Render command streamer (intelgpu_cmd.c) ------------------------- */
 bool intelgpu_cmd_probe(void);            /* opt-in execlist no-op/fence probe */
 bool intelgpu_cmd_ready(void);            /* probe completed and engine verified */
@@ -83,6 +90,7 @@ uint32_t intelgpu_cmd_last_fence(void);
 void intelgpu_gtt_diagnostics(char *out, size_t cap);
 void intelgpu_cmd_diagnostics(char *out, size_t cap);
 void intelgpu_display_diagnostics(char *out, size_t cap);
+void intelgpu_modeset_diagnostics(char *out, size_t cap);
 void intelgpu_3d_diagnostics(char *out, size_t cap);
 
 #endif
