@@ -1364,23 +1364,32 @@ void usb_poll(void)
     usb_audio_poll();                          /* isochronous playback is kept fed from here */
 }
 
+static int usb_poll_interval_ms(void)
+{
+    /* Only USB audio needs the 2 ms cadence. HID polling at 125 Hz is plenty
+     * and avoids continuous wakeups on real hardware; with neither present,
+     * stay asleep and leave port rescans to notice a later plug-in. */
+    if (usb_audio_present()) return 2;
+    for (usb_dev_t *d = devices; d; d = d->next)
+        if (!d->gone && (d->kind == USB_KIND_KEYBOARD || d->kind == USB_KIND_MOUSE)) return 8;
+    return 250;
+}
+
 static void usb_task(void *arg)
 {
     (void)arg;
-    uint32_t next = timer_ticks() + 500;
+    uint32_t next = timer_ticks() + 1000;
     for (;;) {
         uint32_t t0 = timer_ticks();
         usb_poll();
         if ((int32_t)(timer_ticks() - t0) >= 150) usb_diag("usb: %u ms polling", timer_ticks() - t0);
         if ((int32_t)(timer_ticks() - next) >= 0) {
-            next = timer_ticks() + 500;
+            next = timer_ticks() + 1000;
             t0 = timer_ticks();
             usb_rescan();
             if ((int32_t)(timer_ticks() - t0) >= 150) usb_diag("usb: %u ms rescanning", timer_ticks() - t0);
         }
-        /* 2 ms: the isochronous audio queue is topped up in small regular
-         * amounts here, so the mixer is not drawn from in one lump per tick. */
-        task_sleep(2);
+        task_sleep((uint32_t)usb_poll_interval_ms());
     }
 }
 

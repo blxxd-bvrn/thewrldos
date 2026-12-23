@@ -390,7 +390,7 @@ static void snapshot(void) {
 static void watch_task(void *arg) {
     (void)arg;
     for (;;) {
-        task_sleep(2000);
+        task_sleep(5000);
         if (!snap) continue;
         devmgr_scan();
         int fresh = 0; const device_t *first = NULL;
