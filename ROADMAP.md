@@ -64,8 +64,13 @@ Already working, and not on the list below:
   CLONE_VFORK)` on a stack of its own. Processes cannot share an address space here, so that
   child gets a copy; a failed `exec` then shows as exit status 127 instead of an error from
   `posix_spawn` itself. `close_range` closes or marks inherited descriptors.
-- Missing: `waitid`, process groups and sessions (`setpgid` is a stub), `clone3` (glibc falls
-  back to `clone`), and a `/proc` to look at other processes through.
+- Job control and sessions are in place (`setpgid`/`setsid`/`getpgid`/`getsid`, process groups
+  and sessions, `SIGSTOP`/`SIGCONT`, and `wait4`/`waitid` with `WUNTRACED`/`WCONTINUED`).
+  `clone3` accepts the common `fork`/thread flag combinations (mapping them to the existing
+  clone path) and returns `ENOSYS` for `pidfd`, `set_tid`, namespaces, cgroups and other
+  unsupported features.
+- Still missing: pidfd-based process handles, full `exit_signal`/wait semantics for clone
+  children that exit with signal 0, and namespace isolation.
 - Needed by shell pipelines with job control and WebKit's process launcher.
 
 ### 2. Signals
@@ -76,16 +81,23 @@ Already working, and not on the list below:
   `SA_RESETHAND`, `SA_SIGINFO`, `sigsuspend`, `sigpending`, `sigtimedwait`, `alarm`/`setitimer`,
   `SIGCHLD`, `SIGPIPE` and ring-3 fault dispatch (`SIGSEGV`, `SIGFPE`, `SIGILL`, `SIGBUS`,
   `SIGTRAP`) are wired up; `kill`, `tkill` and `tgkill` deliver to a process or one thread.
-- Still missing: job control (`SIGSTOP`/`SIGCONT`, `waitpid(WUNTRACED)`), `signalfd`, and
-  `SIGSEGV` inside a handler when the alternate stack overflows.
+- `signalfd`/`signalfd4` read a 128-byte `signalfd_siginfo` for pending, unblocked signals
+  matching the mask, consuming them from the thread/process pending sets; core fields
+  (signo, errno/code, pid, uid, child status) are filled, extended fields are zero.
+  Job control (`SIGSTOP`/`SIGCONT`, `WUNTRACED`/`WCONTINUED`) is implemented.
+- Still missing: `SIGSEGV` inside a handler when the alternate stack overflows.
 - Blocking: glibc start-up paths, crash reporters, and any JIT that uses a guard page.
 
 ### 3. IPC and the event loop
 
 - `pipe`/`pipe2`, `socketpair`, `AF_UNIX` and `SCM_RIGHTS` descriptor passing are implemented in
   `src/linux/ipc.c`; abstract socket names are not.
-- `epoll`, `eventfd` and `timerfd` exist and are level-triggered; `EPOLLET`, `EPOLLONESHOT`,
-  `signalfd`, `inotify`, `memfd_create` and shared memory do not.
+- `epoll`, `eventfd`, `timerfd`, `signalfd` and `inotify` exist. `EPOLLONESHOT` disables an
+  item after delivery until `EPOLL_CTL_MOD`; `EPOLLET` is a safe per-scan edge approximation
+  (not a full ready-list edge tracker). `inotify` is bounded to 64 watches and 256 queued
+  events, polls VFS node state at read/poll time instead of using mutation hooks, and omits
+  access/open events and `IN_ONESHOT`; `IN_CLOSE_WRITE` and some attribute/move cases are
+  consequently approximate. `memfd_create` exists; POSIX shared memory paths are not complete.
 - `poll()` and `epoll_wait()` ask the object behind each descriptor (`lx_ipc_ready`); blocking
   calls sleep on the Linux-layer event channel (`wait_event`/`task_wake_events` in
   `src/kernel/task.c`) that wakes on pipe, socket, eventfd, futex, signal, window and network
@@ -104,10 +116,10 @@ Already working, and not on the list below:
 - `getaddrinfo` runs in the distribution's glibc: `/etc/hosts`, `/etc/host.conf`,
   `/etc/nsswitch.conf`, `/etc/resolv.conf` (written from the DHCP lease) and `/etc/services` are
   created in the RAM file system on first lookup, and DNS then travels over the UDP stack.
-- Still missing: `AF_INET6`, a loopback interface (so `127.0.0.1` does not answer), IP
-  fragmentation (a datagram is capped at 1472 bytes), TCP options beyond MSS,
-  `SO_REUSEPORT` (accepted, then treated as `SO_REUSEADDR`), and socket timeouts
-  (`SO_RCVTIMEO`/`SO_SNDTIMEO` are accepted but not enforced).
+- Loopback `127.0.0.0/8` is present, `SO_RCVTIMEO`/`SO_SNDTIMEO` are enforced, and
+  `SO_REUSEPORT` shares binds among sockets.
+- Still missing: `AF_INET6`, IP fragmentation (a datagram is capped at 1472 bytes), and TCP
+  options beyond MSS.
 
 ### 5. Memory
 
@@ -319,9 +331,12 @@ Already working, and not on the list below:
 
 ### 10. Services a browser engine expects
 
-- `/proc` serves `/proc/self/{maps,stat,status,cmdline,fd}`, `/proc/self/exe` and
-  `/proc/{meminfo,cpuinfo,uptime,version}`, generated when a program opens them. `/proc/<pid>`
-  for another process is not implemented; only the caller's own view exists.
+- `/proc` lists bounded live PIDs and serves `/proc/self`, `/proc/thread-self` and
+  `/proc/<pid>` (also by TID) with `stat` (52 fields), `status`, `cmdline`, `comm`, `maps`,
+  `exe`, `cwd`, `fd` and `fdinfo`; also `/proc/{meminfo,cpuinfo,uptime,version,loadavg,stat,
+  filesystems,mounts}`, generated when opened. `cmdline` uses the executable path (argv is not
+  retained), `maps` omits mapped file names, `loadavg` reports zero load values with live task
+  counts, and `mounts` is synthesized from VFS drives rather than a full mount table.
 - `/sys` has the minimal tree programs probe: `devices/system/cpu/{online,possible,present}` and
   `kernel/{osrelease,ostype,version}`. There is no device tree, cgroup or power interface.
 - Limits are per process and inherited; `RLIMIT_NOFILE` and `RLIMIT_FSIZE` are enforced, the

@@ -16,6 +16,8 @@ use super::fs::{lx_fd_get, lx_fd_alloc, lx_file_put, O_NONBLOCK};
 use super::sys::{mono_ns, real_ns, tick_at};
 use crate::kernel as k;
 use crate::netstack::Tcb;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::ptr::{self, null_mut};
 
 const PIPE_CAP: u32 = 64 * 1024;
@@ -41,6 +43,11 @@ const POLLOUT: u32 = 0x004;
 const POLLERR: u32 = 0x008;
 const POLLHUP: u32 = 0x010;
 const POLLNVAL: u32 = 0x020;
+const EPOLLET: u32 = 0x8000_0000;
+const EPOLLONESHOT: u32 = 0x4000_0000;
+const EPOLLWAKEUP: u32 = 0x2000_0000;
+const EPOLLEXCLUSIVE: u32 = 0x1000_0000;
+const EPOLL_FLAGS: u32 = EPOLLET | EPOLLONESHOT | EPOLLWAKEUP | EPOLLEXCLUSIVE;
 
 #[repr(C)] struct Obj { refs: c_int }
 #[repr(C)] struct Pipe { o: Obj, ring: *mut u8, cap: u32, head: u32, len: u32, readers: c_int, writers: c_int }
@@ -81,10 +88,59 @@ struct Sock {
     tcb: *mut Tcb,                   /* stream socket */
     inet_next: *mut Sock,
 }
-#[repr(C)] #[derive(Clone, Copy)] struct EpItem { fd: c_int, events: u32, data: u64 }
+#[repr(C)] #[derive(Clone, Copy)] struct EpItem { fd: c_int, events: u32, data: u64, disabled: bool, last_ready: u32 }
 #[repr(C)] struct Epoll { o: Obj, n: c_int, items: [EpItem; 64] }
 #[repr(C)] struct EvFd { o: Obj, count: u64, sem: bool }
 #[repr(C)] struct TFd { o: Obj, armed: bool, next: u32, interval: u32, exp: u64, realtime: bool }
+#[repr(C)] struct SigFd { o: Obj, mask: u64 }
+
+/* ---------------- inotify ---------------- */
+const IN_ACCESS: u32 = 0x0000_0001;
+const IN_MODIFY: u32 = 0x0000_0002;
+const IN_ATTRIB: u32 = 0x0000_0004;
+const IN_CLOSE_WRITE: u32 = 0x0000_0008;
+const IN_CLOSE_NOWRITE: u32 = 0x0000_0010;
+const IN_OPEN: u32 = 0x0000_0020;
+const IN_MOVED_FROM: u32 = 0x0000_0040;
+const IN_MOVED_TO: u32 = 0x0000_0080;
+const IN_CREATE: u32 = 0x0000_0100;
+const IN_DELETE: u32 = 0x0000_0200;
+const IN_DELETE_SELF: u32 = 0x0000_0400;
+const IN_MOVE_SELF: u32 = 0x0000_0800;
+const IN_UNMOUNT: u32 = 0x0000_2000;
+const IN_Q_OVERFLOW: u32 = 0x0000_4000;
+const IN_IGNORED: u32 = 0x0000_8000;
+const IN_ONLYDIR: u32 = 0x0100_0000;
+const IN_DONT_FOLLOW: u32 = 0x0200_0000;
+const IN_EXCL_UNLINK: u32 = 0x0400_0000;
+const IN_MASK_ADD: u32 = 0x2000_0000;
+const IN_ISDIR: u32 = 0x4000_0000;
+const IN_ONESHOT: u32 = 0x8000_0000;
+const INO_MAX_WATCHES: usize = 64;
+const INO_MAX_EVENTS: usize = 256;
+const INO_MAX_CHILDREN: usize = 128;
+const INO_MAX_NAME: usize = 96;
+const IN_ALL_BITS: u32 = IN_ACCESS | IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_CLOSE_NOWRITE | IN_OPEN |
+    IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT |
+    IN_Q_OVERFLOW | IN_IGNORED | IN_ONLYDIR | IN_DONT_FOLLOW | IN_EXCL_UNLINK | IN_MASK_ADD | IN_ISDIR | IN_ONESHOT;
+
+#[derive(Clone, Copy, Default)]
+struct FileSnap { exists: bool, size: u32, data: usize, parent: usize, mtime: [i32; 6], hash: u64 }
+#[derive(Clone, Copy)]
+struct ChildSnap { ptr: usize, name_len: u16, name: [u8; INO_MAX_NAME], fs: FileSnap, is_dir: bool }
+struct InoWatch {
+    wd: i32, mask: u32, is_dir: bool, path: Vec<u8>,
+    self_name: [u8; INO_MAX_NAME], self_name_len: u16, self_fs: FileSnap,
+    children: Vec<ChildSnap>,
+}
+struct InoEvent { wd: i32, mask: u32, cookie: u32, name_len: u16, name: [u8; INO_MAX_NAME] }
+#[repr(C)]
+struct Inotify {
+    o: Obj,
+    next_wd: i32,
+    watches: Vec<InoWatch>,
+    events: Vec<InoEvent>,
+}
 
 static mut BOUND_LIST: *mut Sock = null_mut();
 static mut INET_SOCKS: *mut Sock = null_mut();
@@ -517,6 +573,275 @@ unsafe fn tfd_tick(t: *mut TFd) {
     else { (*t).armed = false; }
 }
 
+/* ---------------- signalfd ---------------- */
+unsafe fn do_signalfd(p: *mut LxProc, fd: c_int, umask: u64, sizemask: u64, flags: c_int) -> i64 {
+    if sizemask != 8 { return -EINVAL; }
+    if flags & !(O_NONBLOCK | O_CLOEXEC_F) != 0 { return -EINVAL; }
+    let mut mask = 0u64;
+    if !get(p, &mut mask, umask, 8) { return -EFAULT; }
+    mask &= !SIG_UNBLOCKABLE;
+    if fd >= 0 {
+        let f = lx_fd_get(p, fd as i64);
+        if f.is_null() || (*f).ty != FD_SIGNALFD { return -EINVAL; }
+        let s = (*f).obj as *mut SigFd;
+        (*s).mask = mask;
+        return fd as i64;
+    }
+    let s = Box::into_raw(Box::new(SigFd { o: Obj { refs: 0 }, mask }));
+    let f = wrap(FD_SIGNALFD, s as *mut c_void);
+    if f.is_null() { drop(Box::from_raw(s)); return -ENOMEM; }
+    (*f).oflags = O_RDWR_F | if flags & O_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
+    install(p, f, flags)
+}
+
+/* ---------------- inotify ---------------- */
+fn ino_hash(b: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &x in b { h ^= x as u64; h = h.wrapping_mul(0x0000_0100_0000_01b3); }
+    h
+}
+fn ino_cookie(ptr: usize) -> u32 {
+    (((ptr >> 4) as u32).wrapping_mul(2_654_435_761)) | 1
+}
+unsafe fn vnode_name(n: *mut Vnode) -> ([u8; INO_MAX_NAME], u16) {
+    let mut out = [0u8; INO_MAX_NAME];
+    if n.is_null() { return (out, 0); }
+    let nm = super::cstr((*n).name_bytes());
+    let l = nm.len().min(INO_MAX_NAME - 1);
+    out[..l].copy_from_slice(&nm[..l]);
+    (out, l as u16)
+}
+unsafe fn file_snap(n: *mut Vnode) -> FileSnap {
+    if n.is_null() { return FileSnap::default(); }
+    let mut mtime = [0i32; 6];
+    let t = (*n).mtime6();
+    mtime.copy_from_slice(&t);
+    let size = (*n).size();
+    let data = (*n).data() as usize;
+    let mut hash = 0u64;
+    if size != 0 && data != 0 {
+        let d = data as *const u8;
+        let s = size as usize;
+        let head = s.min(4096);
+        hash ^= ino_hash(core::slice::from_raw_parts(d, head));
+        if s > 4096 {
+            let tail = s.min(1024);
+            hash ^= ino_hash(core::slice::from_raw_parts(d.add(s - tail), tail)).rotate_left(17);
+        }
+    }
+    FileSnap { exists: true, size, data, parent: (*n).parent() as usize, mtime, hash }
+}
+fn ino_snap_diff(old: &FileSnap, new: &FileSnap) -> u32 {
+    if !old.exists && !new.exists { return 0; }
+    if !old.exists { return IN_CREATE; }
+    if !new.exists { return IN_DELETE; }
+    let mut m = 0u32;
+    if old.size != new.size || old.data != new.data || old.hash != new.hash {
+        m |= IN_MODIFY | IN_CLOSE_WRITE;
+    } else if old.mtime != new.mtime {
+        m |= IN_ATTRIB;
+    }
+    if old.parent != new.parent { m |= IN_MOVE_SELF; }
+    m
+}
+unsafe fn ino_snap_children(node: *mut Vnode) -> Vec<ChildSnap> {
+    let mut v = Vec::new();
+    if node.is_null() { return v; }
+    let mut c = (*node).child();
+    while !c.is_null() && v.len() < INO_MAX_CHILDREN {
+        if v.try_reserve(1).is_err() { break; }
+        let (name, name_len) = vnode_name(c);
+        v.push(ChildSnap { ptr: c as usize, name_len, name, fs: file_snap(c), is_dir: (*c).is_dir() });
+        c = (*c).next();
+    }
+    v
+}
+unsafe fn ino_push(ino: *mut Inotify, wd: i32, wmask: u32, raw: u32, cookie: u32, name: &[u8], is_dir: bool) {
+    let mut mask = raw & wmask;
+    if raw & (IN_IGNORED | IN_Q_OVERFLOW) != 0 { mask |= raw & (IN_IGNORED | IN_Q_OVERFLOW); }
+    if mask == 0 { return; }
+    if is_dir { mask |= IN_ISDIR; }
+    if (*ino).events.len() >= INO_MAX_EVENTS { return; }
+    if (*ino).events.try_reserve(1).is_err() { return; }
+    let mut ev = InoEvent { wd, mask, cookie, name_len: 0, name: [0u8; INO_MAX_NAME] };
+    let l = name.len().min(INO_MAX_NAME - 1);
+    ev.name[..l].copy_from_slice(&name[..l]);
+    ev.name_len = l as u16;
+    (*ino).events.push(ev);
+}
+unsafe fn ino_scan(ino: *mut Inotify) {
+    if ino.is_null() { return; }
+    let mut wi = 0usize;
+    while wi < (*ino).watches.len() {
+        let w = (*ino).watches.as_mut_ptr().add(wi);
+        let wd = (*w).wd;
+        let wmask = (*w).mask;
+        let is_dir = (*w).is_dir;
+        let node = super::proc_::resolve_w(&(*w).path);
+        if node.is_null() {
+            if (*w).self_fs.exists {
+                (*w).self_fs.exists = false;
+                ino_push(ino, wd, wmask, IN_DELETE_SELF, 0, &[], is_dir);
+                (*ino).watches.remove(wi);
+                ino_push(ino, wd, 0, IN_IGNORED, 0, &[], false);
+                continue;
+            }
+            wi += 1;
+            continue;
+        }
+        let cur = file_snap(node);
+        let (cname, clen) = vnode_name(node);
+        if !(*w).self_fs.exists {
+            (*w).self_fs = cur;
+            (*w).self_name = cname;
+            (*w).self_name_len = clen;
+            (*w).children = if is_dir { ino_snap_children(node) } else { Vec::new() };
+            ino_push(ino, wd, wmask, IN_CREATE, 0, &[], is_dir);
+            wi += 1;
+            continue;
+        }
+        let moved_self = {
+            let oldname = &(&(*w).self_name)[..(*w).self_name_len as usize];
+            let newname = &cname[..clen as usize];
+            cur.parent != (*w).self_fs.parent || oldname != newname
+        };
+        if moved_self || !is_dir {
+            let raw = ino_snap_diff(&(*w).self_fs, &cur);
+            if raw != 0 { ino_push(ino, wd, wmask, raw & !IN_MOVE_SELF, 0, &[], is_dir); }
+            if moved_self { ino_push(ino, wd, wmask, IN_MOVE_SELF, 0, &[], is_dir); }
+        }
+        (*w).self_fs = cur;
+        (*w).self_name = cname;
+        (*w).self_name_len = clen;
+        if is_dir {
+            let newkids = ino_snap_children(node);
+            let old = core::mem::take(&mut (*w).children);
+            let mut old_done = [false; INO_MAX_CHILDREN];
+            let mut new_done = [false; INO_MAX_CHILDREN];
+            for oi in 0..old.len() {
+                let mut mj = None;
+                for j in 0..newkids.len() {
+                    if !new_done[j] && newkids[j].ptr == old[oi].ptr { mj = Some(j); break; }
+                }
+                if let Some(j) = mj {
+                    new_done[j] = true; old_done[oi] = true;
+                    let oname = &old[oi].name[..old[oi].name_len as usize];
+                    let nname = &newkids[j].name[..newkids[j].name_len as usize];
+                    if oname != nname {
+                        let ck = ino_cookie(old[oi].ptr);
+                        ino_push(ino, wd, wmask, IN_MOVED_FROM, ck, oname, old[oi].is_dir);
+                        ino_push(ino, wd, wmask, IN_MOVED_TO, ck, nname, newkids[j].is_dir);
+                    } else {
+                        let raw = ino_snap_diff(&old[oi].fs, &newkids[j].fs);
+                        if raw != 0 { ino_push(ino, wd, wmask, raw & !IN_MOVE_SELF, 0, nname, newkids[j].is_dir); }
+                    }
+                }
+            }
+            for oi in 0..old.len() {
+                if !old_done[oi] {
+                    let nm = &old[oi].name[..old[oi].name_len as usize];
+                    ino_push(ino, wd, wmask, IN_DELETE | IN_MOVED_FROM, ino_cookie(old[oi].ptr), nm, old[oi].is_dir);
+                }
+            }
+            for j in 0..newkids.len() {
+                if !new_done[j] {
+                    let nm = &newkids[j].name[..newkids[j].name_len as usize];
+                    ino_push(ino, wd, wmask, IN_CREATE | IN_MOVED_TO, ino_cookie(newkids[j].ptr), nm, newkids[j].is_dir);
+                }
+            }
+            (*w).children = newkids;
+        }
+        wi += 1;
+    }
+}
+unsafe fn ino_new() -> *mut Inotify {
+    Box::into_raw(Box::new(Inotify { o: Obj { refs: 0 }, next_wd: 1, watches: Vec::new(), events: Vec::new() }))
+}
+unsafe fn read_user_path(p: *mut LxProc, src: u64) -> Result<Vec<u8>, i64> {
+    let vm = (*p).vm;
+    let mut v = Vec::new();
+    for i in 0..512u64 {
+        if (i == 0 || (src.wrapping_add(i) & (PAGE - 1)) == 0) && !uvm_check(vm, src.wrapping_add(i), 1, false) { return Err(-EFAULT); }
+        let c = ptr::read_volatile(src.wrapping_add(i) as *const u8);
+        if c == 0 { return Ok(v); }
+        if v.try_reserve(1).is_err() { return Err(-ENOMEM); }
+        v.push(c);
+    }
+    Err(-ENAMETOOLONG)
+}
+unsafe fn ino_add_watch(p: *mut LxProc, fd: c_int, upath: u64, umask: u32) -> i64 {
+    let f = lx_fd_get(p, fd as i64);
+    if f.is_null() || (*f).ty != FD_INOTIFY { return -EINVAL; }
+    let ino = (*f).obj as *mut Inotify;
+    let path = match read_user_path(p, upath) { Ok(v) => v, Err(e) => return e };
+    if path.is_empty() { return -ENOENT; }
+    let (_, w) = super::fs::lx_path(p, -100, &path);
+    let node = super::proc_::resolve_w(&w);
+    if node.is_null() { return -ENOENT; }
+    let is_dir = (*node).is_dir();
+    if umask & IN_ONLYDIR != 0 && !is_dir { return -ENOTDIR; }
+    let mask = (umask & IN_ALL_BITS) & !(IN_ONLYDIR | IN_DONT_FOLLOW | IN_EXCL_UNLINK | IN_MASK_ADD);
+    for i in 0..(*ino).watches.len() {
+        if (&(*ino).watches)[i].path == w {
+            let wd = (&(*ino).watches)[i].wd;
+            if umask & IN_MASK_ADD != 0 { (&mut (*ino).watches)[i].mask |= mask; }
+            else { (&mut (*ino).watches)[i].mask = mask; }
+            return wd as i64;
+        }
+    }
+    if (*ino).watches.len() >= INO_MAX_WATCHES { return -ENOSPC; }
+    if (*ino).watches.try_reserve(1).is_err() { return -ENOMEM; }
+    let wd = (*ino).next_wd;
+    (*ino).next_wd = (*ino).next_wd.wrapping_add(1);
+    if (*ino).next_wd <= 0 { (*ino).next_wd = 1; }
+    let (self_name, self_name_len) = vnode_name(node);
+    let self_fs = file_snap(node);
+    let children = if is_dir { ino_snap_children(node) } else { Vec::new() };
+    (*ino).watches.push(InoWatch { wd, mask, is_dir, path: w, self_name, self_name_len, self_fs, children });
+    wd as i64
+}
+unsafe fn ino_rm_watch(p: *mut LxProc, fd: c_int, wd: c_int) -> i64 {
+    let f = lx_fd_get(p, fd as i64);
+    if f.is_null() || (*f).ty != FD_INOTIFY { return -EINVAL; }
+    let ino = (*f).obj as *mut Inotify;
+    if let Some(i) = (0..(*ino).watches.len()).find(|&i| (&(*ino).watches)[i].wd == wd) {
+        let w = (&mut (*ino).watches).remove(i);
+        ino_push(ino, w.wd, 0, IN_IGNORED, 0, &[], false);
+        0
+    } else { -EINVAL }
+}
+unsafe fn do_inotify_init(p: *mut LxProc, flags: c_int) -> i64 {
+    if flags & !(O_NONBLOCK | O_CLOEXEC_F) != 0 { return -EINVAL; }
+    let ino = ino_new();
+    let f = wrap(FD_INOTIFY, ino as *mut c_void);
+    if f.is_null() { drop(Box::from_raw(ino)); return -ENOMEM; }
+    (*f).oflags = O_RDWR_F | if flags & O_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
+    install(p, f, flags)
+}
+unsafe fn ino_read(ino: *mut Inotify, dst: *mut u8, n: u64, nonblock: bool) -> i64 {
+    loop {
+        ino_scan(ino);
+        if !(*ino).events.is_empty() {
+            let nl = (&(*ino).events)[0].name_len as usize;
+            let alen = if nl == 0 { 0 } else { (nl + 1 + 3) & !3 };
+            let total = 16 + alen;
+            if n < total as u64 { return -EINVAL; }
+            let ev = (&mut (*ino).events).remove(0);
+            let mut buf = [0u8; 128];
+            buf[0..4].copy_from_slice(&ev.wd.to_le_bytes());
+            buf[4..8].copy_from_slice(&ev.mask.to_le_bytes());
+            buf[8..12].copy_from_slice(&ev.cookie.to_le_bytes());
+            buf[12..16].copy_from_slice(&(alen as u32).to_le_bytes());
+            buf[16..16 + nl].copy_from_slice(&ev.name[..nl]);
+            ptr::copy_nonoverlapping(buf.as_ptr(), dst, total);
+            return total as i64;
+        }
+        if nonblock { return -EAGAIN; }
+        if interrupted() { return -EINTR; }
+        super::wait_event(0);
+    }
+}
+
 /* ---------------- readiness ---------------- */
 pub unsafe fn lx_ipc_ready(f: *mut LxFile, want: u32) -> bool {
     if f.is_null() { return false; }
@@ -565,6 +890,12 @@ pub unsafe fn lx_ipc_ready(f: *mut LxFile, want: u32) -> bool {
         }
         FD_EVENTFD => { let e = (*f).obj as *mut EvFd; if want & POLLIN != 0 { return (*e).count > 0; } if want & POLLOUT != 0 { return (*e).count < !0u64 - 1; } false }
         FD_TIMERFD => { let t = (*f).obj as *mut TFd; tfd_tick(t); want & POLLIN != 0 && (*t).exp > 0 }
+        FD_SIGNALFD => { let s = (*f).obj as *mut SigFd; want & POLLIN != 0 && lx_signal_signalfd_pending((*s).mask) }
+        FD_INOTIFY => {
+            let ino = (*f).obj as *mut Inotify;
+            ino_scan(ino);
+            want & POLLIN != 0 && !(*ino).events.is_empty()
+        }
         FD_WINDOW => want & POLLIN != 0 && super::win::lxwin_ready((*f).obj),
         FD_DSP => want & POLLOUT != 0 && super::dsp::dsp_writable((*f).obj),
         _ => false,
@@ -621,6 +952,22 @@ pub unsafe fn lx_ipc_read(f: *mut LxFile, dst: *mut u8, n: u64, nonblock: bool) 
             ptr::write_unaligned(dst as *mut u64, v);
             8
         }
+        FD_SIGNALFD => {
+            let s = (*f).obj as *mut SigFd;
+            if n < 128 { return -EINVAL; }
+            let th = lx_current();
+            loop {
+                let mut si = [0u8; 128];
+                if lx_signal_take(th, (*s).mask, &mut si).is_some() {
+                    ptr::copy_nonoverlapping(si.as_ptr(), dst, 128);
+                    return 128;
+                }
+                if nonblock { return -EAGAIN; }
+                if interrupted() { return -EINTR; }
+                super::wait_event(0);
+            }
+        }
+        FD_INOTIFY => ino_read((*f).obj as *mut Inotify, dst, n, nonblock),
         _ => -ENOTTY,
     }
 }
@@ -642,6 +989,7 @@ pub unsafe fn lx_ipc_write(f: *mut LxFile, src: *const u8, n: u64, nonblock: boo
             return 8;
         }
         FD_TIMERFD => return -EINVAL,
+        FD_SIGNALFD | FD_INOTIFY => return -EINVAL,
         _ => return -ENOTTY,
     };
     if r == -EPIPE {                                     /* a pipe or socket with nobody on the other end */
@@ -711,6 +1059,14 @@ pub unsafe fn lx_ipc_release(f: *mut LxFile) {
             q_clear(s);
             zfree(s);
             super::wake_events();
+        }
+        FD_SIGNALFD => {
+            (*o).refs -= 1;
+            if (*o).refs <= 0 { drop(Box::from_raw(o as *mut SigFd)); }
+        }
+        FD_INOTIFY => {
+            (*o).refs -= 1;
+            if (*o).refs <= 0 { drop(Box::from_raw(o as *mut Inotify)); }
         }
         _ => { (*o).refs -= 1; if (*o).refs <= 0 { zfree(o); } }
     }
@@ -1465,14 +1821,20 @@ unsafe fn do_epoll_ctl(p: *mut LxProc, epfd: c_int, op: c_int, fd: c_int, uev: u
     if op == 1 {
         if i < n { return -EEXIST; }
         if n >= 64 { return -ENOSPC; }
-        (*e).items[n] = EpItem { fd, events, data }; (*e).n += 1;
+        (*e).items[n] = EpItem { fd, events, data, disabled: false, last_ready: 0 }; (*e).n += 1;
         return 0;
     }
     if i >= n { return -ENOENT; }
     if op == 2 { (*e).n -= 1; (*e).items[i] = (*e).items[(*e).n as usize]; return 0; }
     (*e).items[i].events = events; (*e).items[i].data = data;
+    (*e).items[i].disabled = false;                 /* EPOLL_CTL_MOD re-arms a oneshot item */
+    (*e).items[i].last_ready = 0;
     0
 }
+/* EPOLLET is implemented with a per-item last-readiness mask: an event is reported only
+ * when a wanted readiness bit was not set on the previous scan. With the level-triggered
+ * polling below this is a safe approximation (no missed wakeups for edge-to-clear-to-edge
+ * transitions); EPOLLONESHOT disables an item after its first event until EPOLL_CTL_MOD. */
 unsafe fn do_epoll_wait(p: *mut LxProc, epfd: c_int, uevents: u64, maxevents: c_int, timeout: c_int) -> i64 {
     let e = epoll_fd(p, epfd);
     if e.is_null() { return -EBADF; }
@@ -1485,6 +1847,7 @@ unsafe fn do_epoll_wait(p: *mut LxProc, epfd: c_int, uevents: u64, maxevents: c_
         while i < (*e).n as usize && n < maxevents {
             let it = (*e).items[i];
             i += 1;
+            if it.disabled { continue; }
             let f = lx_fd_get(p, it.fd as i64);
             let mut got = 0u32;
             if f.is_null() { got = POLLNVAL; }
@@ -1497,11 +1860,23 @@ unsafe fn do_epoll_wait(p: *mut LxProc, epfd: c_int, uevents: u64, maxevents: c_
                 let tt = lx_ipc_timeout(f);
                 if tt != 0 && (wake_at == 0 || tt < wake_at) { wake_at = tt; }
             }
-            if got == 0 { continue; }
-            if got & it.events == 0 && got & (POLLERR | POLLHUP | POLLNVAL) == 0 { continue; }
+            let want = it.events & !EPOLL_FLAGS;
+            let relevant = got & (want | POLLERR | POLLHUP | POLLNVAL);
+            let et = it.events & EPOLLET != 0;
+            if et {
+                if relevant == 0 {
+                    if it.last_ready != 0 { (*e).items[i - 1].last_ready = 0; }
+                    continue;
+                }
+                if relevant & !it.last_ready == 0 { continue; }
+            } else if relevant == 0 {
+                continue;
+            }
             let mut out = [0u8; 12];
             out[0..4].copy_from_slice(&got.to_le_bytes()); out[4..12].copy_from_slice(&it.data.to_le_bytes());
             if !put(p, uevents.wrapping_add(n as u64 * 12), out.as_ptr(), 12) { return -EFAULT; }
+            if et { (*e).items[i - 1].last_ready = relevant; }
+            if it.events & EPOLLONESHOT != 0 { (*e).items[i - 1].disabled = true; }
             n += 1;
         }
         if n != 0 { return n as i64; }
@@ -1565,6 +1940,12 @@ pub unsafe fn lx_sys_ipc(t: *mut LxThread, nr: i64, r: *mut Regs, handled: &mut 
         291 => do_epoll_create(p, i(a0)),
         233 => do_epoll_ctl(p, i(a0), i(a1), i(a2), a3),
         232 | 281 => do_epoll_wait(p, i(a0), a1, i(a2), i(a3)),
+        282 => do_signalfd(p, i(a0), a1, a2, O_CLOEXEC_F),
+        289 => do_signalfd(p, i(a0), a1, a2, i(a3)),
+        253 => do_inotify_init(p, 0),
+        294 => do_inotify_init(p, i(a1)),
+        254 => ino_add_watch(p, i(a0), a1, a2 as u32),
+        255 => ino_rm_watch(p, i(a0), i(a1)),
         _ => { *handled = false; -ENOSYS }
     }
 }

@@ -193,6 +193,51 @@ pub unsafe fn lx_block_interrupted(th: *mut LxThread) -> bool {
 /// The usual check in a blocking loop.
 pub unsafe fn interrupted() -> bool { lx_block_interrupted(lx_current()) }
 
+/* ---------------- signalfd ---------------- */
+/// Is a signal in `mask` pending for the current thread or its process?
+pub unsafe fn lx_signal_signalfd_pending(mask: u64) -> bool {
+    let th = lx_current();
+    if th.is_null() { return false; }
+    let p = (*th).proc_;
+    if (*p).alarm_at != 0 { lx_signal_alarm_check(p); }
+    let m = mask & !SIG_UNBLOCKABLE;
+    ((*th).sig_pending | (*p).sig_pending) & m != 0
+}
+/// Take the lowest-numbered pending signal in `mask` and describe it in the x86-64
+/// `struct signalfd_siginfo` (128 bytes). Consumes it from the thread or process set.
+pub unsafe fn lx_signal_take(th: *mut LxThread, mask: u64, out: &mut [u8; 128]) -> Option<c_int> {
+    if th.is_null() { return None; }
+    let p = (*th).proc_;
+    if (*p).alarm_at != 0 { lx_signal_alarm_check(p); }
+    let m = mask & !SIG_UNBLOCKABLE;
+    for sig in 1..=LX_NSIG {
+        let bit = sig_bit(sig);
+        if m & bit == 0 { continue; }
+        let thread_dir = (*th).sig_pending & bit != 0;
+        if !thread_dir && (*p).sig_pending & bit == 0 { continue; }
+        if thread_dir { (*th).sig_pending &= !bit; } else { (*p).sig_pending &= !bit; }
+        *out = [0; 128];
+        out[0..4].copy_from_slice(&(sig as u32).to_le_bytes());
+        let mut sender = if thread_dir { (*th).tid } else { (*p).pid };
+        let mut status = 0i32;
+        let code: i32;
+        if sig == SIGCHLD {
+            sender = (*p).sig_child_pid;
+            status = (*p).sig_child_status;
+            code = 1;                               /* CLD_EXITED */
+        } else {
+            code = 0;                               /* SI_USER */
+        }
+        out[8..12].copy_from_slice(&code.to_le_bytes());
+        out[12..16].copy_from_slice(&(sender as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&1000u32.to_le_bytes());
+        out[40..44].copy_from_slice(&status.to_le_bytes());
+        super::wake_events();
+        return Some(sig);
+    }
+    None
+}
+
 /* ---------------- the frame ---------------- */
 pub fn fill_info(si: &mut [u8; 128], sig: c_int, code: c_int, a: u64, sender: c_int, status: c_int) {
     *si = [0; 128];

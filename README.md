@@ -1281,9 +1281,12 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Files:** `/` is `C:\Linux`, `/mnt/c` is `C:\`, `/lib`, `/bin` and so on follow the merged
   `/usr` layout, and `/dev/null`, `/dev/zero`, `/dev/urandom` and `/dev/tty` are built in
   (`fs.c`).
-- **`/proc`:** `/proc/self/{maps,stat,status,cmdline,fd}` (the fd directory lists descriptors,
-  `open()` on an fd link duplicates it, and `readlink` returns its path), `/proc/self/exe`, and
-  `/proc/{meminfo,cpuinfo,uptime,version}`, all generated per process when opened.
+- **`/proc`:** lists live process IDs and exposes `/proc/self`, `/proc/thread-self` and
+  `/proc/<pid>` (also by thread ID) with `stat`, `status`, `cmdline`, `comm`, `maps`, `exe`,
+  `cwd`, `fd` (the fd directory lists descriptors, `open()` on an fd link duplicates it, and
+  `readlink` returns its path) and `fdinfo`. Also `/proc/{meminfo,cpuinfo,uptime,version,
+  loadavg,stat,filesystems,mounts}`, generated when opened. `cmdline` reports the executable
+  path, `maps` omits file names, and `mounts` is synthesized from the VFS drives.
 - **`/sys`:** a small tree for the files programs probe: `devices/system/cpu/{online,possible,
   present}` and `kernel/{osrelease,ostype,version}`.
 - **Limits and `prctl`:** rlimits are per process and inherited across `fork`/`execve`;
@@ -1316,9 +1319,16 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   `getaddrinfo` works through the distribution's glibc: `/etc/hosts`, `/etc/host.conf`,
   `/etc/nsswitch.conf`, `/etc/resolv.conf` (from the DHCP lease) and `/etc/services` are created
   in the RAM file system on first lookup.
-- **Event loop:** `epoll_create1`/`epoll_ctl`/`epoll_wait`, `eventfd` and `timerfd`, and `poll()`
-  now asks each pipe, socket, eventfd and timerfd whether it is ready instead of answering
-  "always ready".
+- **Event loop:** `epoll_create1`/`epoll_ctl`/`epoll_wait` (level-triggered, with safe
+  per-scan `EPOLLET` edge tracking and `EPOLLONESHOT`), `eventfd`, `timerfd`, `signalfd` and
+  `inotify`, and `poll()` asks each pipe, socket, eventfd, timerfd, signalfd and inotify
+  descriptor whether it is ready instead of answering "always ready". `inotify` watches are
+  bounded (64 watches, 256 queued events) and detect events by polling VFS state rather than
+  VFS mutation hooks, so some attribute and cross-directory move notifications are approximate.
+- **Process and descriptor additions:** `clone3` maps common `fork`/thread flags to the existing
+  clone path (unsupported namespace/pidfd/set_tid features return `ENOSYS`), job control
+  (`SIGSTOP`/`SIGCONT`, `WUNTRACED`/`WCONTINUED`), `wait4`/`waitid`, and loopback `127.0.0.0/8`
+  with `SO_RCVTIMEO`/`SO_SNDTIMEO`/`SO_REUSEPORT` work.
 - **Signals (`signal.c`):** POSIX dispositions per process, pending sets per process and per
   thread, and a real x86-64 `rt_sigframe` (a `ucontext` with 23 registers and a 128-byte
   `siginfo`) handed to a handler in ring 3, so glibc's `__restore_rt` and `rt_sigreturn` work
@@ -1527,8 +1537,8 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   file is shared between processes and written back to it. So **SQLite** works, WAL mode
   included, as do **libjpeg-turbo** and **libpng**: `C:/Linux/usr/local/bin/mediatest` in the
   Command Prompt checks all three (samples/linux-media).
-- Not yet: job control (`SIGSTOP`/`SIGCONT`, `WUNTRACED`), `signalfd`, IPv6 sockets and a
-  loopback interface. See `ROADMAP.md` for what is left before WebKit becomes the browser.
+- Not yet: IPv6 sockets (`AF_INET6`), IP fragmentation and full POSIX shared memory. See
+  `ROADMAP.md` for what is left before WebKit becomes the browser.
 
 ### USB (`src/usb`)
 - In **both editions** (`-DWRLD_NO_USB` builds a kernel without it).
@@ -2373,13 +2383,21 @@ device manager's job is to say what the computer has and which driver runs it.
   - PE loader: PE32 (x86) in the 32-bit edition, PE32+ (x64) in the 64-bit edition, with
     sections, base relocations (`HIGHLOW`, `DIR64`), import binding, TLS callbacks and the
     TEB/PEB of each architecture. The file format is read in Rust (`rust/src/pe.rs`); see [Rust in the kernel](#rust-in-the-kernel-rust).
-  - **Programs' own DLLs:** a DLL that ships with a program (its folder, the current folder,
-    `C:\WRLD\System32`) is mapped into the process, relocated, has its imports resolved the same
-    way and gets `DllMain`; `LoadLibrary`/`GetProcAddress` (names, ordinals, forwarders),
-    `GetModuleHandle`, `GetModuleFileName` and `FindResource` work with it. Tested with Tiny C
+  - **Programs' own DLLs:** a DLL that ships with a program is mapped into the process,
+    relocated, has its imports resolved the same way and gets `DllMain`; `LoadLibrary`/
+    `GetProcAddress` (names, ordinals, forwarders), `GetModuleHandle(Ex)`, `GetModuleFileName`
+    and `FindResource` work with it. Search order follows Windows: application directory,
+    `SetDllDirectory` directory, current directory, `C:\WRLD\System32`, `C:\WRLD`, then `PATH`
+    and the `dllpath` setting; `LoadLibraryEx` honors datafile/image-resource,
+    altered-search-path and the `LOAD_LIBRARY_SEARCH_*` flags, with `AddDllDirectory`/
+    `RemoveDllDirectory`/`SetDefaultDllDirectories` and `FreeLibrary` refcount/unload support.
+    Explicit paths load shipped DLLs even when the basename matches a system DLL; bare built-in
+    names and `api-ms-win-*`/CRT aliases fold into the built-in DLL groups. Tested with Tiny C
     Compiler (`libtcc.dll`: it compiles and runs C programs) and embedded Python 3.8
     (`python38.dll` with the real `vcruntime140.dll`). `C:\Samples\dlldemo.exe` with
-    `mathlib.dll` shows both ways of using a DLL.
+    `mathlib.dll` shows both ways of using a DLL. Limits: DLL paths are capped at 255
+    characters, user DLL directories at 16 per process, and unloading a parent DLL does not
+    recursively release its imported children.
   - **A real registry** shared by all programs and kept in `C:\WRLD\registry.dat` (in Rust:
     `rust/src/registry.rs` and `rust/src/kernel/winreg.rs`), a per-process
     environment, INI files (`GetPrivateProfileString` and friends) and the standard Open and

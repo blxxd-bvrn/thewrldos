@@ -163,6 +163,7 @@ pub unsafe fn lx_clone(r: *mut Regs, flags: u64, stack: u64, ptid: u64, ctid: u6
     let t = thread_new(p, &name, &nr, if flags & CLONE_SETTLS != 0 { tls } else { (*th).fsbase });
     if t.is_null() { return -ENOMEM; }
     let ct = lx_of(t);
+    setstr(&mut (*ct).comm, cstr(&(*th).comm));
     (*ct).sigmask = (*th).sigmask;
     if flags & CLONE_CHILD_CLEARTID != 0 { (*ct).clear_child_tid = ctid; }
     if flags & CLONE_PARENT_SETTID != 0 && uvm_check((*p).vm, ptid, 4, true) { ptr::write_volatile(ptid as *mut i32, (*ct).tid); }
@@ -388,6 +389,7 @@ pub unsafe fn lx_fork_ex(r: *mut Regs, stack: u64, set_tls: bool, tls: u64, flag
         return -ENOMEM;
     }
     let ct = lx_of(t);
+    setstr(&mut (*ct).comm, cstr(&(*th).comm));
     (*ct).sigmask = (*th).sigmask;
     (*c).pid = (*t).pid;
     /* the child's tid in the parent's memory (CLONE_PARENT_SETTID) and in the child's copy */
@@ -496,6 +498,7 @@ pub unsafe fn lx_execve(r: *mut Regs, upath: u64, uargv: u64, uenvp: u64) -> i64
     (*p).execed = true;
     let exe = (*p).exe;
     setstr(&mut (*self_).name, basename(&exe));
+    setstr(&mut (*th).comm, basename(&exe));
     *r = nr;
     super::wake_events();
     0

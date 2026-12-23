@@ -184,14 +184,35 @@ static DWORD WINAPI GetCurrentDirectoryA(DWORD n, char *buf) { w32_proc_t *p = P
 static BOOL WINAPI SetCurrentDirectoryA(const char *d) { char p[512]; vnode_t *v = vfs_resolve(fixpath(d, p, sizeof p), NULL); if (!v || !v->dir) { set_err(3); return 0; } vfs_path(v, P->cwd, sizeof P->cwd); return 1; }
 static const char *module_path(HMODULE h) {
     w32_proc_t *p = P;
-    w32_mod_t *m = h ? w32_mod_by_base(p, h) : NULL;
+    if (!p) return NULL;
+    if (!h || h == p->base) return p->path;
+    w32_mod_t *m = w32_mod_by_base(p, h);
     if (m) return m->path;
-    static char sys[64];
-    if (h && h != p->base) { const char *k = NULL; extern const char *k32_kmod_name(HMODULE); k = k32_kmod_name(h); if (k) { snprintf(sys, sizeof sys, "C:\\WRLD\\System32\\%s", k); return sys; } }
-    return p->path;
+    static char sys[160];
+    const char *k = NULL; extern const char *k32_kmod_name(HMODULE); k = k32_kmod_name(h);
+    if (k) { snprintf(sys, sizeof sys, "C:\\WRLD\\System32\\%s", k); return sys; }
+    return NULL;
 }
-static DWORD WINAPI GetModuleFileNameA(HMODULE m, char *buf, DWORD n) { if (!n) return 0; const char *s = module_path(m); strlcpy(buf, s, n); return strlen(buf); }
-static DWORD WINAPI GetModuleFileNameW(HMODULE m, WCHAR *buf, DWORD n) { if (!n) return 0; const char *s = module_path(m); DWORD i = 0; for (; s[i] && i + 1 < n; i++) buf[i] = (uint8_t)s[i]; buf[i] = 0; return i; }
+static DWORD WINAPI GetModuleFileNameA(HMODULE m, char *buf, DWORD n) {
+    if (!n) { set_err(122); return 0; }
+    if (!buf) { set_err(87); return 0; }
+    const char *s = module_path(m);
+    if (!s) { set_err(6); buf[0] = 0; return 0; }
+    size_t l = strlen(s);
+    if (l >= n) { memcpy(buf, s, n - 1); buf[n - 1] = 0; set_err(122); return n; }
+    memcpy(buf, s, l + 1);
+    return (DWORD)l;
+}
+static DWORD WINAPI GetModuleFileNameW(HMODULE m, WCHAR *buf, DWORD n) {
+    if (!n) { set_err(122); return 0; }
+    if (!buf) { set_err(87); return 0; }
+    const char *s = module_path(m);
+    if (!s) { set_err(6); buf[0] = 0; return 0; }
+    size_t l = strlen(s);
+    if (l >= n) { for (DWORD i = 0; i + 1 < n; i++) buf[i] = (uint8_t)s[i]; buf[n - 1] = 0; set_err(122); return n; }
+    for (size_t i = 0; i <= l; i++) buf[i] = (uint8_t)s[i];
+    return (DWORD)l;
+}
 static DWORD WINAPI GetFullPathNameA(const char *n, DWORD cap, char *buf, char **fp) { char p[512]; fixpath(n, p, sizeof p); strlcpy(buf, p, cap); if (fp) { char *b = strrchr(buf, '\\'); *fp = b ? b + 1 : buf; } return strlen(p); }
 static DWORD WINAPI GetTempPathA(DWORD n, char *buf) { strlcpy(buf, "C:\\tmp\\", n); return 7; }
 
@@ -615,15 +636,20 @@ static int WINAPI WideCharToMultiByte(UINT cp, DWORD f, const WCHAR *w, int n, c
     int k = MIN(n, sn); for (int i = 0; i < k; i++) s[i] = w[i] < 256 ? (char)w[i] : '?';
     return k;
 }
+extern const char *w32_env_lookup(const char *name);   /* rsglue.c */
+extern void w32_env_store(const char *name, const char *val);
 static DWORD WINAPI GetEnvironmentVariableA(const char *n, char *b, DWORD sz) {
-    const char *v = NULL;
-    if (!strcasecmp(n, "OS")) v = "THE_WRLD_OS"; else if (!strcasecmp(n, "USERPROFILE") || !strcasecmp(n, "HOME")) v = USER_HOME;
-    else if (!strcasecmp(n, "TEMP") || !strcasecmp(n, "TMP")) v = "C:\\tmp"; else if (!strcasecmp(n, "USERNAME")) v = user_name;
-    else if (!strcasecmp(n, "SystemRoot") || !strcasecmp(n, "windir")) v = "C:\\WRLD"; else if (!strcasecmp(n, "PATH")) v = "C:\\WRLD\\System32;C:\\WRLD";
+    if (!n || !*n) { set_err(87); return 0; }
+    const char *v = w32_env_lookup(n);
+    if (!v) {
+        if (!strcasecmp(n, "OS")) v = "THE_WRLD_OS"; else if (!strcasecmp(n, "USERPROFILE") || !strcasecmp(n, "HOME")) v = USER_HOME;
+        else if (!strcasecmp(n, "TEMP") || !strcasecmp(n, "TMP")) v = "C:\\tmp"; else if (!strcasecmp(n, "USERNAME")) v = user_name;
+        else if (!strcasecmp(n, "SystemRoot") || !strcasecmp(n, "windir")) v = "C:\\WRLD"; else if (!strcasecmp(n, "PATH")) v = "C:\\WRLD\\System32;C:\\WRLD";
+    }
     if (!v) { set_err(203); return 0; }
     DWORD l = strlen(v); if (b && sz > l) strcpy(b, v); return sz > l ? l : l + 1;
 }
-static BOOL WINAPI SetEnvironmentVariableA(const char *n, const char *v) { return 1; }
+static BOOL WINAPI SetEnvironmentVariableA(const char *n, const char *v) { if (!n || !*n) { set_err(87); return 0; } w32_env_store(n, v); return 1; }
 static char env_block[] = "OS=THE_WRLD_OS\0USERPROFILE=" USER_HOME "\0\0";
 static char *WINAPI GetEnvironmentStringsA(void) { return env_block; }
 static WCHAR envw[4] = { 0, 0, 0, 0 };
@@ -648,68 +674,194 @@ static const char *modnames[] = {
     "kernel32.dll", "msvcrt.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ntdll.dll", "kernelbase.dll", "ucrtbase.dll",
     "d3d10.dll", "dxgi.dll", "d3dcompiler_47.dll", "d3d9.dll", "opengl32.dll", "glu32.dll", "ws2_32.dll", "wsock32.dll", "oleaut32.dll", "imm32.dll", "ole32.dll", "comdlg32.dll", "comctl32.dll", "winspool.drv"
 };
-static char kmod_extra[32][32]; static int kmod_nextra;   /* more built-in DLLs, numbered as asked for */
-static HMODULE mod_handle(const char *n) {
-    if (!n) return P->base;
-    char b[64]; strlcpy(b, path_basename(n), sizeof b);
-    if (!strchr(b, '.')) strlcat(b, ".dll", sizeof b);
-    w32_mod_t *m = w32_mod_by_name(P, b);
-    if (m) return m->base;
+static char kmod_extra[64][96]; static int kmod_nextra;   /* more built-in DLLs, numbered as asked for */
+extern uintptr_t w32_load_library_flags(w32_proc_t *p, const char *name, uint32_t flags, int *status);
+extern bool w32_free_library(w32_proc_t *p, uintptr_t base);
+extern w32_mod_t *w32_mod_by_path(w32_proc_t *p, const char *path);
+extern bool w32_set_dll_directory(w32_proc_t *p, const char *dir);
+extern DWORD w32_get_dll_directory(w32_proc_t *p, char *buf, DWORD n);
+extern void *w32_add_dll_directory(w32_proc_t *p, const char *dir);
+extern bool w32_remove_dll_directory(w32_proc_t *p, void *cookie);
+extern bool w32_set_default_dll_directories(w32_proc_t *p, uint32_t flags);
+static HMODULE builtin_handle(const char *b) {
     for (unsigned i = 0; i < ARRAY_LEN(modnames); i++) if (!strcasecmp(b, modnames[i])) return KMOD(i);
     if (w32_is_system_dll(b)) {                          /* another built-in DLL: a handle of its own */
         for (int i = 0; i < kmod_nextra; i++) if (!strcasecmp(kmod_extra[i], b)) return KMOD(64 + i);
-        if (kmod_nextra < 32) { strlcpy(kmod_extra[kmod_nextra], b, 32); return KMOD(64 + kmod_nextra++); }
+        if (kmod_nextra < 64) { strlcpy(kmod_extra[kmod_nextra], b, sizeof kmod_extra[0]); return KMOD(64 + kmod_nextra++); }
     }
+    return 0;
+}
+static HMODULE mod_handle(const char *n) {
+    if (!n) return P->base;
+    char b[128]; const char *base = n;
+    for (const char *s = n; *s; s++) if (*s == '\\' || *s == '/') base = s + 1;
+    strlcpy(b, base, sizeof b);
+    if (!strchr(b, '.')) strlcat(b, ".dll", sizeof b);
+    if (strpbrk(n, "\\/:") != NULL) {                    /* an explicit path: a loaded copy from that path wins */
+        w32_mod_t *m = w32_mod_by_path(P, n);
+        if (m) return m->base;
+        char full[512]; fixpath(n, full, sizeof full);
+        bool insys = !strncasecmp(full, "C:\\WRLD\\System32\\", 19) ||
+                     (!strncasecmp(full, "C:\\WRLD\\", 8) && !strchr(full + 8, '\\'));
+        if (!insys) return 0;                            /* a path to a file we do not have loaded is not the built-in */
+    }
+    HMODULE bh = builtin_handle(b);                      /* bare system names prefer the built-in DLLs */
+    if (bh) return bh;
+    w32_mod_t *m = w32_mod_by_name(P, b);
+    if (m) return m->base;
     return 0;
 }
 static const char *kmod_name(HMODULE h) {
     if (h >= KMOD(0) && h < KMOD(ARRAY_LEN(modnames)) && !((h - KMOD(0)) & 0xFFFF)) return modnames[(h - KMOD(0)) / 0x10000];
-    if (h >= KMOD(64) && h < KMOD(64 + kmod_nextra) && !((h - KMOD(0)) & 0xFFFF)) return kmod_extra[(h - KMOD(64)) / 0x10000];
+    if (h >= KMOD(64) && h < KMOD(64 + kmod_nextra) && !((h - KMOD(64)) & 0xFFFF)) return kmod_extra[(h - KMOD(64)) / 0x10000];
     return NULL;
 }
 const char *k32_kmod_name(HMODULE h) { return kmod_name(h); }
+static bool wchar_path(const WCHAR *w, char *out, int cap) {
+    if (!w || cap <= 0) return false;
+    int i = 0;
+    for (; w[i] && i < cap - 1; i++) out[i] = (char)(w[i] < 128 ? w[i] : '?');
+    out[i] = 0;
+    return w[i] == 0;
+}
 static HMODULE WINAPI GetModuleHandleA(const char *n) { HMODULE h = mod_handle(n); if (!h) set_err(126); return h; }
-static HMODULE WINAPI GetModuleHandleW(const WCHAR *n) { if (!n) return P->base; char b[260]; int i = 0; for (; n[i] && i < 259; i++) b[i] = (char)n[i]; b[i] = 0; return GetModuleHandleA(b); }
-static BOOL WINAPI GetModuleHandleExW(DWORD f, const WCHAR *n, HMODULE *h) {
-    if (f & 4) { w32_mod_t *m = w32_mod_at(P, (uintptr_t)n); *h = m ? m->base : 0; }   /* FROM_ADDRESS */
-    else *h = GetModuleHandleW(n);
-    return *h != 0;
+static HMODULE WINAPI GetModuleHandleW(const WCHAR *n) {
+    if (!n) return P ? P->base : 0;
+    char b[520];
+    if (!wchar_path(n, b, sizeof b)) { set_err(206); return 0; }
+    HMODULE h = mod_handle(b); if (!h) set_err(126); return h;
 }
-static HMODULE WINAPI LoadLibraryA(const char *n) {
-    if (!n) { set_err(87); return 0; }
-    w32_mod_t *m = w32_mod_by_name(P, n);
-    if (m) { m->refs++; return m->base; }
-    HMODULE h = w32_is_system_dll(path_basename(n)) ? 0 : w32_load_library(P, n);
-    if (h) { w32_run_dll_inits(P); return h; }
-    h = mod_handle(n);
-    if (!h) { set_err(126); klog("w32: LoadLibrary(%s) failed", n); }
-    return h;
-}
-static HMODULE WINAPI LoadLibraryW(const WCHAR *n) { if (!n) return 0; char b[260]; int i = 0; for (; n[i] && i < 259; i++) b[i] = (char)n[i]; b[i] = 0; return LoadLibraryA(b); }
-static HMODULE WINAPI LoadLibraryExA(const char *n, HANDLE f, DWORD fl) {
-    if (fl & 0x22) {                                     /* as a data file / image resource: map it, no DllMain */
-        HMODULE h = w32_is_system_dll(path_basename(n)) ? 0 : w32_load_library(P, n);
-        if (h) { w32_mod_t *m = w32_mod_by_base(P, h); if (m) m->inited = true; return h; }
+static BOOL get_module_handle_ex(DWORD f, const void *n, bool wide, HMODULE *out) {
+    if (!out) { set_err(87); return 0; }
+    *out = 0;
+    if (f & ~7u) { set_err(87); return 0; }
+    HMODULE h = 0;
+    if (f & 4) {                                          /* FROM_ADDRESS */
+        uintptr_t a = (uintptr_t)n;
+        if (!a) { set_err(87); return 0; }
+        w32_mod_t *m = w32_mod_at(P, a);
+        if (m) h = (HMODULE)m->base;
+        else if (a >= P->base && a < P->base + P->size) h = P->base;
+    } else if (!n) {
+        h = P->base;
+    } else if (wide) {
+        char b[520];
+        if (!wchar_path((const WCHAR *)n, b, sizeof b)) { set_err(206); return 0; }
+        h = mod_handle(b);
+    } else {
+        h = mod_handle((const char *)n);
     }
-    return LoadLibraryA(n);
+    if (!h) { set_err(126); return 0; }
+    *out = h;
+    if ((f & 1) && !(f & 2)) { w32_mod_t *m = w32_mod_by_base(P, h); if (m && m->refs < 0x40000000) m->refs += 0x40000000; }   /* PIN: never unloads */
+    return 1;
 }
-static BOOL WINAPI FreeLibrary(HMODULE h) { w32_mod_t *m = w32_mod_by_base(P, h); if (m && m->refs > 1) m->refs--; return 1; }
+static BOOL WINAPI GetModuleHandleExA(DWORD f, const char *n, HMODULE *h) { return get_module_handle_ex(f, n, false, h); }
+static BOOL WINAPI GetModuleHandleExW(DWORD f, const WCHAR *n, HMODULE *h) { return get_module_handle_ex(f, n, true, h); }
+static HMODULE load_library_common(const char *n, DWORD fl) {
+    if (!n) { set_err(87); return 0; }
+    if (!*n) { set_err(126); klog("w32: LoadLibrary(\"\") failed"); return 0; }
+    if (strlen(n) >= 500) { set_err(206); return 0; }
+    bool ispath = strpbrk(n, "\\/:") != NULL;
+    if (!ispath && w32_is_system_dll(n)) {               /* bare built-in system DLL: never a file with that name */
+        HMODULE h = mod_handle(n);
+        if (!h) { set_err(126); klog("w32: LoadLibrary(%s) failed", n); }
+        return h;
+    }
+    int status = 0;
+    uintptr_t base = w32_load_library_flags(P, n, fl, &status);
+    if (base) {
+        if (!(fl & 0x22)) w32_run_dll_inits(P);          /* datafile/image-resource loads never run DllMain */
+        return (HMODULE)base;
+    }
+    if (status == 3 || (status == 0 && w32_is_system_dll(path_basename(n)))) {
+        HMODULE h = mod_handle(n);                       /* e.g. an explicit path to a built-in without a file */
+        if (h) return h;
+    }
+    if (status == 2) set_err(193); else set_err(126);
+    klog("w32: LoadLibrary(%s) failed (error %u)", n, P ? P->last_error : 0);
+    return 0;
+}
+static HMODULE WINAPI LoadLibraryA(const char *n) { return load_library_common(n, 0); }
+static HMODULE WINAPI LoadLibraryW(const WCHAR *n) {
+    if (!n) { set_err(87); return 0; }
+    char b[520]; if (!wchar_path(n, b, sizeof b)) { set_err(206); return 0; }
+    return load_library_common(b, 0);
+}
+static HMODULE WINAPI LoadLibraryExA(const char *n, HANDLE f, DWORD fl) { (void)f; return load_library_common(n, fl); }
+static HMODULE WINAPI LoadLibraryExW(const WCHAR *n, HANDLE f, DWORD fl) {
+    if (!n) { set_err(87); return 0; }
+    char b[520]; if (!wchar_path(n, b, sizeof b)) { set_err(206); return 0; }
+    return load_library_common(b, fl);
+}
+static BOOL WINAPI FreeLibrary(HMODULE h) {
+    if (!h) { set_err(6); return 0; }
+    if (kmod_name(h)) return 1;                          /* built-in pseudo modules */
+    if (!w32_mod_by_base(P, h)) { set_err(6); return 0; }
+    return w32_free_library(P, h) ? 1 : 0;
+}
 static void *WINAPI GetProcAddress(HMODULE h, const char *name) {
+    if (!name) { set_err(127); return NULL; }
     void *fn = NULL;
     w32_mod_t *m = w32_mod_by_base(P, h ? h : P->base);
     if (m) fn = w32_mod_export(P, m, (uintptr_t)name < 0x10000 ? NULL : name, (uint32_t)(uintptr_t)name);
-    else if ((uintptr_t)name >= 0x10000) {
+    else {
         const char *dll = kmod_name(h);
-        if (dll) {
-            if (!strcasecmp(dll, "ntdll.dll") || !strcasecmp(dll, "kernelbase.dll")) dll = "kernel32.dll";
-            if (!strcasecmp(dll, "ucrtbase.dll")) dll = "msvcrt.dll";
-            w32_lookup(dll, name, &fn);
+        if (dll && (uintptr_t)name >= 0x10000) w32_lookup(dll, name, &fn);
+        else if (dll && (uintptr_t)name) {               /* ordinal of a built-in DLL: "OrdinalN" */
+            char ord[32]; snprintf(ord, sizeof ord, "Ordinal%u", (unsigned)(uintptr_t)name);
+            w32_lookup(dll, ord, &fn);
         }
     }
     if (!fn) set_err(127);
     return fn;
 }
-static BOOL WINAPI DisableThreadLibraryCalls(HMODULE h) { return 1; }
+static BOOL WINAPI SetDllDirectoryA(const char *d) {
+    if (!d || !*d) return w32_set_dll_directory(P, NULL) ? 1 : 0;
+    if (strlen(d) >= 500) { set_err(206); return 0; }
+    if (!w32_set_dll_directory(P, d)) { set_err(3); return 0; }
+    return 1;
+}
+static BOOL WINAPI SetDllDirectoryW(const WCHAR *d) {
+    if (!d) return SetDllDirectoryA(NULL);
+    char a[520]; if (!wchar_path(d, a, sizeof a)) { set_err(206); return 0; }
+    return SetDllDirectoryA(a);
+}
+static DWORD WINAPI GetDllDirectoryA(DWORD n, char *b) {
+    char tmp[260]; DWORD l = w32_get_dll_directory(P, tmp, sizeof tmp);
+    if (!b || !n) return l;
+    if (n <= l) { set_err(122); return l; }
+    memcpy(b, tmp, l + 1); return l;
+}
+static DWORD WINAPI GetDllDirectoryW(DWORD n, WCHAR *b) {
+    char tmp[260]; DWORD l = w32_get_dll_directory(P, tmp, sizeof tmp);
+    if (!b || !n) return l;
+    if (n <= l) { set_err(122); return l; }
+    for (DWORD i = 0; i <= l; i++) b[i] = (uint8_t)tmp[i];
+    return l;
+}
+static void *WINAPI AddDllDirectoryA(const char *d) {
+    if (!d) { set_err(87); return NULL; }
+    if (strlen(d) >= 500) { set_err(206); return NULL; }
+    void *c = w32_add_dll_directory(P, d);
+    if (!c) set_err(3);
+    return c;
+}
+static void *WINAPI AddDllDirectory(const WCHAR *d) {
+    if (!d) { set_err(87); return NULL; }
+    char a[520]; if (!wchar_path(d, a, sizeof a)) { set_err(206); return NULL; }
+    return AddDllDirectoryA(a);
+}
+static BOOL WINAPI RemoveDllDirectory(void *cookie) {
+    if (!cookie) { set_err(87); return 0; }
+    if (!w32_remove_dll_directory(P, cookie)) { set_err(87); return 0; }
+    return 1;
+}
+static BOOL WINAPI SetDefaultDllDirectories(DWORD f) {
+    if (!w32_set_default_dll_directories(P, f)) { set_err(87); return 0; }
+    return 1;
+}
+static BOOL WINAPI DisableThreadLibraryCalls(HMODULE h) { (void)h; return 1; }
 static int WINAPI MulDiv(int a, int b, int c) { return c ? (int)((int64_t)a * b / c) : -1; }
 static DWORD WINAPI FormatMessageA(DWORD f, const void *src, DWORD id, DWORD lang, char *buf, DWORD n, void *args) { if (f & 0x100) { char **pb = (char **)buf; *pb = w32_alloc(P, 64); buf = *pb; n = 64; } snprintf(buf, n, "Error %u", id); return strlen(buf); }
 static int WINAPI CompareStringA(DWORD lc, DWORD f, const char *a, int na, const char *b, int nb) { int r = (f & 1) ? strcasecmp(a, b) : strcmp(a, b); return r < 0 ? 1 : r > 0 ? 3 : 2; }
@@ -767,7 +919,9 @@ const w32_export_t kernel32_exports[] = {
     E(GetACP), E(GetOEMCP), E(GetCPInfo), E(IsValidCodePage), E(IsDBCSLeadByte), E(IsDBCSLeadByteEx), E(MultiByteToWideChar), E(WideCharToMultiByte),
     E(GetEnvironmentVariableA), E(SetEnvironmentVariableA), E(GetEnvironmentStringsA), E(GetEnvironmentStringsW), E(FreeEnvironmentStringsA), E(FreeEnvironmentStringsW),
     E(lstrlenA), E(lstrcpyA), E(lstrcpynA), E(lstrcatA), E(lstrcmpA), E(lstrcmpiA), E(GetLogicalDrives), E(GetDriveTypeA), E(GetWindowsDirectoryA), E(GetSystemDirectoryA), E(GetDiskFreeSpaceExA),
-    E(GetModuleHandleA), E(GetModuleHandleW), E(GetModuleHandleExW), E(LoadLibraryA), E(LoadLibraryW), E(LoadLibraryExA), E(FreeLibrary), E(GetProcAddress), E(DisableThreadLibraryCalls),
+    E(GetModuleHandleA), E(GetModuleHandleW), E(GetModuleHandleExA), E(GetModuleHandleExW), E(LoadLibraryA), E(LoadLibraryW), E(LoadLibraryExA), E(LoadLibraryExW),
+    E(FreeLibrary), E(GetProcAddress), E(DisableThreadLibraryCalls), E(SetDllDirectoryA), E(SetDllDirectoryW), E(GetDllDirectoryA), E(GetDllDirectoryW),
+    E(AddDllDirectory), E(AddDllDirectoryA), E(RemoveDllDirectory), E(SetDefaultDllDirectories),
     E(MulDiv), E(FormatMessageA), E(CompareStringA), E(GetUserDefaultLCID), E(GetLocaleInfoA), E(GetStringTypeW), E(LCMapStringW), E(EncodePointer), E(DecodePointer),
     { "RtlCaptureContext", (void *)RtlUnwind },
 };

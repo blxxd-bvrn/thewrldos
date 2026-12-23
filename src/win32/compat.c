@@ -218,7 +218,7 @@ static BOOL WINAPI CreateProcessW(const WCHAR *app, WCHAR *cmd, void *a, void *b
     return ((BOOL (WINAPI *)(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, void *, void *))K("CreateProcessA"))(
         app ? aa : NULL, cmd ? ca : NULL, a, b, inh, fl, env, cwd ? da : NULL, si, pi);
 }
-static HMODULE WINAPI LoadLibraryExW(const WCHAR *n, HANDLE f, DWORD fl) { char a[260]; w2a(n, a, sizeof a); return ((HMODULE (WINAPI *)(const char *))K("LoadLibraryA"))(a); }
+static HMODULE WINAPI LoadLibraryExW(const WCHAR *n, HANDLE f, DWORD fl) { char a[520]; w2a(n, a, sizeof a); return ((HMODULE (WINAPI *)(const char *, HANDLE, DWORD))K("LoadLibraryExA"))(a, f, fl); }
 static void WINAPI OutputDebugStringW(const WCHAR *s) { char a[300]; w2a(s, a, sizeof a); klog("w32: debug: %s", a); }
 static BOOL WINAPI SetEnvironmentVariableW(const WCHAR *n, const WCHAR *v) {
     char a[200], b[600]; w2a(n, a, sizeof a); if (v) w2a(v, b, sizeof b);
@@ -481,11 +481,18 @@ static BOOL WINAPI SetCommTimeouts(HANDLE h, void *t) { set_err(1); return 0; }
 static BOOL WINAPI SetCommBreak(HANDLE h) { set_err(1); return 0; }
 static BOOL WINAPI ClearCommBreak(HANDLE h) { set_err(1); return 0; }
 static BOOL WINAPI QueryFullProcessImageNameW(HANDLE h, DWORD f, WCHAR *b, DWORD *n) { int l = a2w(P->path, b, *n); *n = l; return 1; }
-static DWORD WINAPI GetModuleFileNameExW(HANDLE h, HMODULE m, WCHAR *b, DWORD n) { return a2w(P->path, b, n); }
+static DWORD WINAPI GetModuleFileNameExW(HANDLE h, HMODULE m, WCHAR *b, DWORD n) {
+    if (m) { void *fn = K("GetModuleFileNameW"); if (fn) return ((DWORD (WINAPI *)(HMODULE, WCHAR *, DWORD))fn)(m, b, n); }
+    return a2w(P->path, b, n);
+}
 static BOOL WINAPI IsWow64Process(HANDLE h, BOOL *w) { *w = 0; return 1; }
 static UINT WINAPI SetErrorModeW(UINT m) { return 0; }
-static BOOL WINAPI SetDllDirectoryW(const WCHAR *d) { return 1; }
-static BOOL WINAPI SetDefaultDllDirectories(DWORD f) { return 1; }
+static BOOL WINAPI SetDllDirectoryW(const WCHAR *d) {
+    if (!d) return ((BOOL (WINAPI *)(const char *))K("SetDllDirectoryA"))(NULL);
+    char a[520]; w2a(d, a, sizeof a);
+    return ((BOOL (WINAPI *)(const char *))K("SetDllDirectoryA"))(a);
+}
+static BOOL WINAPI SetDefaultDllDirectories(DWORD f) { return ((BOOL (WINAPI *)(DWORD))K("SetDefaultDllDirectories"))(f); }
 static BOOL WINAPI SetProcessDEPPolicy(DWORD f) { return 1; }
 
 /* x64 exception tables: the subsystem has none to walk, so code that looks for a handler finds a
@@ -690,14 +697,21 @@ static const compat_t compat[] = {
 
 /* the group of a DLL name: its own name without ".dll", with the C runtime's and kernel's many names folded */
 void w32_dll_group(const char *dll, char *g, int cap) {
-    char b[64]; strlcpy(b, dll, sizeof b);
+    if (!cap) return;
+    g[0] = 0;
+    if (!dll || !*dll) return;
+    const char *base = dll;
+    for (const char *s = dll; *s; s++) if (*s == '\\' || *s == '/') base = s + 1;
+    char b[128]; strlcpy(b, base, sizeof b);
     for (char *c = b; *c; c++) *c = tolower(*c);
     char *dot = strstr(b, ".dll"); if (dot) *dot = 0;
+    dot = strstr(b, ".drv"); if (dot) *dot = 0;
     if (!strncmp(b, "api-ms-win-crt-", 15) || !strcmp(b, "ucrtbase") || !strncmp(b, "vcruntime", 9) || (!strncmp(b, "msvcp", 5) && strcmp(b, "msvcp60")) || !strncmp(b, "msvcr", 5) || !strcmp(b, "crtdll")) strlcpy(g, "msvcrt", cap);
-    else if (!strncmp(b, "api-ms-win-core-", 16) || !strcmp(b, "kernelbase") || !strcmp(b, "ntdll")) strlcpy(g, "kernel32", cap);
+    else if (!strncmp(b, "api-ms-win-core-", 16) || !strncmp(b, "api-ms-win-rtcore-", 18) || !strcmp(b, "kernelbase") || !strcmp(b, "ntdll")) strlcpy(g, "kernel32", cap);
     else if (!strncmp(b, "api-ms-win-security-", 20) || !strncmp(b, "api-ms-win-eventing-", 20)) strlcpy(g, "advapi32", cap);
     else if (!strcmp(b, "wsock32")) strlcpy(g, "ws2_32", cap);
     else if (!strncmp(b, "api-ms-win-shell-", 17) || !strncmp(b, "api-ms-win-shcore-", 18)) strlcpy(g, "shlwapi", cap);
+    else if (!strncmp(b, "api-ms-win-", 11) || !strncmp(b, "ext-ms-", 7)) strlcpy(g, "kernel32", cap);
     else strlcpy(g, b, cap);
 }
 void *w32_compat_find(const char *dll, const char *name) {

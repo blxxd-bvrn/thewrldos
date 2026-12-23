@@ -5,7 +5,7 @@
 use super::*;
 use super::mem::*;
 use super::sig::*;
-use super::fs::{lx_fd_get, lx_fd_alloc, lx_file_put, epoch_of};
+use super::fs::{lx_fd_get, lx_fd_alloc, lx_file_put, epoch_of, O_NONBLOCK};
 use super::proc_::*;
 use core::ptr::{self, null_mut};
 
@@ -262,6 +262,108 @@ unsafe fn sys_uname(vm: *mut Uvm, u: u64) -> i64 {
 static mut WARNED: [u8; 512] = [0; 512];
 static mut RND_S: u64 = 0xD1B5_4A32_D192_ED03;
 
+/// read/write/readv/writev on the Linux-layer descriptors whose I/O lives in ipc.rs.
+/// file_read/file_write in fs.rs do not know these types, so they are dispatched here.
+unsafe fn sys_special_fd_io(p: *mut LxProc, nr: i64, a0: u64, a1: u64, a2: u64) -> Option<i64> {
+    if !matches!(nr, 0 | 1 | 17 | 18 | 19 | 20) { return None; }
+    let f = lx_fd_get(p, a0 as i64);
+    if f.is_null() || !matches!((*f).ty, FD_SIGNALFD | FD_INOTIFY) { return None; }
+    if nr == 17 || nr == 18 { return Some(-ESPIPE); }
+    let nb = (*f).oflags & O_NONBLOCK != 0;
+    let vm = (*p).vm;
+    if nr == 19 || nr == 20 {
+        let mut total = 0i64;
+        let mut i = 0u64;
+        while i < a2 && i < 1024 {
+            let Some(v) = uget::<[u64; 2]>(vm, a1.wrapping_add(i * 16)) else { return Some(-EFAULT); };
+            i += 1;
+            if v[1] == 0 { continue; }
+            if !uvm_check(vm, v[0], v[1], nr == 19) { return Some(-EFAULT); }
+            let k = if nr == 19 {
+                super::ipc::lx_ipc_read(f, v[0] as *mut u8, v[1], nb)
+            } else {
+                super::ipc::lx_ipc_write(f, v[0] as *const u8, v[1], nb)
+            };
+            if k < 0 { return Some(if total != 0 { total } else { k }); }
+            total += k;
+            if (k as u64) < v[1] { break; }
+        }
+        return Some(total);
+    }
+    if !uvm_check(vm, a1, a2, nr == 0) { return Some(-EFAULT); }
+    Some(if nr == 0 {
+        super::ipc::lx_ipc_read(f, a1 as *mut u8, a2, nb)
+    } else {
+        super::ipc::lx_ipc_write(f, a1 as *const u8, a2, nb)
+    })
+}
+
+/* clone3: struct clone_args (8-byte fields, 88 bytes in the current layout). */
+unsafe fn sys_clone3(r: *mut Regs, uargs: u64, size: u64) -> i64 {
+    if size < 64 { return -EINVAL; }
+    if size > 4096 { return -E2BIG; }
+    let th = lx_current();
+    if th.is_null() { return -EINVAL; }
+    let vm = (*(*th).proc_).vm;
+    let mut raw = [0u8; 88];
+    let n = size.min(88) as usize;
+    if !uin(vm, raw.as_mut_ptr(), uargs, n as u64) { return -EFAULT; }
+    if size > 88 {
+        let extra = size - 88;
+        let mut off = 0u64;
+        let mut tmp = [0u8; 128];
+        while off < extra {
+            let chunk = (extra - off).min(128);
+            if !uin(vm, tmp.as_mut_ptr(), uargs.wrapping_add(88 + off), chunk) { return -EFAULT; }
+            for &b in &tmp[..chunk as usize] { if b != 0 { return -E2BIG; } }
+            off += chunk;
+        }
+    }
+    let g = |o: usize| u64::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3], raw[o + 4], raw[o + 5], raw[o + 6], raw[o + 7]]);
+    let flags = g(0);
+    let pidfd = g(8);
+    let child_tid = g(16);
+    let parent_tid = g(24);
+    let exit_signal = g(32);
+    let stack = g(40);
+    let stack_size = g(48);
+    let tls = g(56);
+    let set_tid = g(64);
+    let set_tid_size = g(72);
+    let cgroup = g(80);
+    const CLONE_PIDFD: u64 = 0x1000;
+    const CLONE_VM: u64 = 0x100;
+    const CLONE_SIGHAND: u64 = 0x800;
+    const CLONE_THREAD: u64 = 0x10000;
+    const CLONE_PARENT_SETTID: u64 = 0x100000;
+    const CLONE_CHILD_CLEARTID: u64 = 0x200000;
+    const CLONE_CHILD_SETTID: u64 = 0x1000000;
+    const SUPPORTED: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x8000 | 0x10000 | 0x40000 |
+        0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x800000 | 0x1000000;
+    const UNSUPPORTED: u64 = CLONE_PIDFD | 0x20000 | 0x2000000 | 0x4000000 | 0x8000000 |
+        0x10000000 | 0x20000000 | 0x40000000 | 0x80000000 | 0x1_0000_0000 | 0x2_0000_0000;
+    if flags & !(SUPPORTED | UNSUPPORTED) != 0 { return -EINVAL; }
+    if flags & UNSUPPORTED != 0 { return -ENOSYS; }
+    if pidfd != 0 { return -EINVAL; }
+    if set_tid_size != 0 {
+        if set_tid == 0 { return -EINVAL; }
+        return -ENOSYS;
+    }
+    if set_tid != 0 { return -EINVAL; }
+    if cgroup != 0 { return -ENOSYS; }
+    if exit_signal > LX_NSIG as u64 { return -EINVAL; }
+    if flags & CLONE_THREAD != 0 && exit_signal != 0 { return -EINVAL; }
+    if flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0 { return -EINVAL; }
+    if flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID) != 0 && child_tid == 0 { return -EINVAL; }
+    if flags & CLONE_PARENT_SETTID != 0 && parent_tid == 0 { return -EINVAL; }
+    let stack_top = if stack_size != 0 {
+        if stack_size & 0xf != 0 { return -EINVAL; }
+        match stack.checked_add(stack_size) { Some(v) => v, None => return -EINVAL }
+    } else { stack };
+    if stack_top != 0 && (stack_top < USER_LO || stack_top > USER_HI) { return -EINVAL; }
+    lx_clone(r, flags, stack_top, parent_tid, child_tid, tls)
+}
+
 pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
     let t = lx_current();
     if t.is_null() { return -ENOSYS; }
@@ -269,6 +371,7 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
     let nr = (*r).eax as i32 as i64;
     let (a0, a1, a2, a3, a4, a5) = ((*r).edi, (*r).esi, (*r).edx, (*r).r10, (*r).r8, (*r).r9);
     let mut handled = false;
+    if let Some(res) = sys_special_fd_io(p, nr, a0, a1, a2) { return res; }
     let fr = super::fs::lx_sys_file(t, nr, r, &mut handled);
     if handled { return fr; }
     let ir = super::ipc::lx_sys_ipc(t, nr, r, &mut handled);
@@ -591,13 +694,14 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
         200 => lx_signal_tkill(a0 as c_int, a1 as c_int),
         234 => lx_signal_tgkill(a0 as c_int, a1 as c_int, a2 as c_int),
         56 => lx_clone(r, a0, a1, a2, a3, a4),
+        435 => sys_clone3(r, a0, a1),
         57 | 58 => lx_fork(r),                                   /* fork, vfork (vfork does not suspend the parent) */
         59 => lx_execve(r, a0, a1, a2),
         61 => lx_wait4(p, a0 as c_int, a1, a2 as c_int, a3),
         247 => lx_waitid(p, a0 as c_int, a1 as c_int, a2, a3 as c_int),   /* waitid */
         60 => lx_thread_exit(a0 as c_int & 0xFF),
         231 => { lx_exit_group(p, a0 as c_int & 0xFF); 0 }
-        334 | 435 | 425 | 426 | 427 => -ENOSYS,                  /* rseq, clone3, io_uring */
+        334 | 425 | 426 | 427 => -ENOSYS,                        /* rseq, io_uring */
         _ => {
             if (0..512).contains(&nr) && WARNED[nr as usize] == 0 { WARNED[nr as usize] = 1; lxlog!("linux: pid {}: system call {} is not implemented", (*p).pid, nr); }
             -ENOSYS

@@ -24,6 +24,169 @@ extern "C" {
     fn vfs_node_ref(n: *mut Vnode);
     fn vfs_node_unref(n: *mut Vnode);
     pub fn vfs_unshare(n: *mut Vnode) -> CBool;
+    fn vfs_root(d: c_int) -> *mut Vnode;
+    fn vfs_drive_kind(l: c_char) -> c_int;
+    fn mm_total() -> u64;
+    fn mm_used() -> u64;
+}
+
+/* ---------------- dynamic /proc paths ---------------- */
+/* Kinds for paths that depend on a PID/TID or have no fixed lxpath entry. */
+const PK_SELF_LINK: c_int = 40;
+const PK_THREAD_SELF_LINK: c_int = 41;
+const PK_PID_DIR: c_int = 42;
+const PK_EXE: c_int = 43;
+const PK_CWD: c_int = 44;
+const PK_FD_DIR: c_int = 45;
+const PK_FD_LINK: c_int = 46;
+const PK_FDINFO_DIR: c_int = 47;
+const PK_FDINFO: c_int = 48;
+const PK_MAPS: c_int = 49;
+const PK_STAT: c_int = 50;
+const PK_STATUS: c_int = 51;
+const PK_CMDLINE: c_int = 52;
+const PK_COMM: c_int = 53;
+const PK_MEMINFO: c_int = 54;
+const PK_CPUINFO: c_int = 55;
+const PK_UPTIME: c_int = 56;
+const PK_VERSION: c_int = 57;
+const PK_LOADAVG: c_int = 58;
+const PK_STAT_GLOBAL: c_int = 59;
+const PK_FILESYSTEMS: c_int = 60;
+const PK_MOUNTS: c_int = 61;
+const PROC_LIST_MAX: usize = 256;
+
+fn parse_dec(s: &[u8]) -> Option<i32> {
+    if s.is_empty() || s.len() > 10 { return None; }
+    let mut v: i32 = 0;
+    for &c in s {
+        if !c.is_ascii_digit() { return None; }
+        v = v.checked_mul(10)?.checked_add((c - b'0') as i32)?;
+    }
+    Some(v)
+}
+/// Split "/proc/<ident>[/<rest>]".
+fn proc_ident_and_rest(a: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    if a.len() < 6 || &a[..6] != b"/proc/" { return None; }
+    let r = &a[6..];
+    match r.iter().position(|&c| c == b'/') {
+        Some(i) => Some((&r[..i], Some(&r[i + 1..]))),
+        None => Some((r, None)),
+    }
+}
+fn classify_proc(a: &[u8]) -> Option<c_int> {
+    let (ident, rest) = proc_ident_and_rest(a)?;
+    if let Some(sub) = rest {
+        if ident != b"self" && ident != b"thread-self" && parse_dec(ident).is_none() { return None; }
+        if sub.is_empty() { return None; }
+        return match sub {
+            b"maps" => Some(PK_MAPS),
+            b"stat" => Some(PK_STAT),
+            b"status" => Some(PK_STATUS),
+            b"cmdline" => Some(PK_CMDLINE),
+            b"comm" => Some(PK_COMM),
+            b"exe" => Some(PK_EXE),
+            b"cwd" => Some(PK_CWD),
+            b"fd" => Some(PK_FD_DIR),
+            b"fdinfo" => Some(PK_FDINFO_DIR),
+            _ if sub.starts_with(b"fd/") && parse_dec(&sub[3..]).is_some() => Some(PK_FD_LINK),
+            _ if sub.starts_with(b"fdinfo/") && parse_dec(&sub[7..]).is_some() => Some(PK_FDINFO),
+            _ => None,
+        };
+    }
+    match ident {
+        b"self" => Some(PK_SELF_LINK),
+        b"thread-self" => Some(PK_THREAD_SELF_LINK),
+        b"meminfo" => Some(PK_MEMINFO),
+        b"cpuinfo" => Some(PK_CPUINFO),
+        b"uptime" => Some(PK_UPTIME),
+        b"version" => Some(PK_VERSION),
+        b"loadavg" => Some(PK_LOADAVG),
+        b"stat" => Some(PK_STAT_GLOBAL),
+        b"filesystems" => Some(PK_FILESYSTEMS),
+        b"mounts" => Some(PK_MOUNTS),
+        _ if parse_dec(ident).is_some() => Some(PK_PID_DIR),
+        _ => None,
+    }
+}
+fn classify_abs(a: &[u8]) -> c_int {
+    /* keep /proc/self/exe's old kind: execve() and resolve() use it specially */
+    if a == b"/proc/self/exe" { return K::PROC_SELF_EXE; }
+    if a.len() > 6 && &a[..6] == b"/proc/" { return classify_proc(a).unwrap_or(K::FILE); }
+    lp::classify(a)
+}
+fn proc_is_dir_kind(kind: c_int) -> bool {
+    matches!(kind, PK_PID_DIR | PK_FD_DIR | PK_FDINFO_DIR | PK_SELF_LINK | PK_THREAD_SELF_LINK)
+}
+fn proc_is_file_kind(kind: c_int) -> bool {
+    matches!(kind, PK_MAPS | PK_STAT | PK_STATUS | PK_CMDLINE | PK_COMM | PK_MEMINFO | PK_CPUINFO |
+                   PK_UPTIME | PK_VERSION | PK_LOADAVG | PK_STAT_GLOBAL | PK_FILESYSTEMS | PK_MOUNTS | PK_FDINFO)
+}
+fn proc_needs_target(kind: c_int) -> bool {
+    matches!(kind, PK_PID_DIR | PK_SELF_LINK | PK_THREAD_SELF_LINK | PK_EXE | PK_CWD | PK_FD_DIR |
+                   PK_FD_LINK | PK_FDINFO_DIR | PK_FDINFO | PK_MAPS | PK_STAT | PK_STATUS | PK_CMDLINE | PK_COMM)
+}
+fn proc_fd_num(labs: &[u8]) -> Option<i32> {
+    let i = labs.iter().rposition(|&c| c == b'/')?;
+    parse_dec(&labs[i + 1..])
+}
+
+#[derive(Clone, Copy)]
+struct ProcTarget { p: *mut LxProc, th: *mut LxThread, task: *mut Task, tid: c_int }
+
+unsafe fn task_by_tid(tid: c_int) -> Option<(*mut Task, *mut LxThread, *mut LxProc)> {
+    let mut t = task_list();
+    while !t.is_null() {
+        if (*t).pid == tid {
+            let th = lx_of(t);
+            if !th.is_null() && !(*th).proc_.is_null() { return Some((t, th, (*th).proc_)); }
+        }
+        t = (*t).next;
+    }
+    None
+}
+unsafe fn main_task_of(p: *mut LxProc) -> Option<(*mut Task, *mut LxThread)> {
+    let mut t = task_list();
+    while !t.is_null() {
+        let th = lx_of(t);
+        if !th.is_null() && (*th).proc_ == p && (*th).tid == (*p).pid { return Some((t, th)); }
+        t = (*t).next;
+    }
+    None
+}
+unsafe fn proc_target(caller: *mut LxProc, labs: &[u8]) -> Option<ProcTarget> {
+    let (ident, _) = proc_ident_and_rest(labs)?;
+    if ident == b"self" || ident == b"thread-self" {
+        let p = caller;
+        if p.is_null() { return None; }
+        if ident == b"thread-self" {
+            let cur = task_current();
+            let th = lx_of(cur);
+            if !th.is_null() && !(*th).proc_.is_null() {
+                return Some(ProcTarget { p: (*th).proc_, th, task: cur, tid: (*th).tid });
+            }
+        }
+        if let Some((task, th)) = main_task_of(p) {
+            return Some(ProcTarget { p, th, task, tid: (*p).pid });
+        }
+        let cur = task_current();
+        let th = lx_of(cur);
+        if !th.is_null() && (*th).proc_ == p {
+            return Some(ProcTarget { p, th, task: cur, tid: (*th).tid });
+        }
+        return Some(ProcTarget { p, th: null_mut(), task: null_mut(), tid: (*p).pid });
+    }
+    let pid = parse_dec(ident)?;
+    task_by_tid(pid).map(|(task, th, p)| ProcTarget { p, th, task, tid: pid })
+}
+unsafe fn proc_path_exists(caller: *mut LxProc, kind: c_int, labs: &[u8]) -> bool {
+    if !proc_needs_target(kind) { return true; }
+    let Some(t) = proc_target(caller, labs) else { return false; };
+    if kind == PK_FD_LINK || kind == PK_FDINFO {
+        let Some(fd) = proc_fd_num(labs) else { return false; };
+        return !lx_fd_get(t.p, fd as i64).is_null();
+    }
+    true
 }
 
 pub const AT_FDCWD: c_int = -100;
@@ -52,12 +215,12 @@ pub unsafe fn linux_abs(p: *mut LxProc, dirfd: c_int, upath: &[u8]) -> Vec<u8> {
 /// A Linux path's kind and the WRLD path it maps to.
 pub unsafe fn lx_path(p: *mut LxProc, dirfd: c_int, upath: &[u8]) -> (c_int, Vec<u8>) {
     let a = linux_abs(p, dirfd, upath);
-    (lp::classify(&a), lp::to_wrld(&a, 512))
+    (classify_abs(&a), lp::to_wrld(&a, 512))
 }
 /// The same, with the absolute Linux path too.
 unsafe fn lx_path2(p: *mut LxProc, dirfd: c_int, upath: &[u8]) -> (c_int, Vec<u8>, Vec<u8>) {
     let a = linux_abs(p, dirfd, upath);
-    (lp::classify(&a), lp::to_wrld(&a, 512), a)
+    (classify_abs(&a), lp::to_wrld(&a, 512), a)
 }
 
 /// What readlink("/proc/self/fd/N") gives, as Linux names it: the path the file was opened
@@ -154,51 +317,51 @@ fn proc_comm(p: &LxProc) -> Vec<u8> {
     v.truncate(63);
     v
 }
-unsafe fn proc_text(p: *mut LxProc, kind: c_int, out: &mut u32) -> *mut u8 {
+unsafe fn target_comm(t: &ProcTarget) -> Vec<u8> {
+    if !t.th.is_null() {
+        let n = cstr(&(*t.th).comm);
+        if !n.is_empty() {
+            let mut v = n.to_vec();
+            v.truncate(63);
+            return v;
+        }
+    }
+    proc_comm(&*t.p)
+}
+unsafe fn proc_state(p: *mut LxProc, task: *mut Task) -> (char, &'static str) {
+    if !p.is_null() {
+        if (*p).stopped { return ('T', "stopped"); }
+        if (*p).exiting { return ('Z', "zombie"); }
+    }
+    let st = if task.is_null() { 0 } else { (*task).state };
+    match st {
+        1 | 2 => ('S', "sleeping"),
+        3 => ('Z', "zombie"),
+        _ => ('R', "running"),
+    }
+}
+unsafe fn proc_text(caller: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32) -> *mut u8 {
+    let kind = match kind {
+        K::PROC_MAPS => PK_MAPS, K::PROC_STAT => PK_STAT, K::PROC_STATUS => PK_STATUS,
+        K::PROC_CMDLINE => PK_CMDLINE, K::PROC_MEMINFO => PK_MEMINFO, K::PROC_CPUINFO => PK_CPUINFO,
+        K::PROC_UPTIME => PK_UPTIME, K::PROC_VERSION => PK_VERSION,
+        _ => kind,
+    };
     let mut b = PBuf { b: Vec::new() };
-    let comm = proc_comm(&*p);
-    let vm = (*p).vm;
-    let vsize = || { let mut s = 0u64; let mut v = (*vm).vmas; while !v.is_null() { s = s.wrapping_add((*v).end - (*v).start); v = (*v).next; } s };
     match kind {
-        K::PROC_MAPS => {
-            let mut v = (*vm).vmas;
-            while !v.is_null() {
-                let name = if (*v).flags & VMF_STACK != 0 { "[stack]" } else if (*v).flags & VMF_HEAP != 0 { "[heap]" } else { "" };
-                b.add(format_args!("{:016x}-{:016x} {}{}{}{} {:08x} {:02x}:{:02x} {:<8} {}\n", (*v).start, (*v).end,
-                      if (*v).prot & VM_READ != 0 { 'r' } else { '-' }, if (*v).prot & VM_WRITE != 0 { 'w' } else { '-' },
-                      if (*v).prot & VM_EXEC != 0 { 'x' } else { '-' }, if (*v).flags & VMF_SHARED != 0 { 's' } else { 'p' },
-                      (*v).foff, 8, 1, if (*v).fnode.is_null() { 0u32 } else { (((*v).fnode as usize >> 4) & 0xFF_FFFF) as u32 }, name));
-                v = (*v).next;
-            }
-        }
-        K::PROC_STAT => {
-            let rss = (*vm).pages as u64 * PAGE;
-            let self_ = task_current();
-            let ct = lx_current();
-            let ut = if !self_.is_null() && !ct.is_null() && (*ct).proc_ == p { (*self_).cpu_ms / 10 } else { 0 };
-            b.add(format_args!("{} ({}) R {} {} {} 0 -1 4194304 0 0 0 0 {} 0 0 0 20 0 {} 0 0 {} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-                  (*p).pid, B(&comm), (*p).ppid, (*p).pid, (*p).pid, ut, if (*p).threads != 0 { (*p).threads } else { 1 }, vsize(), rss));
-        }
-        K::PROC_STATUS => {
-            let vs = vsize();
-            b.add(format_args!("Name:\t{}\nUmask:\t{:04o}\nState:\tR (running)\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nThreads:\t{}\n",
-                  B(&comm), (*p).umask, (*p).pid, (*p).pid, (*p).ppid, if (*p).threads != 0 { (*p).threads } else { 1 }));
-            b.add(format_args!("SigQ:\t0/0\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\n"));
-            b.add(format_args!("CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t{}\nSeccomp:\t0\n",
-                  (*p).no_new_privs as i32));
-            let rsskb = (*vm).pages as u64 * PAGE / 1024;
-            b.add(format_args!("VmPeak:\t{:8} kB\nVmSize:\t{:8} kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t{:8} kB\nVmRSS:\t{:8} kB\n",
-                  vs / 1024, vs / 1024, rsskb, rsskb));
-            b.add(format_args!("RssAnon:\t       0 kB\nRssFile:\t       0 kB\nRssShmem:\t       0 kB\nVmData:\t       0 kB\nVmStk:\t       0 kB\nVmExe:\t       0 kB\nVmLib:\t       0 kB\nVmPTE:\t       0 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       0 kB\n"));
-        }
-        K::PROC_CMDLINE => { b.b.extend_from_slice(cstr(&(*p).exe)); b.b.push(0); }
-        K::PROC_MEMINFO => {
+        PK_MEMINFO => {
             let (total, free) = super::mem::sys_mem();
             let (totalkb, freekb) = (total / 1024, free / 1024);
-            b.add(format_args!("MemTotal:       {:8} kB\nMemFree:        {:8} kB\nMemAvailable:   {:8} kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nActive:                0 kB\nInactive:              0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nDirty:                 0 kB\nWriteback:             0 kB\nAnonPages:             0 kB\nMapped:                0 kB\nShmem:                 0 kB\nSlab:                  0 kB\nSReclaimable:          0 kB\nSUnreclaim:            0 kB\nPageTables:            0 kB\n",
+            let heap_total = mm_total();
+            let heap_used = mm_used();
+            let heap_free = heap_total.saturating_sub(heap_used);
+            b.add(format_args!("MemTotal:       {:8} kB\nMemFree:        {:8} kB\nMemAvailable:   {:8} kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nActive:                0 kB\nInactive:              0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n",
                   totalkb, freekb, freekb));
+            b.add(format_args!("Dirty:                 0 kB\nWriteback:             0 kB\nAnonPages:             0 kB\nMapped:                0 kB\nShmem:                 0 kB\nSlab:                  0 kB\nSReclaimable:          0 kB\nSUnreclaim:            0 kB\nPageTables:            0 kB\n"));
+            b.add(format_args!("HeapTotal:     {:8} kB\nHeapUsed:      {:8} kB\nHeapFree:      {:8} kB\n",
+                  heap_total / 1024, heap_used / 1024, heap_free / 1024));
         }
-        K::PROC_CPUINFO => {
+        PK_CPUINFO => {
             let (mut vendor, mut brand) = ([0u8; 16], [0u8; 64]);
             cpu_get_info(vendor.as_mut_ptr() as *mut c_char, brand.as_mut_ptr() as *mut c_char);
             let (eax, _, _, _) = cpuid1();
@@ -221,12 +384,60 @@ unsafe fn proc_text(p: *mut LxProc, kind: c_int, out: &mut u32) -> *mut u8 {
                 i += 1;
             }
         }
-        K::PROC_UPTIME => {
+        PK_UPTIME => {
             let ms = timer_ticks();
             let idle = ptr::read_volatile(ptr::addr_of!(idle_ticks));
             b.add(format_args!("{}.{:02} {}.{:02}\n", ms / 1000, (ms % 1000) / 10, idle / 100, idle % 100));
         }
-        K::PROC_VERSION => b.add(format_args!("Linux version 6.0.0-wrld (wrld@wrld) (gcc version 13.2.0) #1 SMP THE WRLD OS\n")),
+        PK_VERSION => b.add(format_args!("Linux version 6.0.0-wrld (wrld@wrld) (gcc version 13.2.0) #1 SMP THE WRLD OS\n")),
+        PK_LOADAVG => {
+            let (mut total, mut running, mut last) = (0i32, 0i32, 0i32);
+            let mut t = task_list();
+            while !t.is_null() {
+                let l = lx_of(t);
+                if !l.is_null() && !(*l).proc_.is_null() {
+                    let p = (*l).proc_;
+                    total += 1;
+                    if (*t).state == 0 { running += 1; }
+                    if (*p).pid > last { last = (*p).pid; }
+                }
+                t = (*t).next;
+            }
+            b.add(format_args!("0.00 0.00 0.00 {}/{} {}\n", running.max(1), total.max(1), last));
+        }
+        PK_STAT_GLOBAL => {
+            let total_ms = timer_ticks() as u64;
+            let idle_ms = ptr::read_volatile(ptr::addr_of!(idle_ticks)) as u64;
+            let total = total_ms / 10;
+            let idle = idle_ms / 10;
+            let busy = total.saturating_sub(idle);
+            let (mut tasks, mut running) = (0i32, 0i32);
+            let mut t = task_list();
+            while !t.is_null() {
+                let l = lx_of(t);
+                if !l.is_null() && !(*l).proc_.is_null() {
+                    tasks += 1;
+                    if (*t).state == 0 { running += 1; }
+                }
+                t = (*t).next;
+            }
+            b.add(format_args!("cpu  {} 0 0 {} 0 0 0 0 0 0\n", busy, idle));
+            b.add(format_args!("intr 0\nctxt 0\nbtime 0\nprocesses {}\nprocs_running {}\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n", tasks, running));
+        }
+        PK_FILESYSTEMS => b.add(format_args!("nodev\tsysfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\tdevpts\nnodev\tmqueue\nnodev\tpipefs\n\tfat\n\tvfat\n\tfat32\n\tntfs\n\tiso9660\n\twrldfs\n")),
+        PK_MOUNTS => {
+            b.add(format_args!("/dev/root / wrldfs rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\nsysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\ndevtmpfs /dev devtmpfs rw,nosuid,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime 0 0\n"));
+            let mut d = b'D';
+            while d <= b'Z' {
+                let root = vfs_root(d as c_int);
+                if !root.is_null() {
+                    let fs = match vfs_drive_kind(d as c_char) { 3 => "iso9660", 4 => "vfat", 1 => "wrldfs", _ => "wrldfs" };
+                    let lc = d.to_ascii_lowercase() as char;
+                    b.add(format_args!("/dev/sr{} /mnt/{} {} rw,relatime 0 0\n", lc, lc, fs));
+                }
+                d += 1;
+            }
+        }
         K::SYS_CPU_ONLINE | K::SYS_CPU_POSSIBLE | K::SYS_CPU_PRESENT => {
             let n = smp_cpu_count().max(1);
             if n > 1 { b.add(format_args!("0-{}\n", n - 1)); } else { b.add(format_args!("0\n")); }
@@ -234,25 +445,115 @@ unsafe fn proc_text(p: *mut LxProc, kind: c_int, out: &mut u32) -> *mut u8 {
         K::SYS_OSRELEASE => b.add(format_args!("6.0.0-wrld\n")),
         K::SYS_OSTYPE => b.add(format_args!("Linux\n")),
         K::SYS_VERSION => b.add(format_args!("#1 SMP THE WRLD OS\n")),
-        _ => {}
+        _ => {
+            let Some(t) = proc_target(caller, labs) else { return b.finish(out); };
+            let p = t.p;
+            if p.is_null() || (*p).vm.is_null() { return b.finish(out); }
+            let comm = target_comm(&t);
+            let vm = (*p).vm;
+            let vsize = || { let mut s = 0u64; let mut v = (*vm).vmas; while !v.is_null() { s = s.wrapping_add((*v).end - (*v).start); v = (*v).next; } s };
+            match kind {
+                PK_MAPS => {
+                    let mut v = (*vm).vmas;
+                    while !v.is_null() {
+                        let name = if (*v).flags & VMF_STACK != 0 { "[stack]" } else if (*v).flags & VMF_HEAP != 0 { "[heap]" } else { "" };
+                        b.add(format_args!("{:016x}-{:016x} {}{}{}{} {:08x} {:02x}:{:02x} {:<8} {}\n", (*v).start, (*v).end,
+                              if (*v).prot & VM_READ != 0 { 'r' } else { '-' }, if (*v).prot & VM_WRITE != 0 { 'w' } else { '-' },
+                              if (*v).prot & VM_EXEC != 0 { 'x' } else { '-' }, if (*v).flags & VMF_SHARED != 0 { 's' } else { 'p' },
+                              (*v).foff, 8, 1, if (*v).fnode.is_null() { 0u32 } else { (((*v).fnode as usize >> 4) & 0xFF_FFFF) as u32 }, name));
+                        v = (*v).next;
+                    }
+                }
+                PK_STAT => {
+                    let rss = (*vm).pages as u64;
+                    let (st, _) = proc_state(p, t.task);
+                    let ut = if !t.task.is_null() { (*t.task).cpu_ms as u64 / 10 } else { 0 };
+                    let threads = if (*p).threads > 0 { (*p).threads } else { 1 };
+                    let exit_val: i64 = if (*p).term_sig != 0 { ((*p).term_sig & 0x7f) as i64 } else { (((*p).exit_code & 0xff) << 8) as i64 };
+                    b.add(format_args!("{} ({}) {} {} {} {} 0 -1 4194304 0 0 0 0 {} 0 0 0 20 0 {} 0 0 {} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 {} {}\n",
+                          t.tid, B(&comm), st, (*p).ppid, (*p).pgid, (*p).sid, ut, threads, vsize(), rss, 0, exit_val));
+                }
+                PK_STATUS => {
+                    let vs = vsize();
+                    let (st, desc) = proc_state(p, t.task);
+                    let threads = if (*p).threads > 0 { (*p).threads } else { 1 };
+                    b.add(format_args!("Name:\t{}\nUmask:\t{:04o}\nState:\t{} ({})\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nPgid:\t{}\nSession:\t{}\nThreads:\t{}\n",
+                          B(&comm), (*p).umask, st, desc, (*p).pid, t.tid, (*p).ppid, (*p).pgid, (*p).sid, threads));
+                    b.add(format_args!("SigQ:\t0/0\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\n"));
+                    b.add(format_args!("CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t{}\nSeccomp:\t0\n",
+                          (*p).no_new_privs as i32));
+                    let rsskb = (*vm).pages as u64 * PAGE / 1024;
+                    b.add(format_args!("VmPeak:\t{:8} kB\nVmSize:\t{:8} kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t{:8} kB\nVmRSS:\t{:8} kB\n",
+                          vs / 1024, vs / 1024, rsskb, rsskb));
+                    b.add(format_args!("RssAnon:\t       0 kB\nRssFile:\t       0 kB\nRssShmem:\t       0 kB\nVmData:\t       0 kB\nVmStk:\t       0 kB\nVmExe:\t       0 kB\nVmLib:\t       0 kB\nVmPTE:\t       0 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       0 kB\n"));
+                }
+                PK_CMDLINE => { b.b.extend_from_slice(cstr(&(*p).exe)); b.b.push(0); }
+                PK_COMM => { b.b.extend_from_slice(&comm); b.b.push(b'\n'); }
+                PK_FDINFO => {
+                    let fd = proc_fd_num(labs).unwrap_or(-1);
+                    let f = lx_fd_get(p, fd as i64);
+                    if !f.is_null() {
+                        let pos = if (*f).ty == FD_FILE || (*f).ty == FD_SHM { (*f).pos } else { 0 };
+                        b.add(format_args!("pos:\t{}\nflags:\t{:o}\nmnt_id:\t1\n", pos, (*f).oflags));
+                    } else {
+                        b.add(format_args!("pos:\t0\nflags:\t0\nmnt_id:\t1\n"));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     b.finish(out)
 }
-unsafe fn proc_listing(p: *mut LxProc, kind: c_int, out: &mut u32) -> *mut u8 {
+unsafe fn proc_listing(p: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32) -> *mut u8 {
+    let kind = match kind {
+        K::PROC_SELF_DIR => PK_PID_DIR,
+        K::PROC_FD_DIR => PK_FD_DIR,
+        _ => kind,
+    };
     let mut b = PBuf { b: Vec::new() };
     match kind {
-        K::PROC_DIR => b.add(format_args!("self 4\n{} 4\nmeminfo 8\ncpuinfo 8\nuptime 8\nversion 8\n", (*p).pid)),
-        K::PROC_SELF_DIR => b.add(format_args!("fd 4\nmaps 8\nstat 8\nstatus 8\ncmdline 8\nexe 10\n")),
+        K::PROC_DIR => {
+            b.add(format_args!("self 10\nthread-self 10\n"));
+            let mut pids: Vec<i32> = Vec::new();
+            let mut t = task_list();
+            while !t.is_null() && pids.len() < PROC_LIST_MAX {
+                let l = lx_of(t);
+                if !l.is_null() && !(*l).proc_.is_null() {
+                    let pid = (*(*l).proc_).pid;
+                    if pid > 0 && !pids.contains(&pid) { pids.push(pid); }
+                }
+                t = (*t).next;
+            }
+            if !p.is_null() {
+                let pid = (*p).pid;
+                if pid > 0 && !pids.contains(&pid) && pids.len() < PROC_LIST_MAX { pids.push(pid); }
+            }
+            pids.sort_unstable();
+            for pid in pids { b.add(format_args!("{} 4\n", pid)); }
+            b.add(format_args!("meminfo 8\ncpuinfo 8\nuptime 8\nversion 8\nloadavg 8\nstat 8\nfilesystems 8\nmounts 8\n"));
+        }
+        PK_SELF_LINK | PK_THREAD_SELF_LINK | PK_PID_DIR => {
+            b.add(format_args!("comm 8\ncmdline 8\ncwd 10\nexe 10\nfd 4\nfdinfo 4\nmaps 8\nstat 8\nstatus 8\n"));
+        }
+        PK_FD_DIR | PK_FDINFO_DIR => {
+            let Some(t) = proc_target(p, labs) else { return b.finish(out); };
+            let fdinfo = kind == PK_FDINFO_DIR;
+            for i in 0..LX_MAXFD {
+                if !(*t.p).fds[i].is_null() {
+                    if fdinfo { b.add(format_args!("{} 8\n", i)); } else { b.add(format_args!("{} 10\n", i)); }
+                }
+            }
+        }
         K::SYS => b.add(format_args!("devices 4\nkernel 4\n")),
         K::SYS_DEVICES => b.add(format_args!("system 4\n")),
         K::SYS_DEV_SYSTEM => b.add(format_args!("cpu 4\n")),
         K::SYS_CPU => b.add(format_args!("online 8\npossible 8\npresent 8\n")),
         K::SYS_KERNEL => b.add(format_args!("osrelease 8\nostype 8\nversion 8\n")),
-        _ => for i in 0..LX_MAXFD { if !(*p).fds[i].is_null() { b.add(format_args!("{} 10\n", i)); } },
+        _ => {}
     }
     b.finish(out)
 }
-
 /* ---------------- stat ---------------- */
 #[repr(C, packed)]
 #[derive(Clone, Copy, Default)]
@@ -284,20 +585,44 @@ unsafe fn shm_stat(o: *mut ShmObj) -> LStat {
 }
 unsafe fn fill_stat(n: *mut Vnode, kind: c_int) -> LStat {
     let mut st = LStat { dev: 0x801, nlink: 1, uid: 1000, gid: 1000, blksize: 4096, ..Default::default() };
-    if kind == K::PROC_DIR || kind == K::PROC_SELF_DIR || kind == K::PROC_FD_DIR || (K::SYS..=K::SYS_KERNEL).contains(&kind) {
+    if kind == PK_SELF_LINK || kind == PK_THREAD_SELF_LINK || kind == PK_FD_LINK || kind == K::PROC_SELF_FD {
+        st.mode = 0o120777; st.ino = 200 + kind as u64; return st;
+    }
+    if proc_is_dir_kind(kind) || kind == K::PROC_DIR || kind == K::PROC_SELF_DIR || kind == K::PROC_FD_DIR || (K::SYS..=K::SYS_KERNEL).contains(&kind) {
         st.mode = 0o40555; st.nlink = 2; st.ino = 200 + kind as u64; return st;
     }
-    if kind == K::PROC_SELF_FD { st.mode = 0o120777; st.ino = 200 + kind as u64; return st; }
-    if (K::PROC_MAPS..=K::PROC_VERSION).contains(&kind) || (K::SYS_CPU_ONLINE..=K::SYS_VERSION).contains(&kind) {
+    if proc_is_file_kind(kind) || (K::PROC_MAPS..=K::PROC_VERSION).contains(&kind) || (K::SYS_CPU_ONLINE..=K::SYS_VERSION).contains(&kind) {
         st.mode = 0o100444; st.ino = 200 + kind as u64; return st;
     }
-    if kind != K::FILE && kind != K::PROC_SELF_EXE { st.mode = 0o20666; st.rdev = 0x103; st.ino = 100 + kind as u64; return st; }
+    if kind == PK_EXE || kind == PK_CWD {
+        if n.is_null() { st.mode = 0o120777; st.ino = 200 + kind as u64; return st; }
+    } else if kind != K::FILE && kind != K::PROC_SELF_EXE {
+        st.mode = 0o20666; st.rdev = 0x103; st.ino = 100 + kind as u64; return st;
+    }
     st.ino = ((n as usize >> 4) & 0xFFFF_FFFF) as u64;
     st.mode = if (*n).is_dir() { 0o40755 } else { 0o100755 };
     st.size = if (*n).is_dir() { 4096 } else { (*n).size() as i64 };
     st.blocks = (st.size + 511) / 512;
     let t = node_time(n);
     st.atime = t; st.mtime = t; st.ctime = t;
+    st
+}
+/// stat/fstat of an open descriptor, including generated /proc and /sys files.
+unsafe fn fd_stat(f: *mut LxFile) -> LStat {
+    if (*f).ty == FD_SHM { return shm_stat((*f).obj as *mut ShmObj); }
+    if !(*f).node.is_null() { return fill_stat((*f).node, K::FILE); }
+    let k = classify_abs(cstr(&(*f).path));
+    if k == K::DEV_SHM_DIR { return LStat { mode: 0o41777, nlink: 2, ino: 300, dev: 0x801, ..Default::default() }; }
+    let mut st = if proc_is_file_kind(k) || (K::PROC_MAPS..=K::PROC_VERSION).contains(&k) || (K::SYS_CPU_ONLINE..=K::SYS_VERSION).contains(&k) ||
+                    proc_is_dir_kind(k) || k == K::PROC_DIR || k == K::PROC_SELF_DIR || k == K::PROC_FD_DIR || (K::SYS..=K::SYS_KERNEL).contains(&k) {
+        let st = fill_stat(null_mut(), k);
+        if (*f).ty == FD_DIR { LStat { mode: 0o40555, nlink: 2, ..st } } else { st }
+    } else if (*f).ty == FD_CONSOLE {
+        fill_stat(null_mut(), K::DEV_TTY)
+    } else {
+        fill_stat(null_mut(), K::DEV_NULL)
+    };
+    if (*f).ty == FD_FILE { st.size = (*f).plen as i64; }
     st
 }
 
@@ -336,7 +661,25 @@ const LX_FILE_GROW: u64 = 64 << 20;     /* the most a regular file grows in one 
 /// Resolve a Linux path to a node (null: not found), its kind and absolute Linux path.
 unsafe fn resolve(p: *mut LxProc, dirfd: c_int, upath: &[u8]) -> (*mut Vnode, c_int, Vec<u8>) {
     let (k, w, labs) = lx_path2(p, dirfd, upath);
-    if k == K::PROC_SELF_EXE { let we = lp::to_wrld(&(*p).exe, 512); return (resolve_w(&we), k, labs); }
+    if k == K::PROC_SELF_EXE {
+        if p.is_null() { return (null_mut(), k, labs); }
+        let we = lp::to_wrld(cstr(&(*p).exe), 512);
+        return (resolve_w(&we), k, labs);
+    }
+    if k == PK_EXE {
+        if let Some(t) = proc_target(p, &labs) {
+            let we = lp::to_wrld(cstr(&(*t.p).exe), 512);
+            return (resolve_w(&we), k, labs);
+        }
+        return (null_mut(), k, labs);
+    }
+    if k == PK_CWD {
+        if let Some(t) = proc_target(p, &labs) {
+            let wc = lp::to_wrld(cstr(&(*t.p).cwd), 512);
+            return (resolve_w(&wc), k, labs);
+        }
+        return (null_mut(), k, labs);
+    }
     if k != K::FILE { return (null_mut(), k, labs); }
     let mut n = resolve_w(&w);
     if n.is_null() { n = etc_seed(&labs, &w); }
@@ -347,6 +690,7 @@ unsafe fn do_open(p: *mut LxProc, dirfd: c_int, upath: u64, flags: c_int, _mode:
     let path = tryr!(ustr(upath, 512));
     if path.is_empty() { return -ENOENT; }
     let (mut n, kind, labs) = resolve(p, dirfd, &path);
+    if proc_needs_target(kind) && !proc_path_exists(p, kind, &labs) { return -ENOENT; }
     let f: *mut LxFile;
     if kind == K::DEV_NULL { f = file_new(FD_NULL); }
     else if kind == K::DEV_ZERO { f = file_new(FD_ZERO); }
@@ -374,26 +718,39 @@ unsafe fn do_open(p: *mut LxProc, dirfd: c_int, upath: u64, flags: c_int, _mode:
     } else if kind == K::DEV_SHM_DIR {
         if flags & O_ACCMODE != 0 && flags & O_PATH == 0 { return -EISDIR; }
         f = file_new(FD_DIR); (*f).pdata = kzalloc(1) as *mut u8; (*f).plen = 0;
-    } else if kind == K::PROC_SELF_FD {                       /* opening an fd link is a dup */
-        let fd = atoi(&labs[14..]);
-        let src = lx_fd_get(p, fd as i64);
+    } else if kind == PK_FD_LINK || kind == K::PROC_SELF_FD {  /* opening an fd link is a dup */
+        let (fd, tp) = if kind == PK_FD_LINK {
+            let Some(t) = proc_target(p, &labs) else { return -ENOENT; };
+            let Some(fd) = proc_fd_num(&labs) else { return -ENOENT; };
+            (fd, t.p)
+        } else {
+            (atoi(&labs[14..]), p)
+        };
+        let src = lx_fd_get(tp, fd as i64);
         if src.is_null() { return -ENOENT; }
         (*src).refs += 1;
         let nfd = lx_fd_alloc(p, src, 0);
         if nfd < 0 { lx_file_put(src); return nfd; }
         if flags & O_CLOEXEC != 0 { (*p).fdflags[nfd as usize] = 1; }
         return nfd;
-    } else if kind == K::PROC_DIR || kind == K::PROC_SELF_DIR || kind == K::PROC_FD_DIR || (K::SYS..=K::SYS_KERNEL).contains(&kind) {
+    } else if kind == K::PROC_DIR || kind == K::PROC_SELF_DIR || kind == K::PROC_FD_DIR || proc_is_dir_kind(kind) || (K::SYS..=K::SYS_KERNEL).contains(&kind) {
         if flags & O_ACCMODE != 0 && flags & O_PATH == 0 { return -EISDIR; }
         f = file_new(FD_DIR);
-        (*f).pdata = proc_listing(p, kind, &mut (*f).plen);
+        (*f).pdata = proc_listing(p, kind, &labs, &mut (*f).plen);
         if (*f).pdata.is_null() { zfree(f); return -ENOMEM; }
-    } else if (K::PROC_MAPS..=K::PROC_VERSION).contains(&kind) || (K::SYS_CPU_ONLINE..=K::SYS_VERSION).contains(&kind) {
+    } else if proc_is_file_kind(kind) || (K::PROC_MAPS..=K::PROC_VERSION).contains(&kind) || (K::SYS_CPU_ONLINE..=K::SYS_VERSION).contains(&kind) {
         if flags & O_DIRECTORY != 0 { return -ENOTDIR; }
         if flags & O_ACCMODE != 0 && flags & O_PATH == 0 { return -EACCES; }
         f = file_new(FD_FILE);
-        (*f).pdata = proc_text(p, kind, &mut (*f).plen);
+        (*f).pdata = proc_text(p, kind, &labs, &mut (*f).plen);
         if (*f).pdata.is_null() { zfree(f); return -ENOMEM; }
+    } else if kind == PK_EXE || kind == PK_CWD || kind == K::PROC_SELF_EXE {
+        if n.is_null() { return -ENOENT; }
+        if flags & O_DIRECTORY != 0 && !(*n).is_dir() { return -ENOTDIR; }
+        if (*n).is_dir() && flags & O_ACCMODE != 0 && flags & O_PATH == 0 { return -EISDIR; }
+        f = file_new(if (*n).is_dir() { FD_DIR } else { FD_FILE });
+        (*f).node = n;
+        vfs_node_ref(n);
     } else {
         if n.is_null() {
             if flags & O_CREAT == 0 { return -ENOENT; }
@@ -674,15 +1031,15 @@ pub unsafe fn lx_sys_file(t: *mut LxThread, nr: i64, r: *mut Regs, handled: &mut
                 }
                 if nr == 5 || empty {
                     let f = fdg(a0); if f.is_null() { return -EBADF; }
-                    let st = if (*f).ty == FD_SHM { shm_stat((*f).obj as *mut ShmObj) }
-                             else { fill_stat((*f).node, if !(*f).node.is_null() { K::FILE } else if (*f).ty == FD_CONSOLE { K::DEV_TTY } else { K::DEV_NULL }) };
+                    let st = fd_stat(f);
                     return if uput(vm, if nr == 5 { a1 } else { a2 }, &st) { 0 } else { -EFAULT };
                 }
             }
             let path = tryr!(ustr(if nr == 262 { a1 } else { a0 }, 512));
             if path.is_empty() { return -ENOENT; }
             let (n, kind, labs) = resolve(p, if nr == 262 { a0 as c_int } else { AT_FDCWD }, &path);
-            if n.is_null() && (kind == K::FILE || kind == K::PROC_SELF_EXE) { return -ENOENT; }
+            if !proc_path_exists(p, kind, &labs) { return -ENOENT; }
+            if n.is_null() && (kind == K::FILE || kind == K::PROC_SELF_EXE || kind == PK_EXE || kind == PK_CWD) { return -ENOENT; }
             let st = if kind == K::DEV_SHM {
                 let o = shm_lookup(&labs[9..]); if o.is_null() { return -ENOENT; }
                 let s = shm_stat(o); shm_unref(o); s
@@ -692,16 +1049,20 @@ pub unsafe fn lx_sys_file(t: *mut LxThread, nr: i64, r: *mut Regs, handled: &mut
         }
         332 => {                                                                /* statx */
             let path = tryr!(ustr(a1, 512));
-            let (n, kind);
+            let st: LStat;
             if path.is_empty() && a2 & 0x1000 != 0 {
                 let f = fdg(a0); if f.is_null() { return -EBADF; }
-                n = (*f).node; kind = if n.is_null() { K::DEV_TTY } else { K::FILE };
+                st = fd_stat(f);
             } else {
-                let (nn, k, _) = resolve(p, a0 as c_int, &path);
-                if nn.is_null() && k == K::FILE { return -ENOENT; }
-                n = nn; kind = k;
+                let (nn, k, labs) = resolve(p, a0 as c_int, &path);
+                if !proc_path_exists(p, k, &labs) { return -ENOENT; }
+                if nn.is_null() && (k == K::FILE || k == K::PROC_SELF_EXE || k == PK_EXE || k == PK_CWD) { return -ENOENT; }
+                st = if k == K::DEV_SHM {
+                    let o = shm_lookup(&labs[9..]); if o.is_null() { return -ENOENT; }
+                    let s = shm_stat(o); shm_unref(o); s
+                } else if k == K::DEV_SHM_DIR { LStat { mode: 0o41777, nlink: 2, ino: 300, dev: 0x801, ..Default::default() } }
+                else { fill_stat(nn, k) };
             }
-            let st = fill_stat(n, kind);
             let mut sx = [0u8; 256];
             sx[0..4].copy_from_slice(&0x7FFu32.to_le_bytes());
             sx[4..8].copy_from_slice(&4096u32.to_le_bytes());
@@ -713,25 +1074,43 @@ pub unsafe fn lx_sys_file(t: *mut LxThread, nr: i64, r: *mut Regs, handled: &mut
         }
         21 | 269 | 439 => {                                                    /* access, faccessat, faccessat2 */
             let path = tryr!(ustr(if nr == 21 { a0 } else { a1 }, 512));
-            let (n, kind, _) = resolve(p, if nr == 21 { AT_FDCWD } else { a0 as c_int }, &path);
-            if !n.is_null() || (kind != K::FILE && kind != K::PROC_SELF_EXE) { 0 } else { -ENOENT }
+            let (n, kind, labs) = resolve(p, if nr == 21 { AT_FDCWD } else { a0 as c_int }, &path);
+            if !proc_path_exists(p, kind, &labs) { return -ENOENT; }
+            if n.is_null() && (kind == K::FILE || kind == K::PROC_SELF_EXE || kind == PK_EXE || kind == PK_CWD) { -ENOENT } else { 0 }
         }
         217 => { let f = fdg(a0); if f.is_null() { -EBADF } else { getdents(p, f, a1, a2) } }
         89 | 267 => {                                                          /* readlink, readlinkat */
             let path = tryr!(ustr(if nr == 89 { a0 } else { a1 }, 512));
             let (buf, cap) = if nr == 89 { (a1, a2) } else { (a2, a3) };
-            /* /proc/self/fd/N names what descriptor N is open on (the C code compared the
-             * WRLD path here, so this always failed with EINVAL) */
             let (kind, _, labs) = lx_path2(p, if nr == 89 { AT_FDCWD } else { a0 as c_int }, &path);
-            if kind != K::PROC_SELF_EXE {
-                if labs.starts_with(b"/proc/self/fd/") && labs.len() > 14 && labs[14..].iter().all(u8::is_ascii_digit) {
-                    let f = lx_fd_get(p, atoi(&labs[14..]) as i64); if f.is_null() { return -ENOENT; }
-                    let s = fd_link_name(f); let l = (s.len() as u64).min(cap);
-                    return if uout(vm, buf, s.as_ptr(), l) { l as i64 } else { -EFAULT };
-                }
+            let s: Vec<u8>;
+            if kind == K::PROC_SELF_EXE {
+                if p.is_null() { return -ENOENT; }
+                s = cstr(&(*p).exe).to_vec();
+            } else if kind == PK_EXE || kind == PK_CWD {
+                let Some(t) = proc_target(p, &labs) else { return -ENOENT; };
+                s = if kind == PK_EXE { cstr(&(*t.p).exe).to_vec() } else { cstr(&(*t.p).cwd).to_vec() };
+            } else if kind == PK_FD_LINK || kind == K::PROC_SELF_FD {
+                let (fd, tp) = if kind == PK_FD_LINK {
+                    let Some(t) = proc_target(p, &labs) else { return -ENOENT; };
+                    let Some(fd) = proc_fd_num(&labs) else { return -ENOENT; };
+                    (fd, t.p)
+                } else {
+                    let fd = labs.get(14..).and_then(parse_dec).unwrap_or(-1);
+                    (fd, p)
+                };
+                let f = lx_fd_get(tp, fd as i64);
+                if f.is_null() { return -ENOENT; }
+                s = fd_link_name(f);
+            } else if kind == PK_SELF_LINK || kind == PK_THREAD_SELF_LINK {
+                let Some(t) = proc_target(p, &labs) else { return -ENOENT; };
+                let mut v = Vec::new();
+                let _ = write!(Wv(&mut v), "{}", t.tid);
+                s = v;
+            } else {
                 return -EINVAL;                                                 /* not a symbolic link */
             }
-            let s = cstr(&(*p).exe); let l = (s.len() as u64).min(cap);
+            let l = (s.len() as u64).min(cap);
             if uout(vm, buf, s.as_ptr(), l) { l as i64 } else { -EFAULT }
         }
         79 => {                                                                 /* getcwd */

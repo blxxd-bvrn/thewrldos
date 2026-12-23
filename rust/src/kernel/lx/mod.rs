@@ -184,6 +184,8 @@ pub const FD_TIMERFD: c_int = 11;
 pub const FD_SHM: c_int = 12;
 pub const FD_WINDOW: c_int = 13;
 pub const FD_DSP: c_int = 14;
+pub const FD_SIGNALFD: c_int = 15;
+pub const FD_INOTIFY: c_int = 16;
 
 pub const LX_MAXFD: usize = 256;
 pub const LX_NSIG: c_int = 64;
