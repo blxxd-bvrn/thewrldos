@@ -1117,6 +1117,14 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       `make check-intel` runs its matcher/summary tests. See
       [Validation](docs/VALIDATION.md) for the host/QEMU validation runner and the
       `gpuval` boot-time read-only GPU report.
+    - **NVIDIA Nouveau-style read-only probe** (`nouveau`, `src/kernel/nouveau.c`,
+      `src/include/nouveau.h`): identifies NVIDIA PCI display adapters and maps BAR0 to
+      read BOOT0/BOOT1 for diagnostics only. It is **not a gaming, modeset or 3D driver**:
+      it loads no GSP firmware and never initializes or changes the GPU. The default is
+      the read-only probe (`nouveau=probe`); `nouveau=off` declines the adapter, and
+      `nouveau=modeset` is explicitly rejected. No physical NVIDIA validation has been
+      performed. See [NVIDIA/Nouveau bring-up](docs/NOUVEAU.md); `make check-nouveau`
+      runs the mocked host tests (also part of `make check-intel`).
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
       Native paravirtual 3D backends offload eligible D3D10/D3D11 draws and eligible large

@@ -17,6 +17,7 @@
 #include "intelgpu.h"
 #include "gpudetect.h"
 #include "amdgpu.h"
+#include "nouveau.h"
 extern bool amdgpu_cmdline_requested(void);
 
 bool video_boot_framebuffer(void) {
@@ -319,6 +320,20 @@ void video_init(void) {
                 char diag[640];
                 amdgpu_diagnostics(diag, sizeof diag);
                 klog("amdgpu: %s", diag);
+            }
+            break;
+        }
+    }
+    /* NVIDIA Nouveau-style read-only probe is strictly opt-in via nouveau=... cmdline. */
+    if (nouveau_cmdline_requested()) {
+        for (int i = 0; i < n; i++) {
+            if (!nouveau_match(&devs[i])) continue;
+            bool ok = nouveau_probe(&devs[i]);
+            klog("nouveau: %s", nouveau_status());
+            if (ok) {
+                char diag[640];
+                nouveau_diagnostics(diag, sizeof diag);
+                klog("nouveau: %s", diag);
             }
             break;
         }
