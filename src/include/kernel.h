@@ -17,9 +17,8 @@
 #define OS_EXE_DESC "32-bit (x86)"
 #define OS_MACHINE "i686"
 #endif
-#define OS_VERSION  "Pre-Alpha 1"
-#define OS_VERSION_NUM "0.1"   /* where a number is wanted: uname -r */
-#define OS_BUILD    "2600"
+#define OS_VERSION  "Pre-Alpha 2 V1"
+#define OS_VERSION_NUM "0.2"   /* where a number is wanted: uname -r */
 extern char computer_name[32];
 
 /* ---- port I/O ---- */

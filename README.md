@@ -3,8 +3,8 @@
 If you wanna keep funding the project, make sure to pay me on PayPal right here. It'll totally help:
 https://www.paypal.com/paypalme/blxxdbvrn
 
-**Version: Pre-Alpha 1** (build 2600). It is shown in About THE WRLD OS (Run: `winver`), System
-Properties, `ver` and the Command Prompt banner; `uname -r` reports it as `0.1.2600`.
+**Version: Pre-Alpha 2 V1**. It is shown in About THE WRLD OS (Run: `winver`), System
+Properties, `ver` and the Command Prompt banner; `uname -r` reports it as `0.2`.
 
 An original x86 operating system written from scratch in C and assembly (about 20,000
 lines, plus the Mbed TLS library for HTTPS, the QuickJS JavaScript engine, the Lexbor HTML parser and the minimp3, stb_vorbis, dr_flac and PL_MPEG decoders), in a **32-bit**

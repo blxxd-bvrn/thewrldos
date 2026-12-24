@@ -976,7 +976,7 @@ static void page_system(window_t *w, cp_t *c, int ox, int oy) {
     int y = oy + 64;
     draw_text(s, FONT_UI_BOLD, ox + 20, y, "Edition", T.link_head); hline(s, ox + 80, y + 8, s->w - ox - 120, T.face_dark); y += 24;
     draw_text(s, FONT_UI, ox + 40, y, OS_NAME " " OS_EDITION, T.text); y += 18;
-    draw_text(s, FONT_UI, ox + 40, y, "Version " OS_VERSION " (Build " OS_BUILD ")", T.text); y += 18;
+    draw_text(s, FONT_UI, ox + 40, y, "Version " OS_VERSION, T.text); y += 18;
     draw_text(s, FONT_UI, ox + 40, y, "An original operating system with an XP-style shell", W7_TEXT);
     draw_icon(s, ICON_LOGO, 48, s->w - 90, oy + 64);
     y += 30;

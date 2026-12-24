@@ -85,7 +85,7 @@ static void on_task_end(task_t *t) {
 static void write_system_files(void) {
     rtc_time_t t; rtc_now(&t);
     char vbuf[512];
-    snprintf(vbuf, sizeof vbuf, "%s %s\r\nVersion %s (Build %s)\r\nKernel: " OS_ARCH_DESC ", cooperative scheduler\r\n", OS_NAME, OS_EDITION, OS_VERSION, OS_BUILD);
+    snprintf(vbuf, sizeof vbuf, "%s %s\r\nVersion %s\r\nKernel: " OS_ARCH_DESC ", cooperative scheduler\r\n", OS_NAME, OS_EDITION, OS_VERSION);
     vfs_write_file("C:\\WRLD\\version.txt", vbuf, strlen(vbuf));
     const char *dlls[] = { "kernel32.dll", "user32.dll", "gdi32.dll", "msvcrt.dll", "advapi32.dll", "shell32.dll", "comctl32.dll", "ntdll.dll" };
     for (unsigned i = 0; i < ARRAY_LEN(dlls); i++) {
@@ -139,7 +139,7 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     apic_mask_ioapics();                             /* firmware may leave IOAPIC routes unmasked */
     sti();
     timer_check();
-    klog("%s %s %s (build %s) starting", OS_NAME, OS_EDITION, OS_VERSION, OS_BUILD);
+    klog("%s %s %s starting", OS_NAME, OS_EDITION, OS_VERSION);
     klog("boot: %s, %s", bootinfo.from_mb2 ? "Multiboot 2" : "Multiboot 1",
          bootinfo.is_efi ? "EFI firmware" : "BIOS/legacy firmware");
     { extern void rust_init(void); rust_init(); }      /* the kernel's Rust part (rust/): needs the heap */

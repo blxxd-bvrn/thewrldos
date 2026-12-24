@@ -608,9 +608,9 @@ static void WINAPI OutputDebugStringA(const char *s) { klog("OutputDebugString: 
 static void WINAPI DebugBreak(void) {}
 static BOOL WINAPI IsProcessorFeaturePresent(DWORD f) { return f == 0 || f == 1; }
 static BOOL WINAPI Beep(DWORD f, DWORD d) { speaker_beep(f, d); return 1; }
-static DWORD WINAPI GetVersion(void) { return 0x0A280105; }   /* 5.1 build 2600 */
+static DWORD WINAPI GetVersion(void) { return 0x00000105; }   /* 5.1; THE WRLD OS, no XP build number */
 typedef struct { DWORD size, major, minor, build, platform; char csd[128]; } OSVERSIONINFOA;
-static BOOL WINAPI GetVersionExA(OSVERSIONINFOA *v) { v->major = 5; v->minor = 1; v->build = 2600; v->platform = 2; strcpy(v->csd, "THE WRLD OS"); return 1; }
+static BOOL WINAPI GetVersionExA(OSVERSIONINFOA *v) { v->major = 5; v->minor = 1; v->build = 0; v->platform = 2; strcpy(v->csd, "THE WRLD OS"); return 1; }
 static BOOL WINAPI GetComputerNameA(char *b, DWORD *n) { strlcpy(b, computer_name, *n); *n = strlen(b); return 1; }
 static BOOL WINAPI GetUserNameA(char *b, DWORD *n) { strlcpy(b, user_name, *n); *n = strlen(b) + 1; return 1; }
 typedef struct { WORD arch, r; DWORD page; void *minaddr, *maxaddr; uintptr_t mask; DWORD ncpu, type, gran; WORD level, rev; } SYSTEM_INFO;
