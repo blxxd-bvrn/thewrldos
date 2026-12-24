@@ -174,6 +174,8 @@ typedef struct { const char *name; void *fn; } w32_export_t;
 typedef struct { const char *group, *name; void *fn; } w32_api_t;
 void *w32_extra_find(const char *dll, const char *name);
 void w32_dll_group(const char *dll, char *g, int cap);
+/* wrap a built-in API entry point in a preemption guard thunk (src/kernel/apithunk.c) */
+void *apithunk_wrap(void *fn);
 
 /* calling into the program */
 #ifdef __x86_64__

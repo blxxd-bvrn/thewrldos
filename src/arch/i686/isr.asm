@@ -80,6 +80,7 @@ ISR_NOERR 128
 ; at boot (cpu_enable_sse), FNSAVE otherwise. ebx holds the regs_t pointer (callee-saved).
 extern isr_handler
 extern fpu_fxsr
+extern task_preempt_check
 isr_common:
     pusha
     push ds
@@ -105,6 +106,7 @@ isr_common:
     push ebx
     call isr_handler
     add esp, 16
+    call task_preempt_check
     cmp byte [fpu_fxsr], 0
     je .frstor
     fxrstor [esp]

@@ -41,6 +41,7 @@ pub mod jit;
 pub mod jit4;
 pub mod hoist;
 pub mod lxpath;
+pub mod swap;
 pub mod pcm;
 pub mod adblock;
 pub mod http;

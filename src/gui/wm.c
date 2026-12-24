@@ -1231,6 +1231,7 @@ void shellmanager_start(void) {
 void wm_run(void) {
     mouse_state_t ms;
     uint32_t last_tick = timer_ticks() - 250;      /* first shell tick runs immediately */
+    task_preempt_disable();                        /* GUI loop is cooperative; sleeps/yields still schedule */
     gui_heartbeat = timer_ticks();
     watchdog_hook = watchdog;
     for (;;) {

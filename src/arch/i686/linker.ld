@@ -9,6 +9,7 @@ SECTIONS
         *(.multiboot2)
         *(.text*)
     }
+    kernel_text_end = .;
     .rodata BLOCK(4K) : ALIGN(4K)
     {
         *(.rodata*)

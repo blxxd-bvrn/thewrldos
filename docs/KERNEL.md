@@ -1,0 +1,77 @@
+# Kernel maturity: preemption, swap and reclaim
+
+This page describes the preemptive scheduler and Linux-page swap/reclaim work added to the
+64-bit and 32-bit kernels. Everything here is host- or QEMU-validated; physical-hardware
+validation is still a separate step.
+
+## Preemptive scheduler
+
+The cooperative scheduler was replaced by a tick-driven, priority-aware preemptive scheduler:
+
+- **Time slices and priorities.** Each task has a 10 ms default `time_slice`, a priority
+  (`0..31`, higher runs first) and `slice_start`. `task_set_time_slice()` and
+  `task_set_priority()` are C APIs. The scheduler picks the highest-priority READY task,
+  rotating equal priorities round-robin. `task0` is the lowest-priority idle task; when no
+  task is runnable the CPU still halts with interrupts enabled and idle time is accounted as
+  before.
+- **Tick and safe preemption points.** The 250 Hz timer calls `task_scheduler_tick()`, which
+  sets `need_resched` when the running task has used its slice and `preempt_count == 0`.
+  `task_preempt_check()` is called from every interrupt return (`src/arch/x86_64/isr.asm`,
+  `src/arch/i686/isr.asm`) and from the Linux syscall return path (`lx.asm`) with IF=0.
+  `src/arch/x86_64/lx.asm` also wraps the Linux syscall body in
+  `task_preempt_disable()`/`task_preempt_enable()`, so ring-3 execution is timer-preempted
+  while one syscall body remains atomic.
+- **Kernel-mode preemption and critical sections.** Per-task `preempt_count` guards mutable
+  kernel state. A timer interrupt returning to a task with `preempt_count == 0` can switch
+  tasks, preserving the full interrupt frame and FPU state on that task's kernel stack.
+  Explicit `task_yield()`/`task_sleep()` still schedule from inside a guarded section.
+  - GUI event handling (`wm_run`) is cooperative and holds preemption off.
+  - The in-memory VFS wraps every tree/data operation in a `KernelPreemptGuard`
+    (`rust/src/kernel/vfsk.rs`), and the network stack guards its single mutable `Stack`
+    (`with_stack` in `rust/src/kernel.rs`).
+  - `klog()` disables interrupts around the log buffer update.
+- **Win32 preemption between API calls.** Win32 programs execute in kernel mode. Their
+  imported built-in API functions are bound through generated executable thunks
+  (`src/kernel/apithunk.c`, `src/arch/*/apithunk.asm`): the thunk increments
+  `preempt_count`, saves the original return address in `task->api_ret_stack`, tail-calls the
+  API, and the common return stub restores the return address and decrements the count. As a
+  result, app code between built-in API calls is timer-preempted, while each built-in API
+  body (window/registry/filesystem updates) is non-preemptible. Data imports are never
+  wrapped (a text-range check plus a data-name list), and file-loaded DLLs are unwrapped.
+- **Remaining limits.** A long Linux system call, a long built-in Win32 API call, or a
+  callback invoked from inside one still runs atomically. Kernel tasks run on the boot CPU
+  only; the other CPUs remain parallel compute workers for 3D. There is no OOM killer yet.
+
+## Swap and page reclaim (64-bit Linux layer)
+
+The Linux address-space layer (`rust/src/kernel/lx/mem.rs`) now reclaims private pages under
+memory pressure and supports swap:
+
+- **Clock/A-bit reclaim.** Resident private PTEs have hardware accessed (`PTE_A`) and dirty
+  (`PTE_D`) tracking. Clean page-table pages (`PTE_A` set) get a second chance; `PTE_A` is
+  cleared and they are revisited on the next scan. Clean file-backed private pages are
+  dropped and reload from their file on the next fault; all-zero anonymous pages are dropped
+  and zero-fill on fault.
+- **Compressed RAM swap.** Other private pages are compressed with a small bounds-checked
+  LZ77 page codec (`rust/src/swap.rs`, max 3 KiB compressed page) into a zram-like
+  `SwapCache` (256 MiB compressed budget). Non-present PTEs encode the swap slot in the
+  address bits with `PTE_SWAP`; swap-in restores the page and frees the slot. The codec and
+  cache are host-tested (`cargo test ... swap::`, 16 checks: round trips, ratios,
+  incompressible rejection, malformed input, slot reuse and limits).
+- **Optional disk swap partition.** `src/kernel/swapdisk.c` lazily finds a Linux swap
+  partition (MBR type `0x82`, or GPT with the Linux-swap GUID / a type name containing
+  "swap") whose first 4 KiB page ends in `SWAPSPACE2`. It never writes during probing and
+  ignores unrecognised partitions. When present, swapped pages use raw 4 KiB slots after the
+  header page; disk I/O briefly services interrupts while keeping task preemption off so block
+  driver timeouts use the real timer.
+- **Pressure trigger.** The Linux page pool triggers reclaim when free pages fall below a
+  256-page watermark or a pool growth fails, retrying with a scan cap of 200k PTEs per call
+  and a recursion guard. `MADV_PAGEOUT` forces reclaim of a range.
+- **Memory APIs.** `mincore` reports residency; `mlock`/`munlock`/`mlock2` set `VMF_LOCK`
+  (reclaim skips locked VMAs) and `mlock` faults pages in; `madvise` handles `DONTNEED`,
+  `FREE`, `WILLNEED` and `PAGEOUT`; `sysinfo` fills `totalswap`/`freeswap`;
+  `/proc/meminfo` reports `SwapTotal`, `SwapFree`, `SwapCached`; `/proc/swaps` lists
+  `/dev/zram0` and any disk swap partition.
+- **Remaining limits.** Shared `MAP_SHARED`/shm objects are not swapped, `mlockall` and
+  `munlockall` are accepted as no-ops, and there is no VFS swap *file* (the VFS keeps whole
+  files in RAM). Swap-in of a disk page relies on the block driver's polled I/O.

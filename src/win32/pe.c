@@ -727,6 +727,7 @@ uintptr_t w32_load_library(w32_proc_t *p, const char *name) {
     int status = 0; return w32_load_library_flags(p, name, 0, &status);
 }
 static void *builtin_import(w32_proc_t *p, const char *dll, const char *name);
+static void *builtin_import_raw(w32_proc_t *p, const char *dll, const char *name);
 static void *mod_export_depth(w32_proc_t *p, w32_mod_t *m, const char *name, uint32_t ord, int depth) {
     if (!p || !m || !m->exp_rva || !m->img || depth > 16) return NULL;
     char fw[128];
@@ -751,11 +752,14 @@ static void *mod_export_depth(w32_proc_t *p, w32_mod_t *m, const char *name, uin
             target = NULL;
         } else fname = (char *)target;
         if (w32_is_system_dll(dll)) {
-            void *fn = builtin_import(p, dll, target ? target : ordname);
+            const char *en = target ? target : ordname;
 #ifdef __x86_64__
-            if (p->wow) return (void *)wow_bind(p, dll, target ? target : ordname, fn);
+            if (p->wow) {
+                void *fn = builtin_import_raw(p, dll, en);
+                return (void *)wow_bind(p, dll, en, fn);
+            }
 #endif
-            return fn;
+            return builtin_import(p, dll, en);
         }
         w32_mod_t *o = load_mod(p, dll, 1, 0, NULL, NULL);
         if (!o || o == m) return NULL;
@@ -766,7 +770,20 @@ static void *mod_export_depth(w32_proc_t *p, w32_mod_t *m, const char *name, uin
 void *w32_mod_export(w32_proc_t *p, w32_mod_t *m, const char *name, uint32_t ord) {
     return mod_export_depth(p, m, name, ord, 0);
 }
-static void *builtin_import(w32_proc_t *p, const char *dll, const char *name) {
+/* C runtime exports that are variables/data, not functions: never wrap them in a
+ * call thunk (on x64 the text-range check below also catches every data address). */
+static bool import_is_data_name(const char *name) {
+    static const char *const names[] = {
+        "_fmode", "_commode", "_acmdln", "__argc", "__argv", "_environ", "__initenv",
+        "__mb_cur_max", "_iob", "__sys_errlist", "_sys_errlist", "__sys_nerr", "_sys_nerr",
+        "_daylight", "_timezone", "_tzname", "_winmajor", "_winminor", "_winver", "_osver",
+        "_pctype", "_pwctype", "_adjust_fdiv",
+    };
+    if (!name) return false;
+    for (unsigned i = 0; i < ARRAY_LEN(names); i++) if (!strcmp(name, names[i])) return true;
+    return false;
+}
+static void *builtin_import_raw(w32_proc_t *p, const char *dll, const char *name) {
     void *fn = w32_extra_find(dll, name);
     if (fn) return fn;
     const dll_t *dl = find_dll(dll);
@@ -781,6 +798,15 @@ static void *builtin_import(w32_proc_t *p, const char *dll, const char *name) {
     }
     if (!fn) fn = w32_compat_find(dll, name);
     return fn;
+}
+static void *builtin_import(w32_proc_t *p, const char *dll, const char *name) {
+    void *fn = builtin_import_raw(p, dll, name);
+    if (!fn || import_is_data_name(name)) return fn;
+    {
+        extern char kernel_start[], kernel_text_end[];
+        if ((char *)fn < kernel_start || (char *)fn >= kernel_text_end) return fn;
+    }
+    return apithunk_wrap(fn);
 }
 /* a function of one of the OS's own DLLs, for code inside them that calls another (gdiplus.inc) */
 void *w32_builtin(const char *dll, const char *name) { return builtin_import(w32_cur(), dll, name); }
@@ -801,8 +827,8 @@ static uintptr_t bind_entry(void *ctx, uintptr_t mod, const char *dll, const cha
         void *fn = m ? w32_mod_export(b->p, m, fname ? name : NULL, fname ? 0 : ord) : NULL;
         if (fn) return (uintptr_t)fn;
         if (m) { b->unresolved++; klog("w32: %s: unresolved import %s!%s", path_basename(b->p->path), dll, name); }
-        uintptr_t s = wow_bind(b->p, dll, name, m ? NULL : builtin_import(b->p, dll, name));
-        if (!m && !builtin_import(b->p, dll, name)) { b->unresolved++; klog("w32: %s: unresolved import %s!%s", path_basename(b->p->path), dll, name); }
+        uintptr_t s = wow_bind(b->p, dll, name, m ? NULL : builtin_import_raw(b->p, dll, name));
+        if (!m && !builtin_import_raw(b->p, dll, name)) { b->unresolved++; klog("w32: %s: unresolved import %s!%s", path_basename(b->p->path), dll, name); }
         return s;
     }
 #endif

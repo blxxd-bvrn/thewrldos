@@ -103,6 +103,7 @@ ISR_NOERR 128
 ; saved around them (FXSAVE needs a 16-byte aligned 512-byte area).
 extern isr_handler
 extern lx_return_check
+extern task_preempt_check
 isr_common:
     push rax
     push rcx
@@ -129,6 +130,7 @@ isr_common:
     mov rdi, rbp
     call lx_return_check                ; may preempt it or end it
 .to_kernel:
+    call task_preempt_check             ; timer time slice expired: schedule with IF=0
     FPU_RESTORE
     mov rsp, rbp
     pop r15

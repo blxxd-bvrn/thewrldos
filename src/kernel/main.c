@@ -228,5 +228,6 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     devmgr_boot_check();                             /* "Found New Hardware" replaces the welcome balloon when there is some */
     { extern void sched_logon(void); sched_logon(); }   /* the Startup folder and "At log on" tasks (run once the desktop is up) */
     shellmanager_start();                            /* shellmanager.exe: desktop, taskbar, sidebar and windows */
+    kernel_preempt_enable();                         /* boot is complete: allow timer-driven preemption */
     for (;;) task_sleep(10000);                      /* System task stays alive; the shell task runs the GUI */
 }

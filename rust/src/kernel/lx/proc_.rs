@@ -990,7 +990,10 @@ pub unsafe extern "C" fn lx_exception(r: *mut Regs, cr2: usize) -> CBool {
     let cr2 = cr2 as u64;
     if (*r).int_no == 14 {
         let user_addr = (USER_LO..USER_HI).contains(&cr2);
-        if user_addr && (*r).err_code & 1 == 0 && uvm_fault((*p).vm, cr2, (*r).err_code & 2 != 0) { return 1; }
+        /* non-present faults, and present write faults (clean file-backed private
+         * pages are mapped read-only until written); present read/exec faults
+         * still fall through to SIGSEGV. */
+        if user_addr && ((*r).err_code & 1 == 0 || (*r).err_code & 2 != 0) && uvm_fault((*p).vm, cr2, (*r).err_code & 2 != 0) { return 1; }
     }
     if (*r).cs & 3 == 0 { return 0; }                    /* a kernel bug: let the normal handler report it */
     const MAP: [(u64, c_int, &str); 8] = [(0, 8, "Floating point exception"), (6, 4, "Illegal instruction"), (13, 11, "Segmentation fault"),

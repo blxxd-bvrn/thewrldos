@@ -129,16 +129,27 @@ Already working, and not on the list below:
   maps one set of pages per file (`rust/src/kernel/lx/locks.rs`) that every process mapping it
   shares; they are written back to the file on `msync`, `munmap` and exit, and `read`/`write`
   of the file stay in step with them.
-- A fixed 8 MiB stack with no growth and no guard page.
-- No swap and no reclaim, and about 3.75 GB of RAM at most.
+- The stack has demand growth up to its rlimit with a guard page and stack-growth faults; the default rlimit is 8 MiB (hard growth cap 64 MiB).
+- **Swap and reclaim (new):** private Linux pages are reclaimed by a clock/A-bit scanner: clean file-backed pages are dropped and refaulted from the file, all-zero anonymous pages are dropped, and the rest are compressed by an LZ77 page codec into a zram-like in-RAM swap cache (256 MiB compressed budget). If a Linux swap partition is present (MBR type 0x82 or GPT Linux-swap GUID with a valid `SWAPSPACE2` header), pages are written to it as raw 4 KiB slots; probing never touches an unrecognised partition. `mlock`/`munlock`, `mincore`, `madvise` (`WILLNEED`, `DONTNEED`, `FREE`, `PAGEOUT`), swap fields in `sysinfo`, `/proc/meminfo` and `/proc/swaps` are wired up. Shared `MAP_SHARED`/shm objects are not swapped; `mlockall`/`munlockall` are accepted as no-ops; there is no swap *file* on the VFS (the VFS keeps whole files in RAM).
 
 ### 6. Kernel and scheduler
 
-- The kernel is cooperative, so one long system call (a disk poll, a TLS handshake, populating a
-  large mapping) stalls every thread. Only ring 3 is preemptive.
+- **Preemptive scheduler (new):** the 250 Hz timer charges a 10 ms time slice and sets a
+  reschedule flag; the flag is serviced at every interrupt and syscall return (with the full
+  trap/FPU frame on each task's kernel stack). Tasks have priorities 0–31 with priority-aware
+  round-robin rotation, plus per-task `preempt_count` critical sections. Linux ring-3 code is
+  timer-preempted; Win32 executables run in kernel mode and are preempted between built-in API
+  calls because every imported built-in API is bound through an executable thunk that holds
+  preemption off while the API body runs (see `src/kernel/apithunk.c` and
+  `src/arch/*/apithunk.asm`). GUI event handling, the in-memory VFS and the network stack also
+  run with preemption disabled around their mutable state. **Limits:** a single long Linux
+  system call, a long built-in Win32 API call, or a callback invoked from inside one still
+  does not get preempted; those sections are atomic by design. See [KERNEL.md](docs/KERNEL.md).
 - Kernel tasks run on one CPU: `sched_setaffinity` is a no-op and tasks do not migrate.
   Up to 128 logical processors (ACPI MADT, x2APIC) are used as parallel compute workers for
   3D, and `sched_getaffinity` / `/proc/cpuinfo` report the online processors.
+- `SIGSEGV` inside a signal handler on an overflowing alternate stack, OOM-killer selection
+  and full per-task priority syscalls (`getpriority`/`setpriority`) remain open.
 - `fcntl` record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW` and the OFD ones) and `flock` are real:
   conflicting locks are refused or waited for, and they go on close and exit as on Linux.
   `fsync` writes a file on C: through to the system disk. Deadlocks between two waiting

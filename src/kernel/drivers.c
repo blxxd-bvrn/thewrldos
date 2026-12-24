@@ -21,7 +21,11 @@ static void timer_irq(regs_t *r) {
     if (watchdog_hook && !(ticks & 63)) watchdog_hook(r, ticks);
     { extern void ps2_poll(void); ps2_poll(); }   /* every 4 ms, as the old 1 kHz / 4 counter did */
     if (idle) idle_ticks += TIMER_STEP_MS;
-    else { task_t *t = task_current(); if (t) t->cpu_ms += TIMER_STEP_MS; }
+    else {
+        task_t *t = task_current();
+        if (t) t->cpu_ms += TIMER_STEP_MS;
+        task_scheduler_tick();
+    }
 }
 void timer_init(void) {
     uint32_t div = 1193182 / TIMER_HZ;

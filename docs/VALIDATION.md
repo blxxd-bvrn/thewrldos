@@ -28,6 +28,8 @@ make check-intel check-modeset
 make check-nouveau check-gsp
 make check-shaders check-display check-composite check-animations
 make check-hid check-audio check-hda check-acpi check-wmm check-disk
+# on a host where the Rust test suite links:
+cargo test --manifest-path rust/Cargo.toml --release swap::
 ```
 
 `make check-intel` builds and runs the Intel/modeset/detect/Nouveau/GSP host

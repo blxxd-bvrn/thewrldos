@@ -69,6 +69,18 @@ pub struct Task {
     pub lx: *mut c_void,
     pub next: *mut Task,
     pub wait_chan: *mut c_void,
+    /* preemptive scheduler fields (src/include/kernel.h) */
+    pub slice_start: u32,
+    pub time_slice: u32,
+    pub priority: c_int,
+    pub base_priority: c_int,
+    pub preempt_count: c_int,
+    pub need_resched: c_int,
+    pub switches: u32,
+    pub preempts: u32,
+    pub cpu_wait_ms: u32,
+    pub flags: c_int,
+    pub api_ret_stack: [usize; 32],
 }
 
 /// smp_cpu_info_t (src/include/smp.h)
@@ -119,6 +131,8 @@ extern "C" {
     pub fn paging_kernel_root() -> usize;
     pub fn task_create(name: *const c_char, entry: unsafe extern "C" fn(*mut c_void), arg: *mut c_void, stack: u32) -> *mut Task;
     pub fn task_yield();
+    pub fn task_preempt_disable();
+    pub fn task_preempt_enable();
     pub fn task_sleep(ms: u32);
     pub fn task_sleep_event(ms: u32);
     pub fn task_wake_events();
@@ -169,6 +183,7 @@ pub const VMF_PRIVATE: c_int = 0;
 pub const VMF_SHARED: c_int = 1;
 pub const VMF_STACK: c_int = 2;
 pub const VMF_HEAP: c_int = 4;
+pub const VMF_LOCK: c_int = 8;                       /* mlock: keep resident, do not reclaim */
 
 pub const FD_FILE: c_int = 1;
 pub const FD_DIR: c_int = 2;
@@ -244,6 +259,7 @@ pub struct Uvm {
     pub brk_start: u64, pub brk: u64,
     pub stack_floor: u64,                           /* guard page below the grow-down stack; 0: none */
     pub pages: u32,                                 /* resident pages */
+    pub next: *mut Uvm,                             /* all address spaces, for page reclaim */
 }
 
 /// An open file description, shared by descriptors (dup, fork, SCM_RIGHTS).

@@ -92,9 +92,13 @@ unsafe fn free_deleted_tree(n: *mut Vnode) {
 }
 /// Linux open files and mappings keep an unlinked node alive, as they do on Unix.
 #[no_mangle]
-pub unsafe extern "C" fn vfs_node_ref(n: *mut Vnode) { if !n.is_null() { (*n).open_refs += 1; } }
+pub unsafe extern "C" fn vfs_node_ref(n: *mut Vnode) {
+    let _preempt = super::KernelPreemptGuard::new();
+    if !n.is_null() { (*n).open_refs += 1; }
+}
 #[no_mangle]
 pub unsafe extern "C" fn vfs_node_unref(n: *mut Vnode) {
+    let _preempt = super::KernelPreemptGuard::new();
     if n.is_null() || (*n).open_refs == 0 { return; }
     (*n).open_refs -= 1;
     free_deleted_tree(n);
@@ -113,6 +117,7 @@ unsafe fn pin_slot(n: *mut Vnode) -> Option<usize> {
 /// The node's contents, guaranteed not to change or be freed (NULL if it cannot be pinned).
 #[no_mangle]
 pub unsafe extern "C" fn vfs_pin(n: *mut Vnode) -> *const u8 {
+    let _preempt = super::KernelPreemptGuard::new();
     ensure_loaded(n);
     if n.is_null() || (*n).dir != 0 || (*n).data.is_null() { return core::ptr::null(); }
     if pin_slot(n).is_some() { return (*n).data; }
@@ -123,6 +128,7 @@ pub unsafe extern "C" fn vfs_pin(n: *mut Vnode) -> *const u8 {
 /// Before changing a node's buffer in place: a pinned buffer is replaced by a private copy.
 #[no_mangle]
 pub unsafe extern "C" fn vfs_unshare(n: *mut Vnode) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     let Some(i) = pin_slot(n) else { return 1 };
     let cap = (*n).cap.max((*n).size).max(1);
     let d = kmalloc(cap as usize) as *mut u8;
@@ -171,6 +177,7 @@ pub unsafe extern "C" fn vfs_ext(name: *const c_char) -> *const c_char {
 
 #[no_mangle]
 pub unsafe extern "C" fn vfs_new_node(parent: *mut Vnode, nm: *const c_char, dir: CBool) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
     let n = kzalloc(core::mem::size_of::<Vnode>()) as *mut Vnode;
     if n.is_null() { return n; }
     set_name(n, cstr(nm));
@@ -188,6 +195,7 @@ pub unsafe extern "C" fn vfs_new_node(parent: *mut Vnode, nm: *const c_char, dir
 
 #[no_mangle]
 pub unsafe extern "C" fn vfs_init() {
+    let _preempt = super::KernelPreemptGuard::new();
     let c = vfs_new_node(null_mut(), c"C:".as_ptr(), 1);
     (*c).drive = b'C' as c_int;
     DRIVES[2] = c;
@@ -216,6 +224,7 @@ pub unsafe extern "C" fn vfs_drive_kind(l: c_char) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_mount(root: *mut Vnode, label: *const c_char, kind: c_int) -> c_char {
+    let _preempt = super::KernelPreemptGuard::new();
     if root.is_null() { return 0; }
     for i in 3..26 {
         if DRIVES[i].is_null() {
@@ -234,6 +243,7 @@ pub unsafe extern "C" fn vfs_mount(root: *mut Vnode, label: *const c_char, kind:
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_unmount(l: c_char) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     let u = (l as u8).to_ascii_uppercase();
     if !(b'D'..=b'Z').contains(&u) || DRIVES[(u - b'A') as usize].is_null() { return 0; }
     let i = (u - b'A') as usize;
@@ -260,7 +270,10 @@ unsafe fn child_named(dir: *mut Vnode, nm: &[u8]) -> *mut Vnode {
     null_mut()
 }
 #[no_mangle]
-pub unsafe extern "C" fn vfs_lookup_child(dir: *mut Vnode, nm: *const c_char) -> *mut Vnode { child_named(dir, cstr(nm)) }
+pub unsafe extern "C" fn vfs_lookup_child(dir: *mut Vnode, nm: *const c_char) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
+    child_named(dir, cstr(nm))
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn path_normalize(p: *mut c_char) {
@@ -310,16 +323,21 @@ unsafe fn resolve(path: &[u8], cwd: Option<&[u8]>) -> *mut Vnode {
 /// Accepts C:\a\b, C:/a, /a/b (on the current drive), a\b (from `cwd`), "..", "." and "~".
 #[no_mangle]
 pub unsafe extern "C" fn vfs_resolve(path: *const c_char, cwd: *const c_char) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
     if path.is_null() { return null_mut(); }
     let n = resolve(cstr(path), (!cwd.is_null()).then(|| cstr(cwd)));
     ensure_loaded(n);
     n
 }
 #[no_mangle]
-pub unsafe extern "C" fn vfs_path(n: *mut Vnode, buf: *mut c_char, cap: c_int) { put_cbytes(buf, cap, &path_of(n)) }
+pub unsafe extern "C" fn vfs_path(n: *mut Vnode, buf: *mut c_char, cap: c_int) {
+    let _preempt = super::KernelPreemptGuard::new();
+    put_cbytes(buf, cap, &path_of(n))
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn vfs_create(path: *const c_char, cwd: *const c_char, dir: CBool) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
     if path.is_null() { return null_mut(); }
     let e = vfs_resolve(path, cwd);
     if !e.is_null() { return e; }
@@ -348,10 +366,14 @@ unsafe fn mkdir_p(path: &[u8]) -> *mut Vnode {
     cur
 }
 #[no_mangle]
-pub unsafe extern "C" fn vfs_mkdir_p(path: *const c_char) -> *mut Vnode { mkdir_p(cstr(path)) }
+pub unsafe extern "C" fn vfs_mkdir_p(path: *const c_char) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
+    mkdir_p(cstr(path))
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn vfs_write_node(n: *mut Vnode, data: *const c_void, len: u32) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     if n.is_null() || (*n).dir != 0 || (*n).readonly != 0 || (data.is_null() && len != 0) { return 0; }
     let src = if len == 0 { &[][..] } else { core::slice::from_raw_parts(data as *const u8, len as usize) };
     if !(*n).data.is_null() && (*n).size == len && core::slice::from_raw_parts((*n).data, len as usize) == src { return 1; }
@@ -372,6 +394,7 @@ pub unsafe extern "C" fn vfs_write_node(n: *mut Vnode, data: *const c_void, len:
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_append_node(n: *mut Vnode, data: *const c_void, len: u32) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     if n.is_null() || (*n).dir != 0 || (*n).readonly != 0 || (data.is_null() && len != 0) { return 0; }
     let Some(total) = (*n).size.checked_add(len) else { return 0 };
     if vfs_unshare(n) == 0 { return 0; }
@@ -391,12 +414,14 @@ pub unsafe extern "C" fn vfs_append_node(n: *mut Vnode, data: *const c_void, len
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_write_file(path: *const c_char, data: *const c_void, len: u32) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
     let n = vfs_create(path, core::ptr::null(), 0);
     if n.is_null() || (*n).dir != 0 { return null_mut(); }
     if vfs_write_node(n, data, len) != 0 { n } else { null_mut() }
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_read_file(path: *const c_char, size: *mut u32) -> *mut u8 {
+    let _preempt = super::KernelPreemptGuard::new();
     let n = vfs_resolve(path, core::ptr::null());
     if n.is_null() || (*n).dir != 0 { return null_mut(); }
     let sz = (*n).size as usize;
@@ -410,6 +435,7 @@ pub unsafe extern "C" fn vfs_read_file(path: *const c_char, size: *mut u32) -> *
 
 #[no_mangle]
 pub unsafe extern "C" fn vfs_delete(n: *mut Vnode) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     if n.is_null() || (*n).parent.is_null() || (*n).readonly != 0 || (*(*n).parent).readonly != 0 { return 0; }
     hook(VH_DELETE, n, core::ptr::null());
     unlink_node(n);
@@ -421,6 +447,7 @@ pub unsafe extern "C" fn vfs_delete(n: *mut Vnode) -> CBool {
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_rename(n: *mut Vnode, nn: *const c_char) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     let new = cstr(nn);
     if n.is_null() || (*n).parent.is_null() || (*n).readonly != 0 || new.is_empty() { return 0; }
     if !child_named((*n).parent, new).is_null() && !name(n).eq_ignore_ascii_case(new) { return 0; }
@@ -432,6 +459,7 @@ pub unsafe extern "C" fn vfs_rename(n: *mut Vnode, nn: *const c_char) -> CBool {
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_move(n: *mut Vnode, nd: *mut Vnode) -> CBool {
+    let _preempt = super::KernelPreemptGuard::new();
     if n.is_null() || nd.is_null() || (*n).parent.is_null() || (*nd).dir == 0 || (*nd).readonly != 0 || (*n).readonly != 0 { return 0; }
     if is_within(nd, n) { return 0; }
     let old = cvec(&vp::lcpy(&path_of(n), 512));
@@ -445,6 +473,7 @@ pub unsafe extern "C" fn vfs_move(n: *mut Vnode, nd: *mut Vnode) -> CBool {
 }
 #[no_mangle]
 pub unsafe extern "C" fn vfs_copy(n: *mut Vnode, dd: *mut Vnode, newname: *const c_char) -> *mut Vnode {
+    let _preempt = super::KernelPreemptGuard::new();
     if n.is_null() || dd.is_null() || (*dd).dir == 0 || (*dd).readonly != 0 || ((*n).dir != 0 && is_within(dd, n)) { return null_mut(); }
     // (source, folder to copy it into, name) in the C version's order: each node, then its
     // contents, then its next sibling
@@ -464,12 +493,19 @@ pub unsafe extern "C" fn vfs_copy(n: *mut Vnode, dd: *mut Vnode, newname: *const
     top
 }
 #[no_mangle]
-pub unsafe extern "C" fn vfs_count_children(d: *mut Vnode) -> c_int { kids(d).len() as c_int }
+pub unsafe extern "C" fn vfs_count_children(d: *mut Vnode) -> c_int {
+    let _preempt = super::KernelPreemptGuard::new();
+    kids(d).len() as c_int
+}
 #[no_mangle]
-pub unsafe extern "C" fn vfs_tree_size(n: *mut Vnode) -> u32 { subtree(n).iter().fold(0u32, |s, &c| s.wrapping_add((*c).size)) }
+pub unsafe extern "C" fn vfs_tree_size(n: *mut Vnode) -> u32 {
+    let _preempt = super::KernelPreemptGuard::new();
+    subtree(n).iter().fold(0u32, |s, &c| s.wrapping_add((*c).size))
+}
 /// Folders first, then by name.
 #[no_mangle]
 pub unsafe extern "C" fn vfs_sort_children(d: *mut Vnode) {
+    let _preempt = super::KernelPreemptGuard::new();
     if d.is_null() { return; }
     let k = kids(d);
     let items: Vec<(bool, &[u8])> = k.iter().map(|&c| ((*c).dir != 0, name(c))).collect();
@@ -484,6 +520,7 @@ pub unsafe extern "C" fn vfs_sort_children(d: *mut Vnode) {
 /// unpack it.
 #[no_mangle]
 pub unsafe extern "C" fn tar_extract(data: *const u8, size: u32, dest: *mut Vnode) {
+    let _preempt = super::KernelPreemptGuard::new();
     let entries = if data.is_null() || size == 0 { Vec::new() } else { vp::tar_entries(core::slice::from_raw_parts(data, size as usize)) };
     let destpath = vp::lcpy(&path_of(dest), 256);
     let mut files: c_int = 0;

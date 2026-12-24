@@ -15,6 +15,8 @@
 //! /dev/shm name holds a reference, and the pages are freed with the last one.
 
 use super::*;
+use crate::swap::SwapCache;
+use alloc::vec::Vec;
 use core::ptr::{self, null_mut};
 
 /* ---------------- physical pages ---------------- */
@@ -53,8 +55,26 @@ unsafe fn pmm_grow() -> bool {
     add_pages(c, bytes);
     true
 }
+const RECLAIM_WATERMARK: u32 = 256;
+/// A 4 KiB page from the pool, reclaiming swapped-out/idle process pages when
+/// the free pool runs low. Reclaim is guarded against recursion by RECLAIMING.
 pub unsafe fn pmm_alloc_raw() -> *mut u8 {
-    if !pmm_grow() { return null_mut(); }
+    let pressure = FREE_LIST.is_null() || TOTAL.saturating_sub(USED) < RECLAIM_WATERMARK;
+    if pressure && !RECLAIMING {
+        let mut freed = mem_reclaim(32);
+        if freed == 0 && FREE_LIST.is_null() {
+            /* the first pass only cleared accessed bits; a second pass can now
+             * swap/drop the pages whose A bit is clear */
+            freed = mem_reclaim(32);
+        }
+        let _ = freed;
+    }
+    if FREE_LIST.is_null() {
+        if !pmm_grow() {
+            if !RECLAIMING { let _ = mem_reclaim(64); }
+            if FREE_LIST.is_null() && !pmm_grow() { return null_mut(); }
+        }
+    }
     let p = FREE_LIST;
     FREE_LIST = (*p).next;
     USED += 1;
@@ -100,6 +120,12 @@ extern "C" {
     fn mm_used() -> u64;
     fn vfs_node_ref(n: *mut Vnode);
     fn vfs_node_unref(n: *mut Vnode);
+    /* Optional raw disk swap (src/kernel/swapdisk.c); present() is 0 if absent. */
+    fn swapdisk_present() -> c_int;
+    fn swapdisk_total_pages() -> u64;
+    fn swapdisk_read_page(idx: u64, buf: *mut c_void) -> c_int;
+    fn swapdisk_write_page(idx: u64, buf: *const c_void) -> c_int;
+    fn swapdisk_name() -> *const c_char;
 }
 /// The computer's memory as Linux programs see it (sysinfo, /proc/meminfo): its real size, and
 /// what the kernel heap and the programs' pages leave free. (It said 256 MB whatever the
@@ -221,10 +247,142 @@ pub unsafe fn shm_unlink_name(name: &[u8]) -> i64 {
 const PTE_P: u64 = 0x001;
 const PTE_W: u64 = 0x002;
 const PTE_U: u64 = 0x004;
+const PTE_A: u64 = 0x020;                            /* accessed: reclaim gives pages a second chance */
+const PTE_D: u64 = 0x040;                            /* dirty: clean file-backed private pages are dropped, not swapped */
 const PTE_NX: u64 = 1 << 63;
 const PTE_SHARED: u64 = 1 << 9;                      /* software bit: a shared object's page, not ours to free */
+const PTE_SWAP: u64 = 1 << 10;                       /* non-present: low bits hold a swap slot (bits 12.. are the slot) */
+const PTE_DISK: u64 = 1 << 11;                       /* swap entry lives on the raw disk swap, not compressed RAM */
 pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 #[inline] fn addr(e: u64) -> u64 { e & ADDR_MASK }
+
+/* ---------------- compressed/disk swap ---------------- */
+
+const SWAP_PAGE: usize = 4096;
+static mut SWAP_CACHE: SwapCache = SwapCache::new();
+static mut SWAP_DISK_NEXT: u64 = 0;
+static mut SWAP_DISK_FREE: Vec<u32> = Vec::new();
+static mut SWAP_DISK_OUT: u64 = 0;
+static mut ALL_VMS: *mut Uvm = null_mut();
+static mut RECLAIMING: bool = false;
+const RECLAIM_SCAN_WORK: usize = 200_000;
+
+#[inline] fn pte_swap_slot(e: u64) -> u32 { (addr(e) >> 12) as u32 }
+
+/// Hand a page to swap storage: raw disk if present (and a slot is free),
+/// otherwise the compressed RAM cache. Returns `(slot, is_disk)`.
+unsafe fn swap_out(page: *mut u8) -> Option<(u32, bool)> {
+    if page.is_null() { return None; }
+    if swapdisk_present() != 0 && SWAP_DISK_NEXT < u32::MAX as u64 {
+        let total = swapdisk_total_pages();
+        let mut disk_slot: Option<u32> = None;
+        if let Some(s) = SWAP_DISK_FREE.pop() {
+            disk_slot = Some(s);
+        } else if SWAP_DISK_NEXT < total {
+            disk_slot = Some(SWAP_DISK_NEXT as u32);
+            SWAP_DISK_NEXT += 1;
+        }
+        if let Some(slot) = disk_slot {
+            if swapdisk_write_page(slot as u64, page as *const c_void) != 0 {
+                SWAP_DISK_OUT = SWAP_DISK_OUT.saturating_add(1);
+                return Some((slot, true));
+            }
+            /* write failed: give the slot back and fall back to compressed swap */
+            SWAP_DISK_FREE.push(slot);
+        }
+    }
+    let slice = core::slice::from_raw_parts(page, SWAP_PAGE);
+    SWAP_CACHE.store(slice).map(|s| (s, false))
+}
+
+/// Read a swap entry back into a fresh physical page and install it in `pte`.
+/// On failure the swap entry is left intact so the caller can retry/fault.
+unsafe fn swap_in(vm: *mut Uvm, va: u64, pte: *mut u64, vma: *mut Vma) -> bool {
+    let entry = *pte;
+    if entry & PTE_P != 0 || entry & PTE_SWAP == 0 { return false; }
+    let disk = entry & PTE_DISK != 0;
+    let slot = pte_swap_slot(entry);
+    let pg = pmm_alloc_raw();
+    if pg.is_null() { return false; }
+    let ok = if disk {
+        if swapdisk_present() == 0 || swapdisk_read_page(slot as u64, pg as *mut c_void) == 0 {
+            false
+        } else {
+            /* the disk slot is no longer referenced once the PTE becomes present */
+            SWAP_DISK_FREE.push(slot);
+            true
+        }
+    } else {
+        let out = core::slice::from_raw_parts_mut(pg, SWAP_PAGE);
+        let ok = SWAP_CACHE.load(slot, out);
+        if ok { SWAP_CACHE.free(slot); }
+        ok
+    };
+    if !ok {
+        pmm_free(pg);
+        return false;
+    }
+    let mut flags = pte_flags((*vma).prot);
+    if !(*vma).fdata.is_null() && (*vma).shm.is_null() && (*vma).flags & VMF_SHARED == 0 {
+        flags |= PTE_D;                               /* file-backed private pages swapped out were dirty */
+    }
+    *pte = pg as u64 | flags;
+    (*vm).pages += 1;
+    invlpg(va);
+    true
+}
+
+/// Release the storage held by a non-present swap PTE.
+unsafe fn swap_free_entry(entry: u64) {
+    if entry & PTE_P != 0 || entry & PTE_SWAP == 0 { return; }
+    let slot = pte_swap_slot(entry);
+    if entry & PTE_DISK != 0 {
+        SWAP_DISK_FREE.push(slot);
+    } else {
+        SWAP_CACHE.free(slot);
+    }
+}
+
+/// Compressed swap bytes: `(total_bytes, used_bytes)`.
+pub fn swap_compressed_stats() -> (u64, u64) {
+    unsafe {
+        let (total, used) = SWAP_CACHE.stats();
+        (total as u64, used as u64)
+    }
+}
+
+/// Raw disk swap if present: `(name, total_bytes, used_bytes)`.
+pub fn swap_disk_info() -> Option<(&'static [u8], u64, u64)> {
+    unsafe {
+        if swapdisk_present() == 0 { return None; }
+        let total = swapdisk_total_pages().saturating_mul(SWAP_PAGE as u64);
+        if total == 0 { return None; }
+        let allocated = SWAP_DISK_NEXT.saturating_sub(SWAP_DISK_FREE.len() as u64);
+        let used = allocated.saturating_mul(SWAP_PAGE as u64).min(total);
+        let name = swapdisk_name();
+        let nm: &'static [u8] = if name.is_null() { b"/dev/swap" } else { cbytes(name as *const u8) };
+        let nm = if nm.is_empty() { b"/dev/swap" as &'static [u8] } else { nm };
+        Some((nm, total, used))
+    }
+}
+
+/// Swap accounting: `(total_bytes, free_bytes, used_bytes, pages_out)`.
+/// Includes compressed RAM swap and optional disk swap.
+pub fn swap_stats() -> (u64, u64, u64, u64) {
+    let (ctotal, cused) = swap_compressed_stats();
+    let (mut total, mut used, mut free) = (ctotal, cused, ctotal.saturating_sub(cused));
+    let mut pages_out = unsafe { SWAP_CACHE.pages_out };
+    if let Some((_, dt, du)) = swap_disk_info() {
+        total = total.saturating_add(dt);
+        used = used.saturating_add(du);
+        free = free.saturating_add(dt.saturating_sub(du));
+        pages_out = pages_out.saturating_add(unsafe { SWAP_DISK_OUT });
+    }
+    (total, free, used, pages_out)
+}
+
+/// Bytes currently held in swap (compressed + disk).
+pub fn swap_used_bytes() -> u64 { swap_stats().2 }
 
 pub unsafe fn uvm_new() -> *mut Uvm {
     let vm = znew::<Uvm>();
@@ -232,6 +390,8 @@ pub unsafe fn uvm_new() -> *mut Uvm {
     (*vm).pml4 = pte_page() as *mut u64;
     if (*vm).pml4.is_null() { zfree(vm); return null_mut(); }
     *(*vm).pml4 = boot_pml4[0];                      /* the kernel's 0..512 GiB (identity map of the low 4 GiB) */
+    (*vm).next = ALL_VMS;
+    ALL_VMS = vm;
     vm
 }
 pub unsafe fn uvm_cr3(vm: *mut Uvm) -> usize { (*vm).pml4 as usize }
@@ -284,6 +444,13 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
         while va < (*v).end {
             let sp = pte_of(src, va, false);
             if sp.is_null() { va = (va | 0x1F_FFFF) + PAGE; continue; }   /* no page table: skip its 2 MiB */
+            if *sp & PTE_P == 0 {
+                if *sp & PTE_SWAP != 0 {
+                    /* bring the source page back first: swap slots have single ownership */
+                    let sv = uvm_find(src, va);
+                    if sv.is_null() || !swap_in(src, va, sp, sv) { uvm_free(dst); return null_mut(); }
+                } else { va += PAGE; continue; }
+            }
             if *sp & PTE_P == 0 { va += PAGE; continue; }
             if *sp & PTE_SHARED != 0 {                                   /* MAP_SHARED: the same page */
                 let dp = pte_of(dst, va, true);
@@ -296,8 +463,22 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
             if dp.is_null() { uvm_free(dst); return null_mut(); }
             let pg = pmm_alloc_raw();
             if pg.is_null() { uvm_free(dst); return null_mut(); }
-            ptr::copy_nonoverlapping(addr(*sp) as *const u8, pg, PAGE as usize);
-            *dp = pg as u64 | (*sp & !ADDR_MASK);
+            /* pmm_alloc_raw may have reclaimed the source page we were about to
+             * copy; bring it back before reading its physical address. */
+            if *sp & PTE_P == 0 {
+                if *sp & PTE_SWAP != 0 {
+                    let sv = uvm_find(src, va);
+                    if sv.is_null() || !swap_in(src, va, sp, sv) {
+                        pmm_free(pg); uvm_free(dst); return null_mut();
+                    }
+                } else if !uvm_fault(src, va, false) {
+                    pmm_free(pg); uvm_free(dst); return null_mut();
+                }
+            }
+            let cur = *sp;
+            if cur & PTE_P == 0 { pmm_free(pg); uvm_free(dst); return null_mut(); }
+            ptr::copy_nonoverlapping(addr(cur) as *const u8, pg, PAGE as usize);
+            *dp = pg as u64 | (cur & !ADDR_MASK);
             (*dst).pages += 1;
             /* the kernel is not preempted: a big process (a web browser holds hundreds of
              * megabytes) would otherwise stop the desktop for the whole copy */
@@ -309,7 +490,7 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
     dst
 }
 fn pte_flags(prot: c_int) -> u64 {
-    let mut f = PTE_P | PTE_U;
+    let mut f = PTE_P | PTE_U | PTE_A;
     if prot & VM_WRITE != 0 { f |= PTE_W; }
     if prot & VM_EXEC == 0 { f |= PTE_NX; }
     f
@@ -319,8 +500,13 @@ unsafe fn free_range_pages(vm: *mut Uvm, start: u64, end: u64) {
     while va < end {
         let pte = pte_of(vm, va, false);
         if pte.is_null() { va = (va | 0x1F_FFFF).wrapping_add(PAGE); continue; }   /* no page table: skip its 2 MiB */
-        if *pte & PTE_P != 0 {
-            if *pte & PTE_SHARED == 0 { pmm_free(addr(*pte) as *mut u8); (*vm).pages = (*vm).pages.wrapping_sub(1); }
+        let e = *pte;
+        if e & PTE_P != 0 {
+            if e & PTE_SHARED == 0 { pmm_free(addr(e) as *mut u8); (*vm).pages = (*vm).pages.wrapping_sub(1); }
+            *pte = 0;
+            invlpg(va);
+        } else if e & PTE_SWAP != 0 {
+            swap_free_entry(e);
             *pte = 0;
             invlpg(va);
         }
@@ -330,7 +516,10 @@ unsafe fn free_range_pages(vm: *mut Uvm, start: u64, end: u64) {
 unsafe fn free_tables(t: *mut u64, level: i32) {
     for i in 0..512 {
         let e = *t.add(i);
-        if e & PTE_P == 0 { continue; }
+        if e & PTE_P == 0 {
+            if level == 1 && e & PTE_SWAP != 0 { swap_free_entry(e); }
+            continue;
+        }
         if level > 1 { free_tables(addr(e) as *mut u64, level - 1); }
         else if e & PTE_SHARED == 0 { pmm_free(addr(e) as *mut u8); }
     }
@@ -339,6 +528,12 @@ unsafe fn free_tables(t: *mut u64, level: i32) {
 }
 pub unsafe fn uvm_free(vm: *mut Uvm) {
     if vm.is_null() { return; }
+    /* unlink from the all-address-spaces list used by page reclaim */
+    let mut pp: *mut *mut Uvm = ptr::addr_of_mut!(ALL_VMS);
+    while !(*pp).is_null() {
+        if *pp == vm { *pp = (*vm).next; (*vm).next = null_mut(); break; }
+        pp = ptr::addr_of_mut!((**pp).next);
+    }
     for i in 1..256 { let e = *(*vm).pml4.add(i); if e & PTE_P != 0 { free_tables(addr(e) as *mut u64, 3); } }
     super::kfree_aligned((*vm).pml4 as *mut c_void);
     while !(*vm).vmas.is_null() {
@@ -468,11 +663,24 @@ pub unsafe fn uvm_protect(vm: *mut Uvm, start: u64, len: u64, prot: c_int) -> i6
             if (*v).start < start { split_vma(v, start); v = (*v).next; continue; }
             if (*v).end > end { split_vma(v, end); }
             (*v).prot = prot;
+            let file_private = !(*v).fdata.is_null() && (*v).shm.is_null() && (*v).flags & VMF_SHARED == 0;
             let mut va = (*v).start;
             while va < (*v).end {
                 let pte = pte_of(vm, va, false);
                 if pte.is_null() { va = (va | 0x1F_FFFF).wrapping_add(PAGE); continue; }
-                if *pte & PTE_P != 0 { *pte = addr(*pte) | pte_flags(prot) | (*pte & PTE_SHARED); invlpg(va); }
+                if *pte & PTE_P != 0 {
+                    let old = *pte;
+                    let dirty = old & PTE_D != 0;
+                    let mut f = pte_flags(prot);
+                    if dirty { f |= PTE_D; }
+                    f |= old & PTE_SHARED;
+                    /* a clean file-backed private page stays read-only until written,
+                     * so the first write fault marks it dirty */
+                    if file_private && !dirty { f &= !PTE_W; }
+                    *pte = addr(old) | f;
+                    invlpg(va);
+                }
+                /* non-present swap entries keep their slot/flags until swapped in */
                 va += PAGE;
             }
         }
@@ -512,21 +720,45 @@ pub unsafe fn uvm_fault(vm: *mut Uvm, a: u64, write: bool) -> bool {
     let va = a & !(PAGE - 1);
     let pte = pte_of(vm, va, true);
     if pte.is_null() { return false; }
-    if *pte & PTE_P != 0 { return !write || *pte & PTE_W != 0; }   /* another thread got there first */
+    if *pte & PTE_P != 0 {
+        /* another thread got there first, or a write fault on a clean/write-protected page */
+        if write && *pte & PTE_W == 0 {
+            let old = *pte;
+            let mut f = pte_flags((*v).prot);
+            f |= PTE_D | (old & PTE_SHARED);
+            *pte = addr(old) | f;
+            invlpg(va);
+            return true;
+        }
+        return !write || *pte & PTE_W != 0;
+    }
+    if *pte & PTE_SWAP != 0 {
+        if !swap_in(vm, va, pte, v) { return false; }
+        if write { *pte |= PTE_D; }
+        return true;
+    }
     if !(*v).shm.is_null() {
         let idx = ((*v).foff.wrapping_add(va - (*v).start)) / PAGE;
         if idx.wrapping_mul(PAGE) >= palign((*(*v).shm).size) { return false; }   /* past the object's end (SIGBUS on Linux) */
         let sp = shm_page((*v).shm, idx, true);
         if sp.is_null() { lxlog!("linux: out of memory for a shared page"); return false; }
-        if (*v).flags & VMF_SHARED != 0 { *pte = sp as u64 | pte_flags((*v).prot) | PTE_SHARED; return true; }
+        if (*v).flags & VMF_SHARED != 0 {
+            let mut f = pte_flags((*v).prot) | PTE_SHARED;
+            if write { f |= PTE_D; }
+            *pte = sp as u64 | f;
+            return true;
+        }
         let pg = pmm_alloc_raw();                                  /* MAP_PRIVATE of a shared object: a full copy */
         if pg.is_null() { return false; }
         ptr::copy_nonoverlapping(sp, pg, PAGE as usize);
-        *pte = pg as u64 | pte_flags((*v).prot);
+        let mut f = pte_flags((*v).prot);
+        if write { f |= PTE_D; }
+        *pte = pg as u64 | f;
         (*vm).pages += 1;
         return true;
     }
     let file_backed = !(*v).fdata.is_null();
+    let file_private = file_backed && (*v).flags & VMF_SHARED == 0;
     let pg = if file_backed { pmm_alloc_raw() } else { pmm_alloc() };
     if pg.is_null() { lxlog!("linux: out of memory for a page at {:x}", va); return false; }
     if file_backed {
@@ -539,24 +771,45 @@ pub unsafe fn uvm_fault(vm: *mut Uvm, a: u64, write: bool) -> bool {
             ptr::write_bytes(pg, 0, PAGE as usize);
         }
     }
-    *pte = pg as u64 | pte_flags((*v).prot);
+    let mut f = pte_flags((*v).prot);
+    if file_private {
+        if write {
+            f |= PTE_D;
+        } else {
+            f &= !PTE_W;                                           /* map clean; the first write faults to mark it dirty */
+        }
+    } else if write {
+        f |= PTE_D;
+    }
+    *pte = pg as u64 | f;
     (*vm).pages += 1;
     true
 }
-/// MADV_DONTNEED: the resident pages of [start, end) in mappings without file data go, so
-/// they read as zeros on the next touch. The C code looked every page up on its own; a
-/// browser drops 64 GiB reservations this way, so only the mappings that overlap the range
-/// are visited, and 2 MiB is skipped where there is no page table. The same pages go.
+/// MADV_DONTNEED: drop private resident (and swapped) pages of [start, end) so anon pages
+/// read as zero and file/private-shm pages reload their backing contents on the next touch.
+/// Shared pages (PTE_SHARED) are left alone.
 pub unsafe fn uvm_dontneed(vm: *mut Uvm, start: u64, end: u64) {
     let mut v = (*vm).vmas;
     while !v.is_null() {
-        if (*v).start < end && (*v).end > start && (*v).fdata.is_null() {
-            let mut va = (*v).start.max(start);
+        if (*v).start < end && (*v).end > start {
+            let mut va = (*v).start.max(start) & !(PAGE - 1);
             let stop = (*v).end.min(end);
             while va < stop {
                 let pte = pte_of(vm, va, false);
-                if pte.is_null() { va = (va | 0x1F_FFFF).wrapping_add(1); continue; }   /* no page table: its 2 MiB */
-                if *pte & PTE_P != 0 { pmm_free(addr(*pte) as *mut u8); *pte = 0; (*vm).pages = (*vm).pages.wrapping_sub(1); invlpg(va); }
+                if pte.is_null() { va = (va | 0x1F_FFFF).wrapping_add(PAGE); continue; }   /* no page table: its 2 MiB */
+                let e = *pte;
+                if e & PTE_P != 0 {
+                    if e & PTE_SHARED == 0 {
+                        pmm_free(addr(e) as *mut u8);
+                        *pte = 0;
+                        (*vm).pages = (*vm).pages.saturating_sub(1);
+                        invlpg(va);
+                    }
+                } else if e & PTE_SWAP != 0 {
+                    swap_free_entry(e);
+                    *pte = 0;
+                    invlpg(va);
+                }
                 va += PAGE;
             }
         }
@@ -567,13 +820,140 @@ pub unsafe fn uvm_dontneed(vm: *mut Uvm, start: u64, end: u64) {
 pub unsafe fn uvm_poke32(vm: *mut Uvm, va: u64, val: u32) -> bool {
     if va & (PAGE - 1) > PAGE - 4 { return false; }
     let mut e = pte_of(vm, va & !(PAGE - 1), false);
-    if e.is_null() || *e & PTE_P == 0 {
+    if e.is_null() || *e & PTE_P == 0 || *e & PTE_W == 0 {
         if !uvm_fault(vm, va, true) { return false; }
         e = pte_of(vm, va & !(PAGE - 1), false);
     }
     if e.is_null() || *e & PTE_P == 0 { return false; }
     ptr::write_volatile((addr(*e) + (va & (PAGE - 1))) as *mut u32, val);
     true
+}
+/// Fault in [a, a+len) ahead of a copy: pages may be missing or swapped out, and a clean
+/// file-backed private page must see a write fault before with_vm copies into it.
+pub unsafe fn uvm_touch(vm: *mut Uvm, a: u64, len: u64, write: bool) -> bool {
+    if len == 0 { return true; }
+    if a < USER_LO || a.wrapping_add(len) > USER_HI || a.wrapping_add(len) < a { return false; }
+    let mut va = a & !(PAGE - 1);
+    let end = palign(a.wrapping_add(len));
+    while va < end {
+        let pte = pte_of(vm, va, false);
+        let need = if pte.is_null() {
+            true
+        } else {
+            let e = *pte;
+            e & PTE_P == 0 || (write && e & PTE_W == 0)
+        };
+        if need && !uvm_fault(vm, va, write) { return false; }
+        va += PAGE;
+    }
+    true
+}
+
+/* ---------------- page reclaim ---------------- */
+
+unsafe fn page_is_zero(p: *const u8) -> bool {
+    let mut i = 0usize;
+    while i < SWAP_PAGE {
+        if ptr::read_unaligned(p.add(i) as *const u64) != 0 { return false; }
+        i += 8;
+    }
+    true
+}
+
+/// Try to reclaim one private PTE: clock (clear A) on first look, drop clean
+/// file-backed pages or all-zero anonymous pages, else swap it out.
+unsafe fn reclaim_pte(vm: *mut Uvm, v: *mut Vma, pte: *mut u64, va: u64, force: bool) -> bool {
+    let e = *pte;
+    if e & PTE_P == 0 || e & PTE_SHARED != 0 { return false; }
+    if !force && e & PTE_A != 0 {
+        *pte = e & !PTE_A;
+        invlpg(va);
+        return false;
+    }
+    let file_private = !(*v).fdata.is_null() && (*v).shm.is_null() && (*v).flags & VMF_SHARED == 0;
+    if file_private && e & PTE_D == 0 {
+        pmm_free(addr(e) as *mut u8);
+        *pte = 0;
+        invlpg(va);
+        (*vm).pages = (*vm).pages.saturating_sub(1);
+        return true;
+    }
+    let pg = addr(e) as *mut u8;
+    /* Only anonymous pages can be dropped when all zero: a file-backed private
+     * page reloads the file on the next fault, not zeros. */
+    if (*v).fdata.is_null() && page_is_zero(pg) {
+        pmm_free(pg);
+        *pte = 0;
+        invlpg(va);
+        (*vm).pages = (*vm).pages.saturating_sub(1);
+        return true;
+    }
+    if let Some((slot, disk)) = swap_out(pg) {
+        let mut entry = ((slot as u64) << 12) | PTE_SWAP;
+        if disk { entry |= PTE_DISK; }
+        *pte = entry;
+        invlpg(va);
+        pmm_free(pg);
+        (*vm).pages = (*vm).pages.saturating_sub(1);
+        return true;
+    }
+    false
+}
+
+unsafe fn reclaim_vma(vm: *mut Uvm, v: *mut Vma, start: u64, end: u64, target: usize,
+                      work: &mut usize, force: bool) -> usize {
+    if (*v).prot == 0 || (*v).flags & VMF_LOCK != 0 || !(*v).shm.is_null() { return 0; }
+    let mut freed = 0usize;
+    let mut va = start.max((*v).start) & !(PAGE - 1);
+    let stop = end.min((*v).end);
+    while va < stop && freed < target && *work < RECLAIM_SCAN_WORK {
+        *work += 1;
+        let pte = pte_of(vm, va, false);
+        if pte.is_null() { va = (va | 0x1F_FFFF).wrapping_add(PAGE); continue; }
+        if reclaim_pte(vm, v, pte, va, force) { freed += 1; }
+        va += PAGE;
+    }
+    freed
+}
+
+/// Reclaim up to `target_pages` resident process pages into compressed/disk swap
+/// (or drop clean/zero pages). Returns the number of pages freed.
+pub unsafe fn mem_reclaim(target_pages: usize) -> usize {
+    if RECLAIMING || target_pages == 0 { return 0; }
+    RECLAIMING = true;
+    let mut freed = 0usize;
+    let mut work = 0usize;
+    let mut vm = ALL_VMS;
+    while !vm.is_null() && freed < target_pages && work < RECLAIM_SCAN_WORK {
+        let mut v = (*vm).vmas;
+        while !v.is_null() && freed < target_pages && work < RECLAIM_SCAN_WORK {
+            let need = target_pages - freed;
+            freed += reclaim_vma(vm, v, (*v).start, (*v).end, need, &mut work, false);
+            v = (*v).next;
+        }
+        vm = (*vm).next;
+    }
+    RECLAIMING = false;
+    freed
+}
+
+/// MADV_PAGEOUT: reclaim pages in one address space's [start, end) now,
+/// ignoring the accessed bit (the caller explicitly asked for them out).
+pub unsafe fn uvm_reclaim_range(vm: *mut Uvm, start: u64, end: u64) -> usize {
+    if RECLAIMING || vm.is_null() || end <= start { return 0; }
+    RECLAIMING = true;
+    let mut freed = 0usize;
+    let mut work = 0usize;
+    let mut v = (*vm).vmas;
+    while !v.is_null() && work < RECLAIM_SCAN_WORK {
+        if (*v).start < end && (*v).end > start {
+            freed += reclaim_vma(vm, v, start.max((*v).start), end.min((*v).end),
+                                 usize::MAX, &mut work, true);
+        }
+        v = (*v).next;
+    }
+    RECLAIMING = false;
+    freed
 }
 /// Covered by mappings that allow it.
 pub unsafe fn uvm_check(vm: *mut Uvm, mut a: u64, len: u64, write: bool) -> bool {
@@ -607,15 +987,31 @@ unsafe fn with_vm<F: FnOnce()>(vm: *mut Uvm, f: F) {
     if old != want { set_cr3(old); }
     irq_restore(flags);
 }
-/// Copy in from user memory.
+/// Copy in from user memory. Each page is faulted in immediately before it is
+/// copied, so a reclaim triggered while faulting a later page cannot swap out
+/// a page we are about to touch under with_vm.
 pub unsafe fn uin<T>(vm: *mut Uvm, dst: *mut T, src: u64, n: u64) -> bool {
     if !uvm_check(vm, src, n, false) { return false; }
-    with_vm(vm, || ptr::copy(src as *const u8, dst as *mut u8, n as usize));
+    let mut done = 0u64;
+    while done < n {
+        let at = src.wrapping_add(done);
+        let k = (n - done).min(PAGE - (at & (PAGE - 1)));
+        if !uvm_touch(vm, at, k, false) { return false; }
+        with_vm(vm, || ptr::copy(at as *const u8, (dst as *mut u8).add(done as usize), k as usize));
+        done += k;
+    }
     true
 }
 pub unsafe fn uout<T>(vm: *mut Uvm, dst: u64, src: *const T, n: u64) -> bool {
     if !uvm_check(vm, dst, n, true) { return false; }
-    with_vm(vm, || ptr::copy(src as *const u8, dst as *mut u8, n as usize));
+    let mut done = 0u64;
+    while done < n {
+        let at = dst.wrapping_add(done);
+        let k = (n - done).min(PAGE - (at & (PAGE - 1)));
+        if !uvm_touch(vm, at, k, true) { return false; }
+        with_vm(vm, || ptr::copy((src as *const u8).add(done as usize), at as *mut u8, k as usize));
+        done += k;
+    }
     true
 }
 /// A value from user memory.

@@ -258,6 +258,7 @@ static char klog_buf[KLOG_SIZE];
 static uint32_t klog_len;
 void (*klog_hook)(const char *line) = 0;
 void klog(const char *fmt, ...) {
+    uintptr_t f = irq_save();
     char line[256];
     va_list ap; va_start(ap, fmt);
     uint32_t t = timer_ticks();
@@ -271,6 +272,7 @@ void klog(const char *fmt, ...) {
     memcpy(klog_buf + klog_len, line, l + 1);
     klog_len += l;
     if (klog_hook) klog_hook(line);
+    irq_restore(f);
 }
 const char *klog_buffer(void) { return klog_buf; }
 

@@ -217,6 +217,69 @@ unsafe fn sys_mmap(p: *mut LxProc, a: u64, len: u64, prot: u64, flags: u64, fd: 
     }
     uvm_map(vm, a, len, prot_of(prot), if flags & MAP_SHARED != 0 { VMF_SHARED } else { VMF_PRIVATE }, fixed, data, size, off, node)
 }
+unsafe fn sys_mincore(vm: *mut Uvm, addr: u64, len: u64, vec: u64) -> i64 {
+    if addr & (PAGE - 1) != 0 { return -EINVAL; }
+    if len == 0 { return 0; }
+    if addr < USER_LO || addr >= USER_HI || addr.wrapping_add(len) > USER_HI || addr.wrapping_add(len) < addr { return -ENOMEM; }
+    let npages = palign(len) / PAGE;
+    let mut p = addr;
+    let mut i = 0u64;
+    while i < npages {
+        let v = uvm_find(vm, p);
+        if v.is_null() { return -ENOMEM; }
+        let res: u8 = if !pte_lookup(vm, p).is_null() { 1 } else { 0 };
+        if !uput(vm, vec.wrapping_add(i), &res) { return -EFAULT; }
+        p += PAGE;
+        i += 1;
+    }
+    0
+}
+unsafe fn sys_mlock(vm: *mut Uvm, addr: u64, len: u64, flags: u64) -> i64 {
+    if flags & !1 != 0 { return -EINVAL; }                  /* only MLOCK_ONFAULT (accepted as a plain lock) */
+    if addr & (PAGE - 1) != 0 { return -EINVAL; }
+    if len == 0 { return 0; }
+    let end = match addr.checked_add(len).and_then(|x| x.checked_add(PAGE - 1)) {
+        Some(v) => v & !(PAGE - 1),
+        None => return -EINVAL,
+    };
+    if end <= addr || addr < USER_LO || end > USER_HI { return -ENOMEM; }
+    let mut x = addr;
+    while x < end {
+        let v = uvm_find(vm, x);
+        if v.is_null() { return -ENOMEM; }
+        x = (*v).end;
+    }
+    let mut v = (*vm).vmas;
+    while !v.is_null() {
+        if (*v).start < end && (*v).end > addr {
+            let s = (*v).start.max(addr);
+            let e = (*v).end.min(end);
+            let was_locked = (*v).flags & VMF_LOCK != 0;
+            (*v).flags |= VMF_LOCK;
+            if (*v).prot != 0 && !uvm_touch(vm, s, e - s, false) {
+                if !was_locked { (*v).flags &= !VMF_LOCK; }
+                return -ENOMEM;
+            }
+        }
+        v = (*v).next;
+    }
+    0
+}
+unsafe fn sys_munlock(vm: *mut Uvm, addr: u64, len: u64) -> i64 {
+    if addr & (PAGE - 1) != 0 { return -EINVAL; }
+    if len == 0 { return 0; }
+    let end = match addr.checked_add(len).and_then(|x| x.checked_add(PAGE - 1)) {
+        Some(v) => v & !(PAGE - 1),
+        None => return 0,
+    };
+    if end <= addr { return 0; }
+    let mut v = (*vm).vmas;
+    while !v.is_null() {
+        if (*v).start < end && (*v).end > addr { (*v).flags &= !VMF_LOCK; }
+        v = (*v).next;
+    }
+    0
+}
 unsafe fn sys_brk(p: *mut LxProc, want: u64) -> i64 {
     let vm = (*p).vm;
     if want < (*vm).brk_start { return (*vm).brk as i64; }
@@ -383,12 +446,23 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
         11 => { if a0 & (PAGE - 1) != 0 { return -EINVAL; } uvm_unmap(vm, a0, a1) }
         12 => sys_brk(p, a0),
         25 => sys_mremap(p, a0, a1, a2, a3, a4),
+        27 => sys_mincore(vm, a0, a1, a2),
         28 => {                                                  /* madvise */
-            if a2 == 4 || a2 == 8 { uvm_dontneed(vm, a0 & !(PAGE - 1), a0.wrapping_add(a1)); }   /* MADV_DONTNEED / MADV_FREE */
+            let start = a0 & !(PAGE - 1);
+            let end = palign(a0.wrapping_add(a1));
+            match a2 as i32 {
+                4 | 8 => uvm_dontneed(vm, start, end),          /* MADV_DONTNEED / MADV_FREE */
+                3 => { if uvm_check(vm, a0, a1, false) { let _ = uvm_touch(vm, a0, a1, false); } }   /* MADV_WILLNEED */
+                21 => { let _ = uvm_reclaim_range(vm, start, end); }                                     /* MADV_PAGEOUT */
+                _ => {}
+            }
             0
         }
         26 => { super::locks::msync((*p).vm, a0, a1); 0 }       /* msync */
-        27 | 149 | 150 | 151 | 152 => 0,                    /* msync, mincore, mlock... */
+        149 => sys_mlock(vm, a0, a1, 0),                    /* mlock */
+        150 => sys_munlock(vm, a0, a1),                     /* munlock */
+        325 => sys_mlock(vm, a0, a1, a2),                   /* mlock2 */
+        151 | 152 => 0,                                     /* mlockall, munlockall */
         13 => {                                                  /* rt_sigaction */
             if a0 < 1 || a0 > LX_NSIG as u64 || a0 == 9 || a0 == 19 { return -EINVAL; }
             if a3 != 0 && a3 != 8 { return -EINVAL; }
@@ -632,6 +706,8 @@ pub unsafe fn lx_syscall(r: *mut Regs) -> i64 {
             si[0..8].copy_from_slice(&((timer_ticks() / 1000) as i64).to_le_bytes());
             let (total, free) = super::mem::sys_mem();
             si[32..40].copy_from_slice(&total.to_le_bytes()); si[40..48].copy_from_slice(&free.to_le_bytes());
+            let (swap_total, swap_free, _, _) = super::mem::swap_stats();
+            si[64..72].copy_from_slice(&swap_total.to_le_bytes()); si[72..80].copy_from_slice(&swap_free.to_le_bytes());
             si[80..82].copy_from_slice(&(task_count() as u16).to_le_bytes());
             si[104..108].copy_from_slice(&1u32.to_le_bytes());
             if uout(vm, a0, si.as_ptr(), 112) { 0 } else { -EFAULT }

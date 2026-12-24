@@ -39,6 +39,8 @@ extern "C" {
     fn panic(fmt: *const c_char, ...) -> !;
     fn vfs_new_node(parent: *mut Vnode, name: *const c_char, dir: CBool) -> *mut Vnode;
     fn vfs_mount(root: *mut Vnode, label: *const c_char, kind: c_int) -> c_char;
+    fn task_preempt_disable();
+    fn task_preempt_enable();
     static rust_vnode_layout: [u32; 15];
     static rust_mdec_layout: [u32; 4];
     static rust_net_layout: [u32; 12];
@@ -46,6 +48,17 @@ extern "C" {
     static rust_wp_layout: [u32; 6];
     static rust_pe_layout: [u32; 4];
     static rust_shader_layout: [u32; 24];
+}
+
+/// Keeps the timer-preemptive scheduler from switching tasks across a short kernel
+/// critical section (such as a VFS tree mutation or walk). Nests safely; explicit
+/// sleeps and yields still work. The C hooks are null-safe before task_init.
+pub(crate) struct KernelPreemptGuard;
+impl KernelPreemptGuard {
+    pub fn new() -> Self { unsafe { task_preempt_disable(); } KernelPreemptGuard }
+}
+impl Drop for KernelPreemptGuard {
+    fn drop(&mut self) { unsafe { task_preempt_enable(); } }
 }
 
 // ---------------------------------------------------------------- heap
@@ -510,6 +523,7 @@ fn rdtsc() -> u64 {
 }
 
 fn with_stack<R>(f: impl FnOnce(&mut Stack, &mut netstack::Io) -> R) -> R {
+    let _preempt = KernelPreemptGuard::new();       /* the stack is a single mutable borrow */
     if STACK.busy.replace(true) { unsafe { panic(c"Rust: the network stack was entered twice".as_ptr()) } }
     let name = unsafe { &*core::ptr::addr_of!(computer_name) };
     let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());

@@ -3,8 +3,10 @@
 
 extern void switch_context(uintptr_t *old_esp, uintptr_t new_esp, uintptr_t cr3);
 static task_t task0;
+task_t *volatile task_current_fast = &task0;
 static task_t *current = &task0;
 static task_t *tasks = &task0;
+static volatile int preempt_enabled;
 static int next_pid = 1;
 static task_t *zombies;
 void (*task_kill_hook)(task_t *t);
@@ -23,6 +25,13 @@ void task_init(void) {
     task0.state = TASK_READY;
     task0.cr3 = paging_kernel_root();
     task0.kind = 0;
+    task0.slice_start = 0;
+    task0.time_slice = 10;
+    task0.priority = 0;
+    task0.base_priority = 0;
+    task0.preempt_count = 0;
+    task0.need_resched = 0;
+    task_current_fast = &task0;
 }
 task_t *task_current(void) { return current; }
 task_t *task_list(void) { return tasks; }
@@ -48,6 +57,10 @@ task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t
     t->cr3 = paging_kernel_root();
     t->started = timer_ticks();
     t->kind = 3;
+    t->slice_start = timer_ticks();
+    t->time_slice = 10;
+    t->priority = 0;
+    t->base_priority = 0;
     /* initial frame popped by switch_context (see src/arch/<arch>/isr.asm) */
     uintptr_t *sp = (uintptr_t *)(((uintptr_t)t->stack + stack_size) & ~(uintptr_t)15);
 #ifdef __x86_64__
@@ -102,8 +115,20 @@ volatile uint32_t gui_heartbeat;             /* last time the main (GUI) task ha
 task_t *gui_task;                            /* shellmanager.exe task, once it starts */
 void task_set_gui_task(task_t *t) { gui_task = t; }
 
-static void schedule(void) {
-    task_t *start = current, *t = current;
+static int sched_prio(task_t *t) { return t == &task0 ? -1 : t->priority; }
+/* Highest-priority READY task in list order; task0 is always the lowest. */
+static task_t *pick_ready_highest(void) {
+    task_t *best = NULL;
+    int best_prio = -2;
+    for (task_t *w = tasks; w; w = w->next) {
+        if (w->state != TASK_READY) continue;
+        int p = sched_prio(w);
+        if (!best || p > best_prio) { best = w; best_prio = p; }
+    }
+    return best;
+}
+static void schedule(int from_preempt) {
+    task_t *start = current, *t = start;
     uint32_t now = timer_ticks();
     bool start_ready = start->state == TASK_READY;
     bool idled = false;
@@ -112,45 +137,129 @@ static void schedule(void) {
      * task_yield() to poll hardware or wait for a peer; halting there for a full
      * timer tick would wreck I/O throughput, and boot_io_active polling must
      * keep running until the boot animator is ready. */
-    bool idle_on_yield = !boot_io_active && (start == &task0 || (gui_task && start == gui_task));
+    bool idle_on_yield = !from_preempt && !boot_io_active && (start == &task0 || (gui_task && start == gui_task));
     for (;;) {
-        t = t->next ? t->next : tasks;
-        if (t->state == TASK_SLEEPING && (int32_t)(now - t->wake_at) >= 0) {
-            t->state = TASK_READY;
-            t->wait_chan = NULL;
-        }
-        if (t->state == TASK_READY) {
-            if (t != start) break;
+        /* wake every sleeper whose deadline has passed */
+        for (task_t *w = tasks; w; w = w->next)
+            if (w->state == TASK_SLEEPING && (int32_t)(now - w->wake_at) >= 0) {
+                w->state = TASK_READY;
+                w->wait_chan = NULL;
+            }
+        /* pick the highest-priority READY task, scanning after current so equal
+         * priorities rotate; task0 is the idle task (lowest priority). */
+        task_t *best = NULL;
+        int best_prio = -2;
+        t = start;
+        do {
+            t = t->next ? t->next : tasks;
+            if (t->state == TASK_READY) {
+                int p = sched_prio(t);
+                if (!best || p > best_prio) { best = t; best_prio = p; }
+            }
+        } while (t != start);
+        if (best && best != start) { t = best; break; }
+        if (best == start) {
             /* Only the current task is runnable. If it yielded and has no real
              * work, halt once; a task that just woke from sleep runs immediately. */
-            if (!start_ready || idled || !idle_on_yield) break;
+            if (!start_ready || idled || !idle_on_yield) { t = start; break; }
             idle_hlt();
             idled = true;
             now = timer_ticks();
             continue;
         }
-        if (t == start) {
-            /* Nothing runnable (including task0 while it sleeps): halt with
-             * interrupts enabled until a timer tick or device IRQ wakes a task. */
-            idle_hlt();
-            idled = true;
-            now = timer_ticks();
-        }
+        /* Nothing runnable (including task0 while it sleeps): halt with
+         * interrupts enabled until a timer tick or device IRQ wakes a task. */
+        idle_hlt();
+        idled = true;
+        now = timer_ticks();
     }
-    if (t == current) return;
+    if (t == current) {
+        current->need_resched = 0;
+        current->slice_start = timer_ticks();
+        return;
+    }
     task_t *prev = current;
     current = t;
+    task_current_fast = t;
+    prev->need_resched = 0;
+    t->need_resched = 0;
+    t->slice_start = timer_ticks();
+    t->switches++;
+    if (from_preempt && prev->state == TASK_READY) prev->preempts++;
     gdt_set_fs_base(t->teb);
     arch_switch_to(t);
     switch_context(&prev->esp, t->esp, t->cr3);
     reap();
+}
+void kernel_preempt_enable(void) { preempt_enabled = 1; }
+void kernel_preempt_disable(void) { preempt_enabled = 0; }
+bool kernel_preempt_active(void) { return preempt_enabled != 0; }
+void task_preempt_disable(void) {
+    uintptr_t f = irq_save();
+    task_t *t = current;
+    if (t) t->preempt_count++;
+    irq_restore(f);
+}
+void task_preempt_enable(void) {
+    uintptr_t f = irq_save();
+    task_t *t = current;
+    if (t && t->preempt_count > 0) t->preempt_count--;
+    irq_restore(f);
+}
+int task_preempt_depth(void) { task_t *t = task_current_fast; return t ? t->preempt_count : 0; }
+void task_preempt_check(void) {
+    task_t *t = current;
+    if (!preempt_enabled) return;
+    if (!t || t == &task0 || t->state != TASK_READY || t->preempt_count != 0 || !t->need_resched) return;
+    schedule(1);
+}
+void task_preempt_point(void) {
+    task_t *t = current;
+    uintptr_t f;
+    if (!preempt_enabled || !t || t == &task0 || t->state != TASK_READY || t->preempt_count != 0 || !t->need_resched) return;
+    f = irq_save();
+    t = current;
+    if (preempt_enabled && t && t != &task0 && t->state == TASK_READY && t->preempt_count == 0 && t->need_resched)
+        schedule(1);
+    irq_restore(f);
+}
+void task_scheduler_tick(void) {
+    task_t *t = current;
+    if (!preempt_enabled || !t || t == &task0) return;
+    if (t->state != TASK_READY || t->preempt_count != 0 || t->time_slice == 0) return;
+    if ((int32_t)(timer_ticks() - t->slice_start) >= (int32_t)t->time_slice) t->need_resched = 1;
+}
+void task_set_time_slice(int pid, uint32_t ms) {
+    uintptr_t f = irq_save();
+    task_t *t;
+    if (ms < 1) ms = 1;
+    if (ms > 1000) ms = 1000;
+    t = task_find(pid);
+    if (t) t->time_slice = ms;
+    irq_restore(f);
+}
+void task_set_priority(int pid, int prio) {
+    uintptr_t f = irq_save();
+    task_t *t;
+    if (prio < 0) prio = 0;
+    if (prio > 31) prio = 31;
+    t = task_find(pid);
+    if (t) { t->priority = prio; t->base_priority = prio; }
+    irq_restore(f);
+}
+int task_priority(int pid) {
+    uintptr_t f = irq_save();
+    task_t *t = task_find(pid);
+    int p = t ? t->priority : -1;
+    irq_restore(f);
+    return p;
 }
 void task_yield(void) {
     /* task0 only owns the GUI heartbeat before shellmanager.exe exists;
      * otherwise its idle loop would hide a genuinely stalled shell. */
     if (gui_task ? current == gui_task : current == &task0) gui_heartbeat = timer_ticks();
     uint32_t f = irq_save();
-    schedule();
+    schedule(0);
     irq_restore(f);
 }
 bool task_other_ready(void) {
@@ -166,7 +275,7 @@ void task_sleep(uint32_t ms) {
     current->wake_at = timer_ticks() + ms;
     current->wait_chan = NULL;
     current->state = TASK_SLEEPING;
-    schedule();
+    schedule(0);
     irq_restore(f);
 }
 void task_wait_until(uint32_t wake_at) {
@@ -175,7 +284,7 @@ void task_wait_until(uint32_t wake_at) {
     current->wake_at = wake_at;
     current->wait_chan = NULL;
     current->state = TASK_SLEEPING;
-    schedule();
+    schedule(0);
     irq_restore(f);
 }
 void task_sleep_event(uint32_t ms) {
@@ -186,7 +295,7 @@ void task_sleep_event(uint32_t ms) {
     current->wait_chan = &lx_event_chan;
     current->wake_at = timer_ticks() + cap;
     current->state = TASK_SLEEPING;
-    schedule();
+    schedule(0);
     current->wait_chan = NULL;
     irq_restore(f);
 }
@@ -211,11 +320,17 @@ void task_exit(int code) {
     unlink_task(t);
     t->next = NULL;
     /* we can't free our own stack while on it: queue for reaping */
-    task_t *nxt = tasks;
-    current = nxt;
-    while (current->state != TASK_READY && current->next) current = current->next;
-    if (current->state != TASK_READY) current = &task0;
     t->next = zombies; zombies = t;
+    task_t *nxt = pick_ready_highest();
+    if (!nxt) {
+        nxt = &task0;
+        if (nxt->state == TASK_SLEEPING) { nxt->state = TASK_READY; nxt->wait_chan = NULL; }
+    }
+    current = nxt;
+    task_current_fast = nxt;
+    current->need_resched = 0;
+    current->slice_start = timer_ticks();
+    current->switches++;
     gdt_set_fs_base(current->teb);
     arch_switch_to(current);
     uintptr_t dummy;

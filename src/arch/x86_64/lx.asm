@@ -46,6 +46,9 @@ extern lx_syscall_c
 extern lx_return_check
 extern lx_kstack_top
 extern lx_user_rsp_tmp
+extern task_preempt_check
+extern task_preempt_disable
+extern task_preempt_enable
 
 ; SYSCALL: RCX = user RIP, R11 = user RFLAGS, interrupts off (FMASK)
 global syscall_entry
@@ -77,12 +80,15 @@ syscall_entry:
     cld
     mov rbp, rsp                        ; regs_t *
     FPU_SAVE
+    call task_preempt_disable          ; the Linux syscall body is atomic
     sti
     mov rdi, rbp
     call lx_syscall_c
+    call task_preempt_enable
     mov rdi, rbp
     call lx_return_check
     cli
+    call task_preempt_check            ; timer time slice expired: schedule with IF=0
     FPU_RESTORE
     mov rsp, rbp
     pop r15

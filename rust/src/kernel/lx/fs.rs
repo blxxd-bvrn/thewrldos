@@ -54,6 +54,7 @@ const PK_LOADAVG: c_int = 58;
 const PK_STAT_GLOBAL: c_int = 59;
 const PK_FILESYSTEMS: c_int = 60;
 const PK_MOUNTS: c_int = 61;
+const PK_SWAPS: c_int = 62;
 const PROC_LIST_MAX: usize = 256;
 
 fn parse_dec(s: &[u8]) -> Option<i32> {
@@ -105,6 +106,7 @@ fn classify_proc(a: &[u8]) -> Option<c_int> {
         b"stat" => Some(PK_STAT_GLOBAL),
         b"filesystems" => Some(PK_FILESYSTEMS),
         b"mounts" => Some(PK_MOUNTS),
+        b"swaps" => Some(PK_SWAPS),
         _ if parse_dec(ident).is_some() => Some(PK_PID_DIR),
         _ => None,
     }
@@ -120,7 +122,7 @@ fn proc_is_dir_kind(kind: c_int) -> bool {
 }
 fn proc_is_file_kind(kind: c_int) -> bool {
     matches!(kind, PK_MAPS | PK_STAT | PK_STATUS | PK_CMDLINE | PK_COMM | PK_MEMINFO | PK_CPUINFO |
-                   PK_UPTIME | PK_VERSION | PK_LOADAVG | PK_STAT_GLOBAL | PK_FILESYSTEMS | PK_MOUNTS | PK_FDINFO)
+                   PK_UPTIME | PK_VERSION | PK_LOADAVG | PK_STAT_GLOBAL | PK_FILESYSTEMS | PK_MOUNTS | PK_SWAPS | PK_FDINFO)
 }
 fn proc_needs_target(kind: c_int) -> bool {
     matches!(kind, PK_PID_DIR | PK_SELF_LINK | PK_THREAD_SELF_LINK | PK_EXE | PK_CWD | PK_FD_DIR |
@@ -352,14 +354,30 @@ unsafe fn proc_text(caller: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32
         PK_MEMINFO => {
             let (total, free) = super::mem::sys_mem();
             let (totalkb, freekb) = (total / 1024, free / 1024);
+            let (swap_total, swap_free, _, _) = super::mem::swap_stats();
+            let swap_cached = super::mem::swap_compressed_stats().1;
             let heap_total = mm_total();
             let heap_used = mm_used();
             let heap_free = heap_total.saturating_sub(heap_used);
-            b.add(format_args!("MemTotal:       {:8} kB\nMemFree:        {:8} kB\nMemAvailable:   {:8} kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nActive:                0 kB\nInactive:              0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n",
-                  totalkb, freekb, freekb));
+            b.add(format_args!("MemTotal:       {:8} kB\nMemFree:        {:8} kB\nMemAvailable:   {:8} kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:     {:8} kB\nActive:                0 kB\nInactive:              0 kB\nSwapTotal:      {:8} kB\nSwapFree:       {:8} kB\n",
+                  totalkb, freekb, freekb, swap_cached / 1024, swap_total / 1024, swap_free / 1024));
             b.add(format_args!("Dirty:                 0 kB\nWriteback:             0 kB\nAnonPages:             0 kB\nMapped:                0 kB\nShmem:                 0 kB\nSlab:                  0 kB\nSReclaimable:          0 kB\nSUnreclaim:            0 kB\nPageTables:            0 kB\n"));
             b.add(format_args!("HeapTotal:     {:8} kB\nHeapUsed:      {:8} kB\nHeapFree:      {:8} kB\n",
                   heap_total / 1024, heap_used / 1024, heap_free / 1024));
+        }
+        PK_SWAPS => {
+            b.add(format_args!("Filename\t\t\t\tType\t\tSize\tUsed\tPriority\n"));
+            let (ctotal, cused) = super::mem::swap_compressed_stats();
+            if ctotal > 0 {
+                b.add(format_args!("/dev/zram0\t\t\t\tpartition\t{}\t{}\t-2\n", ctotal / 1024, cused / 1024));
+            }
+            if let Some((name, dtotal, dused)) = super::mem::swap_disk_info() {
+                let mut nm: Vec<u8> = Vec::new();
+                for &c in name {
+                    nm.push(if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' { b'_' } else { c });
+                }
+                b.add(format_args!("{}\t\t\t\tpartition\t{}\t{}\t-3\n", B(&nm), dtotal / 1024, dused / 1024));
+            }
         }
         PK_CPUINFO => {
             let (mut vendor, mut brand) = ([0u8; 16], [0u8; 64]);
@@ -531,7 +549,7 @@ unsafe fn proc_listing(p: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32) 
             }
             pids.sort_unstable();
             for pid in pids { b.add(format_args!("{} 4\n", pid)); }
-            b.add(format_args!("meminfo 8\ncpuinfo 8\nuptime 8\nversion 8\nloadavg 8\nstat 8\nfilesystems 8\nmounts 8\n"));
+            b.add(format_args!("meminfo 8\ncpuinfo 8\nuptime 8\nversion 8\nloadavg 8\nstat 8\nfilesystems 8\nmounts 8\nswaps 8\n"));
         }
         PK_SELF_LINK | PK_THREAD_SELF_LINK | PK_PID_DIR => {
             b.add(format_args!("comm 8\ncmdline 8\ncwd 10\nexe 10\nfd 4\nfdinfo 4\nmaps 8\nstat 8\nstatus 8\n"));

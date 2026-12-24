@@ -210,11 +210,45 @@ typedef struct task {
     void *lx;                   /* Linux thread (src/linux) if any */
     struct task *next;
     void *wait_chan;            /* event wait channel (task_sleep_event), or NULL for timed sleep */
+    /* ---- preemptive scheduler (appended; mirrored by rust/src/kernel/lx Task) ----
+     * slice_start/time_slice are milliseconds; higher priority runs first (0..31).
+     * preempt_count is raised around non-preemptible kernel API/syscall/VFS sections;
+     * api_ret_stack is used by the Win32 import thunks (src/kernel/apithunk.c). */
+    uint32_t slice_start;
+    uint32_t time_slice;
+    int priority;
+    int base_priority;
+    int preempt_count;
+    volatile int need_resched;
+    uint32_t switches;
+    uint32_t preempts;
+    uint32_t cpu_wait_ms;
+    int flags;
+    uintptr_t api_ret_stack[32];
 } task_t;
 void task_init(void);
 task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size);
 void task_yield(void);
 bool task_other_ready(void);        /* another task is READY (so don't idle-halt) */
+/* Kernel preemption is turned on once boot is complete (kmain, after the shell task
+ * exists). Explicit task_sleep/task_yield always work, before and after. */
+void kernel_preempt_enable(void);
+void kernel_preempt_disable(void);
+bool kernel_preempt_active(void);
+/* Per-task guard for short critical sections; a task with preempt_count > 0 is not
+ * switched out by the timer (explicit sleeps/yields still work). */
+void task_preempt_disable(void);
+void task_preempt_enable(void);
+int task_preempt_depth(void);
+/* Service a pending time-slice (safe point); task_preempt_check is called from the
+ * interrupt/syscall return paths with interrupts disabled. */
+void task_preempt_point(void);
+void task_preempt_check(void);
+void task_scheduler_tick(void);
+void task_set_time_slice(int pid, uint32_t ms);
+void task_set_priority(int pid, int prio);   /* higher runs first, clamped to 0..31 */
+int task_priority(int pid);
+extern task_t *volatile task_current_fast;   /* current task, for the import thunks */
 extern volatile uint32_t gui_heartbeat;
 extern task_t *gui_task;
 void task_set_gui_task(task_t *t);
