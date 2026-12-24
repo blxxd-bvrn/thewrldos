@@ -390,7 +390,9 @@ static void snapshot(void) {
 static void watch_task(void *arg) {
     (void)arg;
     for (;;) {
-        task_sleep(5000);
+        /* A full device scan is not cheap (PCI, CPU, fixed-port and USB probes);
+         * repeat it slowly. USB hotplug itself is handled by usbd immediately. */
+        task_sleep(15000);
         if (!snap) continue;
         devmgr_scan();
         int fresh = 0; const device_t *first = NULL;

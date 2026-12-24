@@ -184,7 +184,9 @@ void welcome_screen(void) {
             redraw = true;
         }
         if (redraw) { welcome_paint(); present(); }
-        task_yield(); hlt();
+        /* Sleep until the next poll/shell interval instead of looping on every
+         * 4 ms timer interrupt; input is still serviced every 16 ms. */
+        task_sleep(16);
     }
     welcome_active = false;
     ls.logging_in = true; ls.hot = HIT_NONE; ls.help = false; ls.bad_pw = false; ls.notice = NULL;

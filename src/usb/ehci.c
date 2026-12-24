@@ -133,7 +133,13 @@ static uint32_t er32(ehci_t *e, int off) { return e->mmio[off / 4]; }
 static void ew32(ehci_t *e, int off, uint32_t v) { e->mmio[off / 4] = v; }
 static uint32_t eop(ehci_t *e, int off) { return er32(e, e->op + off); }
 static void eopw(ehci_t *e, int off, uint32_t v) { ew32(e, e->op + off, v); }
-static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_yield(); }
+static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1); }
+/* Spin-yield only for the first couple of milliseconds of a hardware wait;
+ * after that sleep ticks so a stalled transfer does not burn CPU. */
+static void wait_step(uint32_t t0) {
+    if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+    else task_sleep(1);
+}
 
 static uint64_t phys(const void *p) { return (uint64_t)(uintptr_t)p; }
 
@@ -270,7 +276,7 @@ static int ehci_wait_async(ehci_t *e, int timeout_ms) {
         uint32_t token = e->xfer->token;
         if (!(token & QTD_ACTIVE) || (token & QTD_ERRORS)) return 0;
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) return -2;
-        task_yield();
+        wait_step(t0);
     }
 }
 
@@ -288,7 +294,7 @@ static int ehci_run_async(ehci_t *e, int first, int n, int timeout_ms) {
     uint32_t cmd = eop(e, USBCMD);
     eopw(e, USBCMD, cmd | CMD_ASE | CMD_RUN);
     uint32_t t0 = timer_ticks();
-    while (!(eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) task_yield();
+    while (!(eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) wait_step(t0);
     int r = ehci_wait_async(e, timeout_ms);
     if (r < 0)
         klog("ehci: async timeout cmd %08x sts %08x qh %08x tok %08x qtd %08x tok %08x",
@@ -302,11 +308,11 @@ static int ehci_run_async(ehci_t *e, int first, int n, int timeout_ms) {
     e->async_head->next = (uint32_t)phys(e->async_head) | Q_NEXT_QH;
     eopw(e, USBCMD, eop(e, USBCMD) | CMD_IAAD);
     t0 = timer_ticks();
-    while (!(eop(e, USBSTS) & STS_IAA) && (int32_t)(timer_ticks() - t0) < 20) task_yield();
+    while (!(eop(e, USBSTS) & STS_IAA) && (int32_t)(timer_ticks() - t0) < 20) wait_step(t0);
     eopw(e, USBSTS, STS_IAA);
     eopw(e, USBCMD, eop(e, USBCMD) & ~(CMD_ASE | CMD_IAAD));
     t0 = timer_ticks();
-    while ((eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) task_yield();
+    while ((eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) wait_step(t0);
     e->xfer->next = 1;
     e->async_head->next = (uint32_t)phys(e->xfer) | Q_NEXT_QH;
     if (r) return r;
@@ -510,7 +516,7 @@ static int ehci_init(ehci_t *e, const pci_dev_t *pd)
             if (v & (1u << 16)) {
                 pci_cfg_write(pd->bus, pd->dev, pd->fn, (uint8_t)eecp, v | (1u << 24));
                 uint32_t t0 = timer_ticks();
-                while ((pci_cfg_read(pd->bus, pd->dev, pd->fn, (uint8_t)eecp) & (1u << 16)) && (int32_t)(timer_ticks() - t0) < 1000) task_yield();
+                while ((pci_cfg_read(pd->bus, pd->dev, pd->fn, (uint8_t)eecp) & (1u << 16)) && (int32_t)(timer_ticks() - t0) < 1000) task_sleep(1);
                 v = pci_cfg_read(pd->bus, pd->dev, pd->fn, (uint8_t)eecp);
                 if (v & (1u << 16)) { klog("ehci: the BIOS kept the controller; taking it"); pci_cfg_write(pd->bus, pd->dev, pd->fn, (uint8_t)eecp, (v & ~(1u << 16)) | (1u << 24)); }
             }
@@ -526,9 +532,9 @@ static int ehci_init(ehci_t *e, const pci_dev_t *pd)
 
     eopw(e, USBCMD, CMD_RESET | CMD_RUN);
     uint32_t t0 = timer_ticks();
-    while ((eop(e, USBCMD) & CMD_RESET) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
+    while ((eop(e, USBCMD) & CMD_RESET) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
     t0 = timer_ticks();
-    while ((eop(e, USBSTS) & STS_HALT) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
+    while ((eop(e, USBSTS) & STS_HALT) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
 
     e->periodic = kmalloc_aligned(4096, 4096);
     e->async_head = kmalloc_aligned(sizeof *e->async_head, 64);
@@ -572,7 +578,7 @@ static int ehci_init(ehci_t *e, const pci_dev_t *pd)
     eopw(e, CONFIGFLAG, 1);                                /* ports belong to this controller */
     eopw(e, USBCMD, CMD_RUN);
     t0 = timer_ticks();
-    while ((eop(e, USBSTS) & STS_HALT) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
+    while ((eop(e, USBSTS) & STS_HALT) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
     eopw(e, USBINTR, 0);
 
     if (hcs & (1u << 4)) {                                 /* per-port power switching */

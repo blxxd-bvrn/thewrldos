@@ -228,7 +228,7 @@ static int get_descriptor(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_
         if (r >= 0) return r;
         if (attempt != 2) {
             uint32_t t0 = timer_ticks();
-            while ((int32_t)(timer_ticks() - t0) < 20) task_yield();
+            while ((int32_t)(timer_ticks() - t0) < 20) task_sleep(1);
         }
     }
     return r;
@@ -296,6 +296,10 @@ static void hub_attach(usb_dev_t *hub);
  * prefix. A usage with no scancode is a key we do not send. */
 static uint8_t hid_scan[0xE8];
 static uint8_t hid_e0[0xE8];
+/* Last time a HID report actually changed; input polling drops from 125 Hz
+ * to 62.5 Hz after a second of silence on an untouched keyboard or mouse. */
+static uint32_t hid_active_until;
+static void hid_touch(void) { hid_active_until = timer_ticks() + 1000; }
 static void hid_key(int usage, uint8_t sc, bool e0) { hid_scan[usage] = sc; hid_e0[usage] = (uint8_t)e0; }
 static void hid_init_table(void)
 {
@@ -410,8 +414,9 @@ static void hid_keyboard_report(usb_dev_t *d, const uint8_t *rep, int n)
      * the repeat can be confirmed; a device that has gone quiet is not holding
      * anything down, whatever the last report said. */
     if (d->rep_usage) {
-        for (int i = 2; i < 8; i++) if (r[i] == d->rep_usage) d->rep_seen = timer_ticks();
+        for (int i = 2; i < 8; i++) if (r[i] == d->rep_usage) { d->rep_seen = timer_ticks(); hid_touch(); }
     }
+    if (memcmp(d->report, r, 8)) hid_touch();
     memcpy(d->report, r, 8);
 }
 
@@ -478,6 +483,7 @@ static void hid_report(usb_dev_t *d, const uint8_t *rep, int n, bool stale)
     if ((btn & 7) && !(d->last_btn & 7)) d->btn_presses++;
     d->last_btn = (uint8_t)(btn & 7);
     if (dx || dy || (btn & 7) || wheel) {
+        hid_touch();
         char ev[52];
         snprintf(ev, sizeof ev, "%us mouse@%d.%d b%x %d,%d%s", (unsigned)(timer_ticks() / 1000),
                  d->addr, d->iface, btn & 7, dx, dy, wheel ? " w" : "");
@@ -602,7 +608,7 @@ static int stor_cmd(usb_dev_t *d, uint8_t lun, const uint8_t *cdb, int cdblen,
         int r = stor_cmd_once(d, lun, cdb, cdblen, buf, len, in);
         if (r != -2) return r;
         uint32_t t0 = timer_ticks();
-        while ((int32_t)(timer_ticks() - t0) < 50) task_yield();
+        while ((int32_t)(timer_ticks() - t0) < 50) task_sleep(1);
     }
     return -1;
 }
@@ -906,7 +912,7 @@ static void hub_attach(usb_dev_t *hub)
         hn = usb_control(hub, 0xA0, 6, (uint16_t)(dtype << 8), 0, hd, hlen);
         if (hn >= 3) break;
         uint32_t t0 = timer_ticks();
-        while ((int32_t)(timer_ticks() - t0) < 20) task_yield();
+        while ((int32_t)(timer_ticks() - t0) < 20) task_sleep(1);
     }
     if (hn < 3) {
         klog("usb: hub at address %d: no hub descriptor", hub->addr);
@@ -924,7 +930,7 @@ static void hub_attach(usb_dev_t *hub)
     for (int p = 1; p <= ports; p++) {
         usb_control(hub, 0x23, 3, 8, (uint16_t)p, NULL, 0);           /* SET_FEATURE(PORT_POWER) */
         uint32_t t0 = timer_ticks();
-        while ((int32_t)(timer_ticks() - t0) < 50) task_yield();
+        while ((int32_t)(timer_ticks() - t0) < 50) task_sleep(1);
         hub_port_scan(hub, p);
     }
 }
@@ -937,10 +943,10 @@ static void hub_port_scan(usb_dev_t *hub, int p)
     if (!(st[0] & 1)) return;                                    /* nothing plugged in */
     usb_control(hub, 0x23, 3, 4, (uint16_t)p, NULL, 0);           /* SET_FEATURE(PORT_RESET) */
     uint32_t t0 = timer_ticks();
-    while ((int32_t)(timer_ticks() - t0) < 40) task_yield();
+    while ((int32_t)(timer_ticks() - t0) < 40) task_sleep(1);
     usb_control(hub, 0x23, 1, 20, (uint16_t)p, NULL, 0);          /* CLEAR_FEATURE(C_PORT_RESET) */
     t0 = timer_ticks();
-    while ((int32_t)(timer_ticks() - t0) < 20) task_yield();
+    while ((int32_t)(timer_ticks() - t0) < 20) task_sleep(1);
     if (usb_control_t(hub, 0xA3, 0, 0, (uint16_t)p, st, 4, 200) < 4) return;
     if (!(st[0] & 1)) return;
     bool ss = hub->bcdusb >= 0x0300;
@@ -972,7 +978,7 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
                           int hub_addr, int hub_port, int speed)
 {
     uint32_t t0 = timer_ticks();
-    while ((int32_t)(timer_ticks() - t0) < 30) task_yield();
+    while ((int32_t)(timer_ticks() - t0) < 30) task_sleep(1);
     /* xHCI needs a slot (and endpoint 0) before it can move anything */
     if (h->new_device && !h->new_device(h, root_port, route, low, hub_addr, hub_port, speed)) {
         klog("usb: %s: could not prepare the device", where);
@@ -994,7 +1000,7 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
         return;
     }
     t0 = timer_ticks();
-    while ((int32_t)(timer_ticks() - t0) < 10) task_yield();
+    while ((int32_t)(timer_ticks() - t0) < 10) task_sleep(1);
     uint8_t dev[18];
     if (get_descriptor(h, addr, low, 1, 0, dev, 18) < 18) {
         klog("usb: address %d: descriptor read failed", addr);
@@ -1040,7 +1046,7 @@ static void enumerate_one(usb_hcd_t *h, bool low, const char *where, int root_po
                 return;
             }
             t0 = timer_ticks();
-            while ((int32_t)(timer_ticks() - t0) < 10) task_yield();
+            while ((int32_t)(timer_ticks() - t0) < 10) task_sleep(1);
             if (get_descriptor(h, addr, low2, 1, 0, dev, 18) < 18) {
                 klog("usb: address %d: descriptor read failed after re-reset", addr);
                 usb_diag("%s: descriptor failed after re-reset", where);
@@ -1262,7 +1268,7 @@ static void usb_rescan(void)
  * never answers; asking at interrupt-report rates kept a control transfer in
  * flight continuously on an idle device, so keep it at a handful per second. */
 #define HID_KBD_CTL_MS     128
-#define HID_MOUSE_CTL_MS    64
+#define HID_MOUSE_CTL_MS   128
 #define HID_CTL_RETRY_MS   500                  /* after a failure */
 #define HID_CTL_GIVE_UP      8
 
@@ -1323,6 +1329,7 @@ void usb_poll(void)
         if (d->kind != USB_KIND_KEYBOARD && d->kind != USB_KIND_MOUSE) continue;
         if (d->rep_usage) {
             uint32_t now = timer_ticks();
+            hid_touch();
             if ((int32_t)(now - d->rep_seen) > HID_REPEAT_HOLD) {
                 /* Nothing has confirmed the key is still down for seconds: the
                  * device stopped answering, and its key-up will never arrive.
@@ -1381,9 +1388,12 @@ static int usb_poll_interval_ms(void)
      * asleep and leave port rescans to notice a later plug-in. */
     if (usb_audio_playing()) return 2;
     for (usb_dev_t *d = devices; d; d = d->next)
-        if (!d->gone && (d->kind == USB_KIND_KEYBOARD || d->kind == USB_KIND_MOUSE)) return 8;
-    if (usb_audio_present()) return 8;
-    return 250;
+        if (!d->gone && (d->kind == USB_KIND_KEYBOARD || d->kind == USB_KIND_MOUSE)) {
+            /* 125 Hz while input is recent, 62.5 Hz once the device is silent. */
+            return (int32_t)(hid_active_until - timer_ticks()) > 0 ? 8 : 16;
+        }
+    if (usb_audio_present()) return 25;                 /* idle USB audio: start is noticed within 25 ms */
+    return 500;                                         /* nothing to poll; port rescan stays at 1 s */
 }
 
 static void usb_task(void *arg)

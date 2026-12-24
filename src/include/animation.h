@@ -28,13 +28,16 @@ static inline int animation_lerp(int from, int to, int progress) {
 /* CPU load from a pair of idle/tick counter deltas. Unsigned deltas are safe
  * across the 32-bit timer wrap; an idle delta larger than the tick delta (a
  * counter read race) is clamped to idle, and samples shorter than 20 ms are
- * skipped so a single tick boundary cannot show a bogus 100% spike. Pure and
- * host-testable. */
+ * skipped so a single tick boundary cannot show a bogus 100% spike. The busy
+ * fraction is rounded to the nearest percent: subtracting a floored idle
+ * percentage used to turn a single 4 ms busy tick in a 1 s sample (0.4 %) into
+ * a displayed 1 %, making an idle desktop flicker between 0 % and 1 %. Pure
+ * and host-testable. */
 static inline bool cpu_usage_percent(uint32_t idle_delta, uint32_t tick_delta, int *pct) {
     if (!pct || tick_delta < 20u) return false;
     if (idle_delta > tick_delta) idle_delta = tick_delta;
-    uint64_t idle_pct = (uint64_t)idle_delta * 100u / tick_delta;
-    int usage = 100 - (int)idle_pct;
+    uint32_t busy = tick_delta - idle_delta;
+    int usage = (int)(((uint64_t)busy * 100u + tick_delta / 2u) / tick_delta);
     if (usage < 0) usage = 0; else if (usage > 100) usage = 100;
     *pct = usage;
     return true;

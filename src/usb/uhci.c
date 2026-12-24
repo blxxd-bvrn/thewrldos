@@ -129,7 +129,9 @@ static int uhci_run(uhci_t *u, int base, int ntds, int timeout_ms)
     for (;;) {
         if (uhci_chain_done(u, base, ntds)) { done = true; break; }
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) break;
-        task_yield();                    /* the frame list does the work, not us */
+        /* the frame list does the work, not us */
+        if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+        else task_sleep(1);
     }
     u->qh->element = 1;
     if (!done) {
@@ -308,7 +310,7 @@ static int uhci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
 static void uwait(uint32_t ms)
 {
     uint32_t t0 = timer_ticks();
-    while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_yield();
+    while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1);
 }
 
 /* ---------------- root ports ---------------- */

@@ -39,6 +39,7 @@ task_t *task_find(int pid) { for (task_t *t = tasks; t; t = t->next) if (t->pid 
 int task_count(void) { int n = 0; for (task_t *t = tasks; t; t = t->next) n++; return n; }
 
 static void task_trampoline(void) {
+    cpu_idle_flag = false;
     sti();
     current->entry(current->arg);
     task_exit(0);
@@ -188,6 +189,10 @@ static void schedule(int from_preempt) {
     if (from_preempt && prev->state == TASK_READY) prev->preempts++;
     gdt_set_fs_base(t->teb);
     arch_switch_to(t);
+    /* A timer interrupt during idle_hlt() can reschedule away from the halted
+     * task; the CPU now runs another task, so clear the halt flag here instead
+     * of leaving it set (which would hide CPU time and suppress preemption). */
+    cpu_idle_flag = false;
     switch_context(&prev->esp, t->esp, t->cr3);
     reap();
 }
@@ -335,6 +340,7 @@ void task_exit(int code) {
     arch_switch_to(current);
     uintptr_t dummy;
     current->state = current->state == TASK_SLEEPING ? TASK_READY : current->state;
+    cpu_idle_flag = false;
     switch_context(&dummy, current->esp, current->cr3);
     for (;;) hlt();
 }

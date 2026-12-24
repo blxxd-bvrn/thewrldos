@@ -1014,6 +1014,9 @@ static int side_hit(int x, int y) {
     return -1;
 }
 static void side_sample(void) {
+    /* The usage/media tiles are only drawn while the sidebar is open (or
+     * sliding): skip the sampling and media queries while it is closed. */
+    if (!sidebar_open && !side_progress) { side_last_tick = 0; side_last_idle = 0; return; }
     uint32_t now = timer_ticks();
     uint32_t idle = idle_ticks;                 /* read clock first; see cpu_usage_percent */
     if (now == side_last_tick) return;
@@ -1028,7 +1031,7 @@ static void side_sample(void) {
     int ram = mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0;
     side_ram = CLAMP(ram, 0, 100);
     if (sidebar_open && side_progress && side_tile_visible(ST_USAGE) &&
-        (side_cpu != old_cpu || side_ram != old_ram)) wm_need_redraw = true;
+        (side_cpu != old_cpu || side_ram != old_ram)) side_redraw();
     /* The media tile only changes when playback state or the track name does. */
     bool playing = mediaplayer_is_playing();
     const char *tr = mediaplayer_current_track();
@@ -1037,7 +1040,7 @@ static void side_sample(void) {
     if (!side_media_seen || playing != side_media_playing || strcmp(cur, side_media_track)) {
         bool changed = side_media_seen && (playing != side_media_playing || strcmp(cur, side_media_track));
         side_media_seen = true; side_media_playing = playing; strlcpy(side_media_track, cur, sizeof side_media_track);
-        if (changed && sidebar_open && side_progress && side_tile_visible(ST_MEDIA)) wm_need_redraw = true;
+        if (changed && sidebar_open && side_progress && side_tile_visible(ST_MEDIA)) side_redraw();
     }
 }
 
@@ -2699,16 +2702,22 @@ void shell_tick(void) {
           if (n > 20) usb_diag("gui: %u composes/s", n);
           lastc = gui_composes; lastt = now;
       } }
-    if (strcmp(b, last_clock)) { strcpy(last_clock, b); wm_need_redraw = true; }
+    /* The clock and sidebar tiles only occupy their own strips: repaint those
+     * regions instead of recomposing the whole desktop/wallpaper every tick. */
+    if (strcmp(b, last_clock)) { strcpy(last_clock, b); wm_redraw_rect(R(0, tb_y(), SCREEN_W, T.taskbar_h)); }
     {   /* the sidebar clock tile also draws a seconds indicator */
         static int last_side_sec = -1;
         if (rt.second != last_side_sec) {
             last_side_sec = rt.second;
-            if (sidebar_open && side_progress && side_tile_visible(ST_CLOCK)) wm_need_redraw = true;
+            if (sidebar_open && side_progress && side_tile_visible(ST_CLOCK)) side_redraw();
         }
     }
     { extern void sched_tick(void); sched_tick(); }          /* the Task Scheduler's due tasks */
-    if (balloon_until && (int32_t)(timer_ticks() - balloon_until) > 0) { balloon_until = 0; wm_need_redraw = true; }
+    if (balloon_until && (int32_t)(timer_ticks() - balloon_until) > 0) {
+        balloon_until = 0;
+        rect_t br = balloon_rect();
+        wm_redraw_rect(rect_intersect(R(br.x - 4, br.y - 4, br.w + 8, br.h + 8), R(0, 0, SCREEN_W, SCREEN_H)));
+    }
 }
 void shell_paint_overlays(canvas_t *c) {
     paint_balloon(c);

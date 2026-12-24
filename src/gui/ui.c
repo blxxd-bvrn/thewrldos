@@ -6,8 +6,11 @@
 #include "wm.h"
 #include "apps.h"
 
+static void ui_blink_request(window_t *w);
+
 void ui_begin(window_t *w) {
     ui_t *u = &w->ui;
+    w->blink_painted = false;
     u->next_id = 0; u->cursor = 0; u->hot = 0;
     memcpy(u->pf, u->fids, sizeof u->pf); u->npf = u->nf; u->nf = 0;
     /* Tab / Shift+Tab: the next or previous control of the last paint takes the focus */
@@ -32,6 +35,13 @@ void ui_end(window_t *w) {
         for (int i = 0; i < u->nf; i++) if (u->fids[i] == u->focus) { found = true; break; }
         if (!found) u->focus = 0;
     }
+    /* Caret blinking lasts only while a focused text box is actually drawn
+     * (and its window is active): losing focus or deactivating the window
+     * clears the deadline instead of dirtying the window twice a second for
+     * ever. A window's own timer is separate and is never touched here. */
+    if (w->blink_painted) {
+        if (!w->blink_next) w->blink_next = timer_ticks() + 500;
+    } else w->blink_next = 0;
 }
 /* a widget that can take the keyboard focus; ring: draw the dotted focus rectangle around r */
 static void focusable(window_t *w, int id, rect_t r, bool ring) {
@@ -240,14 +250,14 @@ bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_
     int ty = r.y + (r.h - font_height(FONT_UI)) / 2;
     if (sel) { fill_rect(c, r.x + 3 - off, ty - 1, tw + 2, font_height(FONT_UI) + 2, T.select); fg = T.select_text; }
     draw_text(c, FONT_UI, r.x + 4 - off, ty, buf, fg);
-    if (focused && !sel && (timer_ticks() / 500) % 2 == 0) vline(c, r.x + 4 - off + tw, ty, font_height(FONT_UI), fg);
+    bool show_caret = focused && wm_active == w;
+    if (show_caret && !sel && (timer_ticks() / 500) % 2 == 0) vline(c, r.x + 4 - off + tw, ty, font_height(FONT_UI), fg);
     c->clip = old;
-    if (focused) { extern void ui_blink_request(window_t *w); ui_blink_request(w); }
+    if (show_caret) ui_blink_request(w);
     return enter;
 }
 bool ui_textbox(window_t *w, rect_t r, char *buf, int cap) { return ui_textbox_ex(w, r, buf, cap, false, 0, NULL); }
-static void blink_tick(window_t *w) { if (w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) w->dirty = true; }
-void ui_blink_request(window_t *w) { if (!w->timer) wm_set_timer(w, 500, blink_tick); }
+static void ui_blink_request(window_t *w) { w->blink_painted = true; }
 bool ui_password(window_t *w, rect_t r, char *buf, int cap) {
     int id = ui_id(w);
     ui_t *u = &w->ui;
@@ -276,9 +286,10 @@ bool ui_password(window_t *w, rect_t r, char *buf, int cap) {
     int off = tw > r.w - 10 ? tw - (r.w - 10) : 0;
     int ty = r.y + (r.h - font_height(FONT_UI)) / 2;
     draw_text(c, FONT_UI, r.x + 4 - off, ty, mask, T.text);
-    if (focused && (timer_ticks() / 500) % 2 == 0) vline(c, r.x + 4 - off + tw, ty, font_height(FONT_UI), T.text);
+    bool show_caret = focused && wm_active == w;
+    if (show_caret && (timer_ticks() / 500) % 2 == 0) vline(c, r.x + 4 - off + tw, ty, font_height(FONT_UI), T.text);
     c->clip = old;
-    if (focused) ui_blink_request(w);
+    if (show_caret) ui_blink_request(w);
     return enter;
 }
 

@@ -79,6 +79,9 @@ struct window {
     /* files dragged from Explorer or the desktop were dropped on the client area at (x, y):
      * THE WRLD OS paths, one per line; copy: Ctrl was held. True if the window took them. */
     bool (*drop)(window_t *w, int x, int y, const char *paths, bool copy);
+    /* Appended after the fields mirrored by rust/src/kernel/lx/win.rs (Window up to data). */
+    uint32_t blink_next;             /* next caret phase change while a text box has focus, 0 = none */
+    bool blink_painted;              /* the current paint drew a focused text box */
 };
 
 /* window manager */

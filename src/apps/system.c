@@ -30,21 +30,25 @@ uint8_t *bmp_save(canvas_t *c, uint32_t *size) {
 /* ======================= Task Manager ======================= */
 typedef struct { int tab, sel, scroll; uint8_t cpu[120], mem[120]; uint32_t last_idle, last_tick; int cpu_now;
                  uint32_t proc_sig, status_sig; bool proc_sig_valid, status_sig_valid; } tm_t;
-/* What the Processes tab displays changes only when a task's CPU seconds, K,
- * state or identity changes; hashing those avoids a repaint every tick. */
+/* What the Processes tab displays changes only when a task's CPU seconds,
+ * memory or identity changes; hashing those avoids a repaint every tick.
+ * Do NOT include task->state: TASK_READY/TASK_SLEEPING toggles constantly for
+ * every background task and is not shown on this tab, so including it made
+ * the whole window repaint almost every second while idle. */
 static uint32_t tm_proc_sig(void) {
     uint32_t h = 2166136261u, n = 0;
     for (task_t *k = task_list(); k; k = k->next, n++) {
-        uint32_t v[5] = { (uint32_t)k->pid, (uint32_t)k->state, k->pid == 0 ? 0 : k->cpu_ms / 1000u, k->mem_bytes / 1024u, (uint32_t)k->kind };
-        for (int i = 0; i < 5; i++) { h ^= v[i]; h *= 16777619u; }
+        uint32_t v[4] = { (uint32_t)k->pid, k->pid == 0 ? 0 : k->cpu_ms / 1000u, k->mem_bytes / 1024u, (uint32_t)k->kind };
+        for (int i = 0; i < 4; i++) { h ^= v[i]; h *= 16777619u; }
     }
     h ^= n; h *= 16777619u;
     return h;
 }
-static uint32_t tm_status_sig(int cpu_now, int mem_pct) {
+/* Only fields actually drawn in the status line: CPU %, heap MB, task count. */
+static uint32_t tm_status_sig(int cpu_now) {
     uint32_t h = 2166136261u;
-    uint32_t v[5] = { (uint32_t)cpu_now, (uint32_t)mem_pct, (uint32_t)(mm_used() >> 20), (uint32_t)(mm_total() >> 20), (uint32_t)task_count() };
-    for (int i = 0; i < 5; i++) { h ^= v[i]; h *= 16777619u; }
+    uint32_t v[4] = { (uint32_t)cpu_now, (uint32_t)(mm_used() >> 20), (uint32_t)(mm_total() >> 20), (uint32_t)task_count() };
+    for (int i = 0; i < 4; i++) { h ^= v[i]; h *= 16777619u; }
     return h;
 }
 static void tm_sample(window_t *w) {
@@ -64,7 +68,7 @@ static void tm_sample(window_t *w) {
     memmove(t->mem, t->mem + 1, 119); t->mem[119] = (uint8_t)mem_pct;
     if (w->state == WS_MINIMIZED || (w->flags & WF_HIDDEN)) return;
     if (t->tab == 2) { w->dirty = true; return; }      /* history graph + up time */
-    uint32_t ss = tm_status_sig(t->cpu_now, mem_pct);
+    uint32_t ss = tm_status_sig(t->cpu_now);
     bool status_changed = !t->status_sig_valid || ss != t->status_sig;
     if (status_changed) { t->status_sig = ss; t->status_sig_valid = true; }
     if (t->tab == 0) {
@@ -215,9 +219,16 @@ static void about_paint(window_t *w) {
 static void about_tick(window_t *w) {
     if (w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) w->dirty = true;
 }
+/* The rotating globe only needs frames while About is the active window;
+ * behind another window it is static, so stop waking and repainting for it. */
+static void about_activate(window_t *w, bool active) {
+    if (active) wm_set_timer(w, 1000, about_tick);
+    else wm_set_timer(w, 0, NULL);
+}
 void about_open(void) {
     window_t *w = wm_create("About " OS_NAME, -1, -1, 470, 352, WF_NO_MAX | WF_NO_MIN);
     w->paint = about_paint; w->icon = ICON_ABOUT;
+    w->activate = about_activate;
     wm_set_timer(w, 1000, about_tick);                 /* rotating globe/clock: 1 Hz is enough */
     wm_center(w);
 }

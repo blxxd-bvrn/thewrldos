@@ -42,6 +42,47 @@ The cooperative scheduler was replaced by a tick-driven, priority-aware preempti
   callback invoked from inside one still runs atomically. Kernel tasks run on the boot CPU
   only; the other CPUs remain parallel compute workers for 3D. There is no OOM killer yet.
 
+## Idle CPU findings and fixes
+
+A QEMU/TCG measurement pass (Task Manager plus host QEMU process CPU time) found
+and fixed several remaining CPU-usage problems:
+
+- **Task Manager sample rounding and self-repaint.** `cpu_usage_percent()` used
+  `100 - floor(idle*100/dt)`, so one 4 ms tick in a 1 s sample (0.4%) displayed
+  as 1%. The Processes-tab hash also included `task->state` (READY/SLEEPING,
+  not displayed), causing a full repaint almost every second; that repaint
+  pushed another busy tick into the next sample. Busy percentage is now
+  rounded to nearest, and the hash covers only displayed fields.
+- **Caret blink leak.** A focused text box installed a 500 ms window timer that
+  was never cancelled on focus loss or window deactivation. Caret deadlines are
+  now tracked separately (`window.blink_next`) and cleared when no active
+  focused text box is painted.
+- **Linux reclaim rescan storm.** `pmm_alloc_raw()` ran `mem_reclaim(32)` (up
+  to 200k PTE visits) on every page allocation while the pool was under the
+  256-page watermark. Background reclaim is now throttled to one attempt per
+  100 ms; `MADV_PAGEOUT` and emergency grow-failure reclaim are unchanged.
+- **`sigtimedwait(NULL)`** returned `-EAGAIN` immediately instead of blocking,
+  which could spin a retrying program; it now waits on the event channel.
+- **Device/network polling.** Idle USB HID polling is 62.5 Hz (125 Hz for 1 s
+  after input, was 125 Hz forever), idle USB audio 40 Hz, USB transfers spin
+  only for the first 2 ms before sleeping, `netd` no longer polls at 500 Hz
+  merely because an idle TCP connection exists, the Winsock poller runs at
+  40 Hz (event-woken) instead of 100 Hz, VirtIO-snd stops silent refills, and
+  media/devmgr rescans are slower.
+- **Idle halt accounting.** `cpu_idle_flag` is cleared on every real context
+  switch so a reschedule away from an `idle_hlt()` cannot mis-attribute later
+  ticks as idle or suppress preemption.
+- **GUI wakeups.** Logon/shutdown loops sleep 16 ms instead of looping on every
+  4 ms tick; clock/sidebar/balloon updates repaint only their own regions; the
+  sidebar skips sampling when closed; About stops waking when inactive.
+
+Measured result in QEMU/TCG: clean idle desktop **0%** in Task Manager (samples
+0/0/0) and host QEMU near 0% of one core; with e1000 NIC + USB keyboard/mouse +
+Intel HDA attached, idle Task Manager shows **~2%** (previously 2–3% with
+`usbd` reaching 1 s CPU time quickly; now its CPU time stays below 1 s over a
+35 s idle run). Remaining idle wake sources are the 250 Hz timer, GUI's 16 ms
+input-poll ceiling, usbd's 16 ms idle HID poll, and netd's 20 ms idle poll.
+
 ## Swap and page reclaim (64-bit Linux layer)
 
 The Linux address-space layer (`rust/src/kernel/lx/mem.rs`) now reclaims private pages under

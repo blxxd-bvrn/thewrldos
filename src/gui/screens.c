@@ -196,7 +196,7 @@ static int dialog_loop(const char *title, int kind) {
             if (click && nh >= 0) result = nh == 9 ? -1 : nh;
             if (nh != hot) { hot = nh; redraw = true; } else gfx_move_cursor(CURSOR_ARROW, ms.x, ms.y);
         }
-        task_yield(); idle_hlt();          /* the USB task polls the mouse and keyboard */
+        task_sleep(16);                    /* poll mouse/keyboard without waking on every tick */
     }
     canvas_free(bg);
     if (saved) memcpy(screen.px, saved->px, SCREEN_W * SCREEN_H * 4);
@@ -213,7 +213,7 @@ void shell_show_shutdown(void) {
         for (;;) {
             gui_heartbeat = timer_ticks();           /* asleep on purpose, not hung */
             if (keyboard_poll(&ke) || mouse_poll(&ms)) break;
-            task_yield(); idle_hlt();                     /* a USB keyboard or mouse must run to wake it */
+            task_sleep(16);                           /* let USB input run without a 250 Hz hlt loop */
         }
         wm_redraw_all();
     } else if (r == 1) shutdown_begin(false);

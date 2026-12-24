@@ -590,11 +590,14 @@ unsafe fn configure(st: &mut Stack, io: &mut netstack::Io) {
 }
 
 extern "C" fn net_loop(_arg: *mut c_void) {
-    /* Idle polling only needs to notice a link change; with TCP connections or recent
-     * traffic we poll the NIC faster for latency. Stack timers have millisecond-scale
-     * deadlines (RTO >= 1 s, ARP retry 250 ms, DHCP retry >= 1 s), so running them every
-     * 20 ms is plenty and avoids walking the connection list hundreds of times a second. */
+    /* Idle polling only needs to notice a link change; after actual traffic we poll the
+     * NIC faster for latency, but an idle open connection is not traffic. Stack timers
+     * have millisecond-scale deadlines (RTO >= 1 s, ARP retry 250 ms, DHCP retry >= 1 s),
+     * so running them every 20 ms is plenty and avoids walking the connection list
+     * hundreds of times a second. With the link down or the adapter off, only the link
+     * state is checked, so a much slower cadence is enough. */
     const IDLE_MS: u32 = 20;
+    const DOWN_MS: u32 = 100;
     const ACTIVE_MS: u32 = 2;
     const DHCP_MS: u32 = 2;
     const TICK_MS: u32 = 20;
@@ -659,9 +662,9 @@ extern "C" fn net_loop(_arg: *mut c_void) {
             last_conns = conns;
             let busy = (busy_until.wrapping_sub(tnow) as i32) > 0;
             let dhcp_fast = dhcp_pending && tnow.wrapping_sub(dhcp_since) < DHCP_FAST_MS;
-            let ms = if disabled || !up { IDLE_MS }
+            let ms = if disabled || !up { DOWN_MS }
                      else if dhcp_fast { DHCP_MS }
-                     else if conns > 0 || busy { ACTIVE_MS }
+                     else if busy { ACTIVE_MS }
                      else { IDLE_MS };
             sleep(ms);
         }

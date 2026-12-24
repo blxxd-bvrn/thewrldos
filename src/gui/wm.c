@@ -119,7 +119,7 @@ static void set_active(window_t *w) {
     window_t *old = wm_active;
     wm_active = w;
     if (old && wm_alive(old)) { old->ui.focus = old->ui.focus; if (old->activate) old->activate(old, false); old->dirty = true; }
-    if (w && w->activate) w->activate(w, true);
+    if (w) { if (w->activate) w->activate(w, true); w->dirty = true; }   /* repaint so an active text box re-arms its caret */
     if (w && tts_narrator && !(w->flags & WF_POPUP) && w->title[0]) tts_narrate(w->title);
     wm_need_redraw = true;
 }
@@ -1279,6 +1279,15 @@ void wm_run(void) {
                 fn(w);
             }
         }
+        /* Caret blink is tracked separately from a window's own timer so the
+         * two cannot cancel each other, and only runs while a focused text box
+         * is being drawn in the active window. */
+        for (int i = 0; i < nwin; i++) {
+            window_t *w = wins[i];
+            if (!w->blink_next || (int32_t)(now - w->blink_next) < 0) continue;
+            w->blink_next = now + 500;
+            if (w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) w->dirty = true;
+        }
         for (int i = 0; i < nwin; i++) {
             window_t *w = wins[i];
             if (!(w->flags & WF_NOMEM)) continue;
@@ -1353,10 +1362,16 @@ void wm_run(void) {
         if (wm_need_redraw || dmg_on || input_pending || wm_any_dirty() || ndying || defn || shell_restart_req) wait = 1;
         for (int i = 0; i < nwin; i++) {
             window_t *w = wins[i];
-            if (!w->timer || !w->timer_ms) continue;
-            int32_t rem = (int32_t)(w->timer_next - wake);
-            if (rem <= 0) { wait = 1; break; }
-            if ((uint32_t)rem < wait) wait = (uint32_t)rem;
+            if (w->timer && w->timer_ms) {
+                int32_t rem = (int32_t)(w->timer_next - wake);
+                if (rem <= 0) { wait = 1; break; }
+                if ((uint32_t)rem < wait) wait = (uint32_t)rem;
+            }
+            if (w->blink_next && w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) {
+                int32_t rem = (int32_t)(w->blink_next - wake);
+                if (rem <= 0) { wait = 1; break; }
+                if ((uint32_t)rem < wait) wait = (uint32_t)rem;
+            }
         }
         if (wait > 1) {
             int32_t rem = (int32_t)((last_tick + 250) - wake);

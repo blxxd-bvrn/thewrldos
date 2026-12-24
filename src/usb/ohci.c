@@ -116,6 +116,11 @@ typedef struct {
 static uint32_t or32(ohci_t *o, int off) { return o->mmio[off / 4]; }
 static void ow32(ohci_t *o, int off, uint32_t v) { o->mmio[off / 4] = v; }
 static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_yield(); }
+static void udelay_ms(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1); }
+static void wait_step(uint32_t t0) {
+    if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+    else task_sleep(1);
+}
 static uint32_t phys(const void *p) { return (uint32_t)(uintptr_t)p; }
 
 static void td_fill(td_t *t, uint32_t dp, uint32_t toggle, const void *buf, int len) {
@@ -193,7 +198,7 @@ static int ohci_wait(ohci_t *o, int first, int n, int timeout_ms) {
             if (i == n - 1 && cc != 0xF) return 0;
         }
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) return -2;
-        task_yield();
+        wait_step(t0);
     }
 }
 
@@ -399,13 +404,13 @@ static bool ohci_port_reset(usb_hcd_t *h, int port, bool *low_speed)
     if (!(v & RH_PS_CCS)) return false;
     if (!(v & RH_PS_PPS)) {
         ow32(o, p, RH_PS_PPS);
-        uwait(20);
+        udelay_ms(20);
         v = or32(o, p);
     }
     if (!(v & RH_PS_PRS)) {
         ow32(o, p, RH_PS_PRS);
         uint32_t t0 = timer_ticks();
-        while ((or32(o, p) & RH_PS_PRS) && (int32_t)(timer_ticks() - t0) < 200) task_yield();
+        while ((or32(o, p) & RH_PS_PRS) && (int32_t)(timer_ticks() - t0) < 200) wait_step(t0);
     }
     v = or32(o, p);
     ow32(o, p, RH_CHANGES);                              /* write one to clear */
@@ -452,22 +457,22 @@ static int ohci_init(ohci_t *o, const pci_dev_t *pd)
         ow32(o, HC_INTR_ENABLE, 1u << 30);                   /* OwnershipChange */
         ow32(o, HC_COMMAND, 1u << 3);                        /* OwnershipChangeRequest */
         uint32_t t1 = timer_ticks();
-        while ((or32(o, HC_CONTROL) & (1u << 8)) && (int32_t)(timer_ticks() - t1) < 1000) task_yield();
+        while ((or32(o, HC_CONTROL) & (1u << 8)) && (int32_t)(timer_ticks() - t1) < 1000) task_sleep(1);
         if (or32(o, HC_CONTROL) & (1u << 8)) { klog("ohci: the BIOS kept the controller; taking it"); ow32(o, HC_CONTROL, or32(o, HC_CONTROL) & ~(1u << 8)); }
     }
     ow32(o, HC_INTR_DISABLE, 0xFFFFFFFFu);
     ow32(o, HC_COMMAND, CMD_HCR);
     uint32_t t0 = timer_ticks();
-    while ((or32(o, HC_COMMAND) & CMD_HCR) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
-    uwait(10);
+    while ((or32(o, HC_COMMAND) & CMD_HCR) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
+    udelay_ms(10);
     ow32(o, HC_CONTROL, CTRL_CBSR);                      /* reset state */
     t0 = timer_ticks();
     while (((or32(o, HC_CONTROL) & CTRL_HCFS) != 0) &&
-           (int32_t)(timer_ticks() - t0) < 100) task_yield();
+           (int32_t)(timer_ticks() - t0) < 100) task_sleep(1);
     ow32(o, HC_CONTROL, CTRL_OPER | CTRL_CBSR);
     t0 = timer_ticks();
     while (((or32(o, HC_CONTROL) & CTRL_HCFS) != CTRL_OPER) &&
-           (int32_t)(timer_ticks() - t0) < 100) task_yield();
+           (int32_t)(timer_ticks() - t0) < 100) task_sleep(1);
 
     uint32_t desc_a = or32(o, HC_RH_DESC_A);
     o->ports = (int)(desc_a & 0xFF);
@@ -515,7 +520,7 @@ static int ohci_init(ohci_t *o, const pci_dev_t *pd)
         uint32_t v = or32(o, HC_RH_PORT(p));
         if (!(v & RH_PS_PPS)) ow32(o, HC_RH_PORT(p), RH_PS_PPS);
     }
-    uwait(100);
+    udelay_ms(100);
 
     o->hcd.name = "OHCI";
     o->hcd.control = ohci_control;

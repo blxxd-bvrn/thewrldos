@@ -56,18 +56,32 @@ unsafe fn pmm_grow() -> bool {
     true
 }
 const RECLAIM_WATERMARK: u32 = 256;
+/* One reclaim scan can walk RECLAIM_SCAN_WORK PTEs, so under the watermark it
+ * must not run on every allocation: while the free pool sits below 256 pages
+ * that would rescan the address spaces for each page handed out. Throttle
+ * background reclaim to one attempt per interval; growing the pool still keeps
+ * allocations going in between. */
+const RECLAIM_INTERVAL_MS: u32 = 100;
+static mut RECLAIM_TRIED: bool = false;
+static mut RECLAIM_LAST_TICK: u32 = 0;
 /// A 4 KiB page from the pool, reclaiming swapped-out/idle process pages when
 /// the free pool runs low. Reclaim is guarded against recursion by RECLAIMING.
 pub unsafe fn pmm_alloc_raw() -> *mut u8 {
     let pressure = FREE_LIST.is_null() || TOTAL.saturating_sub(USED) < RECLAIM_WATERMARK;
     if pressure && !RECLAIMING {
-        let mut freed = mem_reclaim(32);
-        if freed == 0 && FREE_LIST.is_null() {
-            /* the first pass only cleared accessed bits; a second pass can now
-             * swap/drop the pages whose A bit is clear */
-            freed = mem_reclaim(32);
+        let now = timer_ticks();
+        let due = !RECLAIM_TRIED || now.wrapping_sub(RECLAIM_LAST_TICK) >= RECLAIM_INTERVAL_MS;
+        if due {
+            RECLAIM_TRIED = true;
+            RECLAIM_LAST_TICK = now;
+            let mut freed = mem_reclaim(32);
+            if freed == 0 && FREE_LIST.is_null() {
+                /* the first pass only cleared accessed bits; a second pass can now
+                 * swap/drop the pages whose A bit is clear */
+                freed = mem_reclaim(32);
+            }
+            let _ = freed;
         }
-        let _ = freed;
     }
     if FREE_LIST.is_null() {
         if !pmm_grow() {

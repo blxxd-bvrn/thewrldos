@@ -135,9 +135,23 @@ static void check(void) {
     }
     boot_done = true;
 }
+static bool any_removable(void) {
+    for (int i = 0; i < blk_count(); i++) {
+        blkdev_t *d = blk_get(i);
+        if (!d || d->dead || !d->removable) continue;
+        if (system_volume && d->index == system_disk_index) continue;
+        return true;
+    }
+    return false;
+}
 static void media_task(void *arg) {
     (void)arg;
-    for (;;) { check(); task_sleep(1500); }
+    for (;;) {
+        check();
+        /* Only a machine with a removable drive needs the 1.5 s check; otherwise
+         * sleep longer and let a later plug-in be noticed within a few seconds. */
+        task_sleep(any_removable() ? 1500 : 5000);
+    }
 }
 void media_init(void) { task_create("mediad", media_task, NULL, 64 * 1024); }
 

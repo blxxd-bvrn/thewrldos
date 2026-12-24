@@ -152,7 +152,13 @@ static void w32(xhci_t *x, int off, uint32_t v) { x->mmio[off / 4] = v; }
 static uint64_t r64(xhci_t *x, int off) { return (uint64_t)r32(x, off) | ((uint64_t)r32(x, off + 4) << 32); }
 static void w64(xhci_t *x, int off, uint64_t v) { w32(x, off, (uint32_t)v); w32(x, off + 4, (uint32_t)(v >> 32)); }
 static void ring_doorbell(xhci_t *x, int slot, int target) { w32(x, x->dboff + slot * 4, (uint32_t)target); }
-static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_yield(); }
+static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1); }
+/* Poll briefly for hardware that answers within a frame; after that sleep
+ * whole ticks so a stalled device/controller wait does not spin the CPU. */
+static void wait_step(uint32_t t0) {
+    if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+    else task_sleep(1);
+}
 
 /* ---------------- rings ---------------- */
 static void ring_init(ring_t *r, int entries, bool linked)
@@ -294,7 +300,7 @@ static bool evt_wait(xhci_t *x, uint32_t type, uint64_t match, int timeout_ms,
         /* The controller answers out of its own memory; waiting for that is not
          * work, so let the other tasks (and the idle loop) have the CPU. A
          * register that is polled in a tight loop burns it for nothing. */
-        task_yield();
+        wait_step(t0);
     }
 }
 
@@ -610,7 +616,7 @@ static int xhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
         if (take_event(x, TRB_TRANSFER, last, &s, &c)) { code = TRB_CODE(s); done = true; break; }
         /* an error ends the transfer at the stage it happened in */
         if (pend_take_error(x, first, mid, &code)) { done = true; break; }
-        task_yield();                       /* waiting is not work */
+        wait_step(t0);                      /* waiting is not work */
     }
     if (!done || (code != CC_SUCCESS && code != CC_SHORT)) {
         if (done) {
@@ -738,14 +744,14 @@ static bool xhci_port_reset(usb_hcd_t *h, int port, bool *low_speed)
     }
     w32(x, x->op + PORTSC(port), (v & ~(PORT_PED | PORT_CHANGE)) | PORT_PR);
     uint32_t t0 = timer_ticks();
-    while (!(r32(x, x->op + PORTSC(port)) & PORT_PRC) && (int32_t)(timer_ticks() - t0) < 200) task_yield();
+    while (!(r32(x, x->op + PORTSC(port)) & PORT_PRC) && (int32_t)(timer_ticks() - t0) < 200) wait_step(t0);
     v = r32(x, x->op + PORTSC(port));
     if (!(v & PORT_PRC)) { klog("xhci: port %d reset did not finish", port + 1); usb_diag("xHCI p%d no PRC", port + 1); return false; }
     w32(x, x->op + PORTSC(port), v & ~(PORT_PED | PORT_PR)); /* clear change bits, PED and reset */
     v = r32(x, x->op + PORTSC(port));
     if (!(v & PORT_CCS)) return false;
     t0 = timer_ticks();
-    while (!(v & PORT_PED) && (int32_t)(timer_ticks() - t0) < 100) { task_yield(); v = r32(x, x->op + PORTSC(port)); }
+    while (!(v & PORT_PED) && (int32_t)(timer_ticks() - t0) < 100) { wait_step(t0); v = r32(x, x->op + PORTSC(port)); }
     if (!(v & PORT_PED)) { klog("xhci: port %d did not enable", port + 1); usb_diag("xHCI p%d no PED", port + 1); return false; }
     x->port_speed[port] = (uint8_t)((v >> 10) & 0xF);
     w32(x, x->op + PORTSC(port), v & ~(PORT_PED | PORT_PR)); /* clear CSC/PEC/PRC */
@@ -866,7 +872,7 @@ static void xhci_handoff(xhci_t *x, uint32_t hcc1)
                 w32(x, off, (cap & ~(1u << 16)) | (1u << 24));
                 uint32_t t0 = timer_ticks();
                 while ((r32(x, off) & (1u << 16)) && (int32_t)(timer_ticks() - t0) < 1000)
-                    task_yield();
+                    task_sleep(1);
                 if (r32(x, off) & (1u << 16)) {
                     klog("xhci: the BIOS kept the controller; taking it");
                     w32(x, off, (r32(x, off) & ~(1u << 16)) | (1u << 24));
@@ -907,9 +913,9 @@ static int xhci_init(xhci_t *x, const pci_dev_t *pd)
     xhci_handoff(x, hcc1);
     w32(x, x->op + USBCMD, CMD_HCRST);
     uint32_t t0 = timer_ticks();
-    while ((r32(x, x->op + USBCMD) & CMD_HCRST) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
+    while ((r32(x, x->op + USBCMD) & CMD_HCRST) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
     t0 = timer_ticks();
-    while ((r32(x, x->op + USBSTS) & STS_CNR) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
+    while ((r32(x, x->op + USBSTS) & STS_CNR) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
     w32(x, x->op + PAGESIZE, 1);                              /* 4 KiB pages */
 
     ring_init(&x->cmd, 64, true);
@@ -948,7 +954,7 @@ static int xhci_init(xhci_t *x, const pci_dev_t *pd)
     w64(x, x->rtsoff + 0x38, x->evt.phys | 8);                /* ERDP */
     w32(x, x->op + USBCMD, CMD_RUN);
     t0 = timer_ticks();
-    while ((r32(x, x->op + USBSTS) & STS_HCH) && (int32_t)(timer_ticks() - t0) < 500) task_yield();
+    while ((r32(x, x->op + USBSTS) & STS_HCH) && (int32_t)(timer_ticks() - t0) < 500) task_sleep(1);
 
     if (hcc1 & (1u << 3)) {                                   /* ports have power control */
         for (int p = 0; p < x->max_ports; p++) {

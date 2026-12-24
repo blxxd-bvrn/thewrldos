@@ -543,7 +543,6 @@ pub unsafe fn lx_signal_sigtimedwait(p: *mut LxProc, uset: u64, uinfo: u64, utim
             return sig as i64;
         }
         if timed && timer_ticks().wrapping_sub(deadline) as i32 >= 0 { return -EAGAIN; }
-        if !timed { return -EAGAIN; }
         if (*p).exiting { return -EINTR; }
         if lx_signal_check(th) { return -EINTR; }
         super::wait_event(if timed { deadline.wrapping_sub(timer_ticks()) } else { 0 });

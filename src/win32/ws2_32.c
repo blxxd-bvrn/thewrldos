@@ -153,7 +153,10 @@ static void poller(void *arg) {
             if (active) poll_socket(k, p);
         }
         if (!events) { poller_running = false; return; }
-        task_sleep(10);
+        /* Net activity wakes this event channel from net_rx through
+         * lx::wake_events(), so only a short timeout is needed to notice
+         * state changes that do not involve an arriving packet. */
+        task_sleep_event(25);
     }
 }
 static void start_poller(void) { if (!poller_running) { poller_running = true; if (!task_create("winsock", poller, NULL, 16 * 1024)) poller_running = false; } }

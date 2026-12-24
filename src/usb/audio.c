@@ -675,9 +675,9 @@ void usb_audio_poll(void)
 {
     if (want_new) { want_new = false; if (ua.dev) ua_reformat(); }
     if (!ua.started || !ua.dev) return;
-    ua_reap();                                       /* always collect finished packets */
     /* Nothing is playing (or another card is the output): let the queue drain
      * and leave the endpoint idle instead of feeding silence forever. */
+    if (ua.queued) ua_reap();                        /* collect finished packets */
     if (!audio_usb_active()) return;
     ua_feed();
     if (!ua.said && ua.played >= 100) {

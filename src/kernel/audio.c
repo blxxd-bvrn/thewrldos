@@ -1373,16 +1373,14 @@ static void audio_tick(uint32_t t) {
     if ((t & 3) != 0 || !dev || dev == DEV_USB) return;
     /* Keep refilling long enough to flush the queued sound out of the ring,
      * then leave the card looping over silence until a stream or voice starts.
-     * VirtIO sound hands periods back through its queue, so it keeps its own
-     * refill cadence. */
-    if (dev != DEV_VIRTIO) {
-        if (audio_mix_silent()) {
-            if (audio_silent_ticks > 40) return;
-            audio_silent_ticks++;
-        } else {
-            if (audio_silent_ticks > 40) audio_refill_wake = true;
-            audio_silent_ticks = 0;
-        }
+     * VirtIO sound works the same way: its used ring is drained and refilled
+     * when playback resumes, so it does not need a silence packet every tick. */
+    if (audio_mix_silent()) {
+        if (audio_silent_ticks > 40) return;
+        audio_silent_ticks++;
+    } else {
+        if (audio_silent_ticks > 40) audio_refill_wake = true;
+        audio_silent_ticks = 0;
     }
     uint64_t a = rdtsc();
     refill();
