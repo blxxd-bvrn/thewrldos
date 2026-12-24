@@ -494,9 +494,8 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
             ptr::copy_nonoverlapping(addr(cur) as *const u8, pg, PAGE as usize);
             *dp = pg as u64 | (cur & !ADDR_MASK);
             (*dst).pages += 1;
-            /* the kernel is not preempted: a big process (a web browser holds hundreds of
-             * megabytes) would otherwise stop the desktop for the whole copy */
-            if (*dst).pages & 255 == 0 { task_yield(); }
+            /* Do not schedule mid-clone: dst is already on ALL_VMS and another task's
+             * reclaim could mutate it while it is only partly populated. */
             va += PAGE;
         }
         v = (*v).next;
@@ -805,7 +804,8 @@ pub unsafe fn uvm_fault(vm: *mut Uvm, a: u64, write: bool) -> bool {
 pub unsafe fn uvm_dontneed(vm: *mut Uvm, start: u64, end: u64) {
     let mut v = (*vm).vmas;
     while !v.is_null() {
-        if (*v).start < end && (*v).end > start {
+        if (*v).flags & VMF_LOCK != 0 { v = (*v).next; continue; }
+        if (*v).start < end && (*v).end > start && (*v).fdata.is_null() {
             let mut va = (*v).start.max(start) & !(PAGE - 1);
             let stop = (*v).end.min(end);
             while va < stop {
@@ -884,14 +884,9 @@ unsafe fn reclaim_pte(vm: *mut Uvm, v: *mut Vma, pte: *mut u64, va: u64, force: 
         invlpg(va);
         return false;
     }
-    let file_private = !(*v).fdata.is_null() && (*v).shm.is_null() && (*v).flags & VMF_SHARED == 0;
-    if file_private && e & PTE_D == 0 {
-        pmm_free(addr(e) as *mut u8);
-        *pte = 0;
-        invlpg(va);
-        (*vm).pages = (*vm).pages.saturating_sub(1);
-        return true;
-    }
+    /* File-backed pages keep their raw Vma.fdata backing pointer; do not drop them
+     * here (an unlinked/replaced file could leave that pointer stale on refault). Anon
+     * pages are still dropped when zero and everything else can be swapped out. */
     let pg = addr(e) as *mut u8;
     /* Only anonymous pages can be dropped when all zero: a file-backed private
      * page reloads the file on the next fault, not zeros. */

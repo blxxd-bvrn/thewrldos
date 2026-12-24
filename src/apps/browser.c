@@ -39,7 +39,7 @@ static const char *home_url(void) {
 #define STATUS_H 22
 #define SB_W 16
 
-enum { BM_NEWTAB = 50, BM_CLOSETAB, BM_NEW = 1, BM_OPEN, BM_SAVE, BM_CLOSE, BM_SOURCE, BM_REFRESH, BM_STOP, BM_BACK, BM_FWD, BM_HOME, BM_ABOUT, BM_ADBLOCK, BM_ADALLOW, BM_ADLIST, BM_JS, BM_CONSOLE, BM_INETOPTS, BM_FAV0 = 100 };
+enum { BM_NEWTAB = 50, BM_CLOSETAB, BM_ADD_FAV = 60, BM_FAVEDIT, BM_NEW = 1, BM_OPEN, BM_SAVE, BM_CLOSE, BM_SOURCE, BM_REFRESH, BM_STOP, BM_BACK, BM_FWD, BM_HOME, BM_ABOUT, BM_ADBLOCK, BM_ADALLOW, BM_ADLIST, BM_JS, BM_CONSOLE, BM_INETOPTS, BM_FAV0 = 100, BM_UFAV0 = 200 };
 static void br_menu(window_t *w, int id);
 
 typedef struct {
@@ -1194,6 +1194,30 @@ static uint8_t *data_url(const char *u, uint32_t *len) {
     *len = o;
     return out;
 }
+/* Pages from the web cannot read local files; local pages (wrld:, file:, about:, data:) can. */
+static bool page_may_read_file(const char *page_url) {
+    return !page_url || !*page_url || !strncasecmp(page_url, "file:", 5) || !strncasecmp(page_url, "wrld:", 5) ||
+           !strncasecmp(page_url, "about:", 6) || !strncasecmp(page_url, "data:", 5);
+}
+/* file:///C:/Some%20File.html#part -> C:\Some File.html */
+static void file_url_path(const char *url, char *out, int cap) {
+    const char *p = url + 5;
+    while (*p == '/') p++;
+    const char *end = p;
+    while (*end && *end != '?' && *end != '#' && *end != '\r' && *end != '\n') end++;
+    int o = 0;
+    for (const char *q = p; q < end && o < cap - 1; q++) {
+        unsigned char c;
+        if (*q == '%' && q + 2 < end && isxdigit((unsigned char)q[1]) && isxdigit((unsigned char)q[2])) {
+            char h[3] = { q[1], q[2], 0 };
+            c = (unsigned char)strtoul(h, NULL, 16);
+            q += 2;
+        } else c = (unsigned char)*q;
+        out[o++] = c == '/' ? '\\' : (char)c;
+    }
+    out[o] = 0;
+    while (o > 3 && out[o - 1] == '\\') out[--o] = 0;
+}
 static bool load_images(browser_t *b, job_t *j, page_t *p) {
     uint32_t last_layout = timer_ticks();
     for (int i = 0; i < p->nimgs; i++) {
@@ -1205,9 +1229,11 @@ static bool load_images(browser_t *b, job_t *j, page_t *p) {
         if (!c && !browser_show_images) {}                   /* Internet Options: pictures off */
         else if (!c && !strncmp(im->url, "data:", 5)) { uint32_t l; uint8_t *d = data_url(im->url, &l); if (d) { c = image_decode(d, l, err, sizeof err); kfree(d); } }
         else if (!c && !strncasecmp(im->url, "file:", 5)) {
-            const char *pth = im->url + 5; while (*pth == '/') pth++;
-            uint32_t l; uint8_t *d = vfs_read_file(pth, &l);
-            if (d) { c = image_decode(d, l, err, sizeof err); kfree(d); }
+            if (page_may_read_file(p->url)) {
+                char vp[600]; file_url_path(im->url, vp, sizeof vp);
+                uint32_t l; uint8_t *d = vfs_read_file(vp, &l);
+                if (d) { c = image_decode(d, l, err, sizeof err); kfree(d); }
+            }
         } else if (!c && (!strncasecmp(im->url, "http://", 7) || !strncasecmp(im->url, "https://", 8))) {
             char s[300]; snprintf(s, sizeof s, "Downloading picture %d of %d...", i + 1, p->nimgs); set_status(b, s);
             http_response_t r;
@@ -1275,9 +1301,11 @@ static void run_scripts(browser_t *b, job_t *j, page_t *p) {
             if (!p->ads_ok && adblock_blocks(abs, p->url)) { p->blocked++; continue; }
             char st[300]; snprintf(st, sizeof st, "Downloading script %s...", abs); set_status(b, st);
             if (!strncasecmp(abs, "file:", 5)) {
-                const char *pth = abs + 5; while (*pth == '/') pth++;
-                uint32_t l; uint8_t *d = vfs_read_file(pth, &l);
-                if (d) { rc = js_page_eval(p->js, (const char *)d, l, abs); kfree(d); }
+                if (page_may_read_file(p->url)) {
+                    char vp[600]; file_url_path(abs, vp, sizeof vp);
+                    uint32_t l; uint8_t *d = vfs_read_file(vp, &l);
+                    if (d) { rc = js_page_eval(p->js, (const char *)d, l, abs); kfree(d); }
+                }
             } else {
                 http_response_t r;
                 if (http_get(abs, &r, NULL, NULL) && r.status == 200) rc = js_page_eval(p->js, (const char *)r.body, r.body_len, abs);
@@ -1336,6 +1364,38 @@ static ctrl_t *ctrl_for(page_t *p, node_t *n, int *idx) {
     for (int i = 0; i < p->nctrls; i++) if (p->ctrls[i].node == n) { if (idx) *idx = i; return &p->ctrls[i]; }
     return NULL;
 }
+/* Reset a form to the values in its HTML (value/checked/selected attributes and textarea text). */
+static void reset_form(page_t *p, int form) {
+    for (int i = 0; i < p->nctrls; i++) {
+        ctrl_t *c = &p->ctrls[i];
+        if (c->form != form || !c->node) continue;
+        switch (c->type) {
+        case C_TEXT: case C_PASSWORD: case C_HIDDEN: {
+            const char *v = node_attr(c->node, "value");
+            strlcpy(c->value, v ? v : "", sizeof c->value);
+            break;
+        }
+        case C_TEXTAREA:
+            if (c->node->first && c->node->first->type == 1) strlcpy(c->value, c->node->first->text, sizeof c->value);
+            else c->value[0] = 0;
+            break;
+        case C_CHECK: case C_RADIO:
+            c->checked = node_attr(c->node, "checked") != NULL;
+            break;
+        case C_SELECT: {
+            int sel = 0, iopt = 0;
+            for (node_t *o = c->node->first; o; o = o->next) {
+                if (o->type || strcmp(o->tag, "option")) continue;
+                if (node_attr(o, "selected")) { sel = iopt; break; }
+                iopt++;
+            }
+            c->sel = c->nopts ? CLAMP(sel, 0, c->nopts - 1) : 0;
+            break;
+        }
+        default: break;
+        }
+    }
+}
 static void submit_with_event(browser_t *b, page_t *p, int form, int submitter) {
     if (form >= 0 && form < p->nforms && p->forms[form].node && js_page_dispatch(p->js, p->forms[form].node, "submit", 0)) return;
     submit_form(b, form, submitter);
@@ -1345,6 +1405,7 @@ static void click_default(browser_t *b, page_t *p, node_t *n) {
     int ci; ctrl_t *c = ctrl_for(p, n, &ci);
     if (c) {
         if (c->type == C_SUBMIT) submit_with_event(b, p, c->form, ci);
+        else if (c->type == C_RESET) { reset_form(p, c->form); if (b->w) b->w->dirty = true; }
         else if (c->type == C_CHECK || c->type == C_RADIO) js_page_dispatch(p->js, c->node, "change", 0);
         return;
     }
@@ -1507,11 +1568,11 @@ static void load_stylesheets(browser_t *b, job_t *j, page_t *p) {
         char msg[160]; snprintf(msg, sizeof msg, "Loading style sheet %d of %d...", i + 1, d->nlinks);
         set_status(b, msg);
         if (!strncasecmp(abs, "file:", 5)) {
-            const char *pth = abs + 5; while (*pth == '/') pth++;
-            char vp[512]; strlcpy(vp, pth, sizeof vp);
-            for (char *q = vp; *q; q++) if (*q == '/') *q = '\\';
-            vnode_t *n = vfs_resolve(vp, NULL);
-            if (n && !n->dir && n->data) { html_add_stylesheet(d, (const char *)n->data, MIN(n->size, 512u * 1024), d->links[i].sheet); got++; }
+            if (page_may_read_file(p->url)) {
+                char vp[512]; file_url_path(abs, vp, sizeof vp);
+                vnode_t *n = vfs_resolve(vp, NULL);
+                if (n && !n->dir && n->data) { html_add_stylesheet(d, (const char *)n->data, MIN(n->size, 512u * 1024), d->links[i].sheet); got++; }
+            }
             continue;
         }
         if (strncasecmp(abs, "http:", 5) && strncasecmp(abs, "https:", 6)) continue;
@@ -1535,10 +1596,7 @@ static void nav_worker(void *arg) {
     if (!strcasecmp(url, HOME_URL) || !strcasecmp(url, "about:home")) p = page_from_html(HOME_URL, home_html, strlen(home_html), "utf-8");
     else if (!strcasecmp(url, "about:blank")) p = page_from_html(url, "<html><body></body></html>", 26, NULL);
     else if (!strncasecmp(url, "file:", 5)) {
-        const char *pth = url + 5; while (*pth == '/') pth++;
-        char vp[512]; strlcpy(vp, pth, sizeof vp);
-        for (char *q = vp; *q; q++) { if (*q == '/') *q = '\\'; if (*q == '%' && q[1] == '2' && q[2] == '0') { *q = ' '; memmove(q + 1, q + 3, strlen(q + 3) + 1); } }
-        int vl = strlen(vp); if (vl > 3 && vp[vl - 1] == '\\') vp[vl - 1] = 0;
+        char vp[512]; file_url_path(url, vp, sizeof vp);
         vnode_t *n = vfs_resolve(vp, NULL);
         if (!n) { char *e = error_html(url, "File not found", "The file or folder could not be found on this computer."); p = page_from_html(url, e, strlen(e), NULL); kfree(e); }
         else if (n->dir) { char *h = dir_listing_html(vp, n); p = page_from_html(url, h, strlen(h), NULL); kfree(h); }
@@ -1582,12 +1640,32 @@ static void nav_worker(void *arg) {
                 char sch[8], host[256], path[1024]; uint16_t port;
                 url_parse(r.url, sch, host, sizeof host, &port, path, sizeof path);
                 char *q = strchr(path, '?'); if (q) *q = 0;
-                const char *base = strrchr(path, '/'); base = base && base[1] ? base + 1 : "download.bin";
-                char dst[600]; snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s", base);
+                const char *base0 = strrchr(path, '/'); base0 = base0 && base0[1] ? base0 + 1 : "download.bin";
+                char base[256]; int bo = 0;
+                for (const char *s = base0; *s && bo < (int)sizeof base - 1; s++) {
+                    unsigned char c;
+                    if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
+                        char hx[3] = { s[1], s[2], 0 }; c = (unsigned char)strtoul(hx, NULL, 16); s += 2;
+                    } else c = (unsigned char)*s;
+                    base[bo++] = (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') ? '_' : (char)c;
+                }
+                base[bo] = 0;
+                if (!base[0] || !strcmp(base, ".") || !strcmp(base, "..")) strlcpy(base, "download.bin", sizeof base);
                 vfs_mkdir_p(USER_DOWNLOADS);
-                vfs_write_file(dst, r.body, r.body_len);
-                char *h = kmalloc(2048);
-                snprintf(h, 2048, "<html><head><title>Download complete</title></head><body><h2>Download complete</h2><p>Saved <b>%s</b> (%u bytes) to <a href=\"file:///C:/Documents and Settings/User/Downloads/\">Downloads</a>.</p></body></html>", base, r.body_len);
+                char dst[700];
+                for (int n = 0; n < 1000; n++) {
+                    if (!n) snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s", base);
+                    else {
+                        char stem[200], *ext = strrchr(base, '.');
+                        if (ext) { int sl = MIN((int)(ext - base), (int)sizeof stem - 1); memcpy(stem, base, sl); stem[sl] = 0; snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s (%d)%s", stem, n, ext); }
+                        else snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s (%d)", base, n);
+                    }
+                    if (!vfs_resolve(dst, NULL)) break;
+                }
+                bool saved = vfs_write_file(dst, r.body, r.body_len) != NULL;
+                char *h = kmalloc(2400);
+                if (saved) snprintf(h, 2400, "<html><head><title>Download complete</title></head><body><h2>Download complete</h2><p>Saved <b>%s</b> (%u bytes) to <a href=\"file:///C:/Documents and Settings/User/Downloads/\">Downloads</a>.</p></body></html>", base, r.body_len);
+                else snprintf(h, 2400, "<html><head><title>Download failed</title></head><body><h2>Download failed</h2><p>The file could not be saved to Downloads (the disk may be full).</p></body></html>");
                 p = page_from_html(r.url, h, strlen(h), NULL); kfree(h);
             }
             if (p) { p->secure = r.secure; strlcpy(p->tls, r.tls_info, sizeof p->tls); }
@@ -1674,9 +1752,11 @@ static void normalize_address(const char *in, char *out, int cap) {
 
 /* ---------------- forms ---------------- */
 static void urlenc(char *out, int *o, int cap, const char *s) {
-    for (; *s && *o < cap - 4; s++) {
-        uint8_t c = *s;
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out[(*o)++] = c;
+    for (; *s; s++) {
+        uint8_t c = (uint8_t)*s;
+        int need = (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == ' ') ? 1 : 3;
+        if (*o + need >= cap - 1) break;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out[(*o)++] = (char)c;
         else if (c == ' ') out[(*o)++] = '+';
         else *o += snprintf(out + *o, cap - *o, "%%%02X", c);
     }
@@ -1697,9 +1777,13 @@ static void submit_form(browser_t *b, int form, int submitter) {
         case C_SUBMIT: if (i == submitter) v = c->value[0] ? c->value : c->label; break;
         }
         if (!v) continue;
-        if (o) q[o++] = '&';
-        urlenc(q, &o, sizeof q, c->name); q[o++] = '='; urlenc(q, &o, sizeof q, v);
+        if (o) { if (o + 1 >= (int)sizeof q) break; q[o++] = '&'; }
+        urlenc(q, &o, sizeof q, c->name);
+        if (o + 1 >= (int)sizeof q) break;
+        q[o++] = '=';
+        urlenc(q, &o, sizeof q, v);
     }
+    q[sizeof q - 1] = 0;
     form_t *f = &p->forms[form];
     if (f->post) browser_navigate_ext(b, f->action, q, true);
     else {
@@ -1859,14 +1943,19 @@ static void tri3(canvas_t *c, int x0, int y0, int x1, int y1, int x2, int y2, ui
 }
 /* a small drawn glyph button (the close cross on a tab); returns true when clicked */
 enum { GL_CLOSE };
-static bool glyph_btn(window_t *w, int cx, int cy, int r, int glyph, bool enabled, const chrome_t *k) {
+static bool glyph_btn(window_t *w, int cx, int cy, int r, int glyph, bool enabled, bool visible, const chrome_t *k) {
     canvas_t *c = w->surf;
     rect_t rr = R(cx - r, cy - r, 2 * r, 2 * r);
-    bool hot = enabled && ui_hover(w, rr), click = ui_click_area(w, rr) && enabled;
-    if (hot) fill_round_rect(c, rr.x, rr.y, rr.w, rr.h, 2, HEX(0xE9A7A0));
-    uint32_t g = hot ? HEX(0x7A1E14) : HEX(0x6B7A90);
-    (void)glyph;
-    draw_thick_line(c, cx - 3, cy - 3, cx + 3, cy + 3, 2, g); draw_thick_line(c, cx + 3, cy - 3, cx - 3, cy + 3, 2, g);
+    /* Always take the widget id, even when hidden, so hovering an inactive tab
+     * cannot shift the ids of the toolbar and address-bar widgets after it. */
+    bool click = ui_click_area(w, rr) && visible && enabled;
+    bool hot = visible && enabled && ui_hover(w, rr);
+    if (visible) {
+        if (hot) fill_round_rect(c, rr.x, rr.y, rr.w, rr.h, 2, HEX(0xE9A7A0));
+        uint32_t g = hot ? HEX(0x7A1E14) : HEX(0x6B7A90);
+        (void)glyph;
+        draw_thick_line(c, cx - 3, cy - 3, cx + 3, cy + 3, 2, g); draw_thick_line(c, cx + 3, cy - 3, cx - 3, cy + 3, 2, g);
+    }
     return click;
 }
 static uint32_t isqrt_u(uint32_t v) { uint32_t r = 0; while ((r + 1) * (r + 1) <= v) r++; return r; }
@@ -1924,6 +2013,106 @@ static void switch_tab(window_t *w, int i) {
 }
 static const char *fav_names[] = { "Wikipedia", "Hacker News", "CNN Lite", "NPR", "68k.news", "FrogFind" };
 static const char *favs[] = { "https://en.wikipedia.org/wiki/Main_Page", "https://news.ycombinator.com/", "https://lite.cnn.com/", "https://text.npr.org/", "http://68k.news/", "http://frogfind.com/" };
+/* Favorites the user adds are kept in C:\WRLD\favorites.txt (shared with the WebKit browser):
+ * one "name<TAB>url" line per entry. */
+#define FAVORITES_FILE "C:\\WRLD\\favorites.txt"
+#define MAX_USER_FAVS 8
+#define MAX_SHOWN_FAVS 8
+static struct { char name[96], url[768]; } user_favs[MAX_USER_FAVS];
+static int n_user_favs;
+static bool user_favs_loaded;
+static void rebuild_fav_menus(void);
+static void fav_load(void) {
+    user_favs_loaded = true; n_user_favs = 0;
+    uint32_t len = 0;
+    uint8_t *d = vfs_read_file(FAVORITES_FILE, &len);
+    if (!d) return;
+    uint32_t s = 0;
+    while (s < len && n_user_favs < MAX_USER_FAVS) {
+        uint32_t e = s;
+        while (e < len && d[e] != '\n' && d[e] != '\r') e++;
+        uint32_t a = s, b = e;
+        while (a < b && (d[a] == ' ' || d[a] == '\t')) a++;
+        while (b > a && (d[b - 1] == ' ' || d[b - 1] == '\t')) b--;
+        if (b > a && d[a] != '#') {
+            uint32_t tab = a;
+            while (tab < b && d[tab] != '\t') tab++;
+            if (tab < b) {
+                uint32_t u = tab + 1;
+                while (u < b && (d[u] == ' ' || d[u] == '\t')) u++;
+                if (u < b) {
+                    char *nm = user_favs[n_user_favs].name, *ur = user_favs[n_user_favs].url;
+                    uint32_t nl = MIN(tab - a, sizeof user_favs[0].name - 1);
+                    uint32_t ul = MIN(b - u, sizeof user_favs[0].url - 1);
+                    for (uint32_t i = 0; i < nl; i++) nm[i] = (char)d[a + i];
+                    nm[nl] = 0;
+                    for (uint32_t i = 0; i < ul; i++) ur[i] = (char)d[u + i];
+                    ur[ul] = 0;
+                    for (char *p = ur; *p; p++) if (*p == '\r' || *p == '\n' || *p == '\t') *p = ' ';
+                    for (char *p = nm; *p; p++) if (*p == '\r' || *p == '\n' || *p == '\t' || (unsigned char)*p < 32) *p = ' ';
+                    if (nm[0] && ur[0]) n_user_favs++;
+                }
+            }
+        }
+        s = e;
+        while (s < len && (d[s] == '\n' || d[s] == '\r')) s++;
+    }
+    kfree(d);
+}
+static void fav_save(void) {
+    uint32_t cap = (uint32_t)n_user_favs * 900 + 32;
+    char *out = kmalloc(cap);
+    if (!out) return;
+    int o = 0;
+    for (int i = 0; i < n_user_favs && o + 2 < (int)cap; i++)
+        o += snprintf(out + o, cap - (uint32_t)o, "%s\t%s\r\n", user_favs[i].name, user_favs[i].url);
+    vfs_mkdir_p("C:\\WRLD");
+    vfs_write_file(FAVORITES_FILE, out, o);
+    kfree(out);
+}
+static void fav_edit_file(void) {
+    if (!vfs_resolve(FAVORITES_FILE, NULL)) { vfs_mkdir_p("C:\\WRLD"); vfs_write_file(FAVORITES_FILE, "", 0); }
+    notepad_open(FAVORITES_FILE);
+}
+static bool fav_page_url(browser_t *b, char *out, int cap) {
+    if (!b) return false;
+    const char *u = b->page && b->page->url[0] ? b->page->url : b->addr;
+    if (!u || !*u) return false;
+    char tmp[1024];
+    normalize_address(u, tmp, sizeof tmp);
+    if (!tmp[0] || !strcasecmp(tmp, "about:blank")) return false;
+    strlcpy(out, tmp, cap);
+    return true;
+}
+static void fav_add_current(browser_t *b) {
+    fav_load(); rebuild_fav_menus();              /* pick up edits made in Notepad */
+    char url[768], name[96];
+    if (!fav_page_url(b, url, sizeof url)) {
+        strlcpy(b->status, "Open a page before adding it to Favorites.", sizeof b->status);
+        return;
+    }
+    for (int i = 0; i < n_user_favs; i++) if (!strcasecmp(user_favs[i].url, url)) {
+        strlcpy(b->status, "This page is already in Favorites.", sizeof b->status);
+        return;
+    }
+    if (n_user_favs >= MAX_USER_FAVS) {
+        strlcpy(b->status, "Favorites is full (8 entries): edit the list to make room.", sizeof b->status);
+        return;
+    }
+    if (b->page && b->page->title[0]) strlcpy(name, b->page->title, sizeof name);
+    else {
+        const char *s = strstr(url, "://"); s = s ? s + 3 : url;
+        strlcpy(name, s, sizeof name);
+    }
+    for (char *p = name; *p; p++) if (*p == '\r' || *p == '\n' || *p == '\t' || (unsigned char)*p < 32) *p = ' ';
+    if (!name[0]) strlcpy(name, url, sizeof name);
+    strlcpy(user_favs[n_user_favs].name, name, sizeof user_favs[n_user_favs].name);
+    strlcpy(user_favs[n_user_favs].url, url, sizeof user_favs[n_user_favs].url);
+    n_user_favs++;
+    fav_save();
+    rebuild_fav_menus();
+    snprintf(b->status, sizeof b->status, "Added to Favorites: %s", name);
+}
 /* the command bar's drop-down menus open under their buttons; their choices go to br_menu */
 static window_t *menu_owner;
 static void cmd_menu_cb(void *ctx, int id) { window_t *w = ctx; if (w == menu_owner && id > 0) br_menu(w, id); }
@@ -1951,13 +2140,20 @@ static void draw_tabs(window_t *w, brwin_t *bw, const chrome_t *k) {
     /* Favorites Center and Add to Favorites */
     rect_t fr = R(4, y0 + 3, 26, TABS_H - 7);
     if (flat_btn(w, fr)) {
-        static menu_item_t items[ARRAY_LEN(fav_names)];
-        for (unsigned i = 0; i < ARRAY_LEN(fav_names); i++) { items[i].label = fav_names[i]; items[i].id = BM_FAV0 + i; items[i].flags = 0; }
-        open_cmd_menu(w, fr, items, ARRAY_LEN(fav_names));
+        fav_load(); rebuild_fav_menus();
+        menu_item_t items[20]; int ni = 0;
+        for (unsigned i = 0; i < ARRAY_LEN(fav_names) && ni < 19; i++)
+            items[ni++] = (menu_item_t){ fav_names[i], BM_FAV0 + (int)i, 0 };
+        for (int i = 0; i < n_user_favs && i < MAX_SHOWN_FAVS && ni < 16; i++)
+            items[ni++] = (menu_item_t){ user_favs[i].name, BM_UFAV0 + i, 0 };
+        if (ni > 0) items[ni++] = (menu_item_t){ "-", 0, 0 };
+        if (ni < 19) items[ni++] = (menu_item_t){ "Add Current Page to Favorites", BM_ADD_FAV, 0 };
+        if (ni < 20) items[ni++] = (menu_item_t){ "Edit Favorites...", BM_FAVEDIT, 0 };
+        open_cmd_menu(w, fr, items, ni);
     }
     draw_star5(c, fr.x + 13, fr.y + fr.h / 2, 8);
     rect_t ar = R(32, y0 + 3, 26, TABS_H - 7);
-    if (flat_btn(w, ar)) { browser_t *b = active_tab(w); strlcpy(b->status, "Favorites are fixed in this version: they are in the Favorites menu.", sizeof b->status); w->dirty = true; }
+    if (flat_btn(w, ar)) { browser_t *b = active_tab(w); fav_add_current(b); w->dirty = true; }
     draw_star5(c, ar.x + 11, ar.y + ar.h / 2 - 1, 7);
     fill_rect(c, ar.x + 17, ar.y + ar.h / 2 + 1, 7, 2, HEX(0x2C9A2C)); fill_rect(c, ar.x + 19, ar.y + ar.h / 2 - 1, 2, 7, HEX(0x2C9A2C));
     vline(c, 62, y0 + 5, TABS_H - 10, k->line);
@@ -1979,8 +2175,9 @@ static void draw_tabs(window_t *w, brwin_t *bw, const chrome_t *k) {
     if (label_btn(w, cx, by, bh, ICON_HOME, NULL, false, &r)) browser_navigate_ext(active_tab(w), home_url(), NULL, true);
     int right = cx - 8;
     /* the tabs */
-    int x = 68, stub = 34, avail = right - x - stub;
-    int tw = MIN(210, MAX(70, avail / MAX(1, bw->n)));
+    int x = 68, stub = 34, avail = MAX(1, right - x - stub);
+    int tw = MIN(210, MAX(18, avail / MAX(1, bw->n)));
+    if (tw * bw->n > avail) tw = MAX(1, avail / MAX(1, bw->n));
     int close_req = -1, switch_req = -1;
     for (int i = 0; i < bw->n; i++) {
         browser_t *t = bw->tab[i];
@@ -2003,16 +2200,19 @@ static void draw_tabs(window_t *w, brwin_t *bw, const chrome_t *k) {
         if (t->loading && (!t->page || !t->page->title[0])) title = "Waiting for the page...";
         draw_text_ellipsis(c, FONT_UI, ix + 21, tr.y + (tr.h - font_height(FONT_UI)) / 2, tr.w - 21 - 6 - (on || hot ? 18 : 0), title, k->text);
         if (ui_click_area(w, tr)) switch_req = i;
-        if ((on || hot) && glyph_btn(w, tr.x + tr.w - 11, tr.y + tr.h / 2, 6, GL_CLOSE, true, k)) close_req = i;
+        if (glyph_btn(w, tr.x + tr.w - 11, tr.y + tr.h / 2, 6, GL_CLOSE, true, on || hot, k)) close_req = i;
         x += tw;
     }
-    if (bw->n < MAXTABS) {                                                   /* the small empty tab: a new one */
+    {   /* the small empty tab: a new one (always takes an id, even when 12 tabs are open) */
         rect_t sr = R(x + 1, y0 + 7, stub - 6, TABS_H - 7);
-        bool hot = ui_hover(w, sr);
-        gradient_round_rect(c, sr.x, sr.y, sr.w, sr.h + 4, 3, hot ? WHITE : HEX(0xF8FBFF), hot ? HEX(0xD9E8FA) : HEX(0xE1EAF5));
-        draw_round_rect(c, sr.x, sr.y, sr.w, sr.h + 4, 3, hot ? HEX(0x8FB0DC) : HEX(0xB8C8DE));
-        fill_rect(c, sr.x, y0 + TABS_H - 1, sr.w, 1, k->line);
-        if (ui_click_area(w, sr)) new_tab(w, home_url(), true);
+        bool click_new = ui_click_area(w, sr);
+        if (bw->n < MAXTABS) {
+            bool hot = ui_hover(w, sr);
+            gradient_round_rect(c, sr.x, sr.y, sr.w, sr.h + 4, 3, hot ? WHITE : HEX(0xF8FBFF), hot ? HEX(0xD9E8FA) : HEX(0xE1EAF5));
+            draw_round_rect(c, sr.x, sr.y, sr.w, sr.h + 4, 3, hot ? HEX(0x8FB0DC) : HEX(0xB8C8DE));
+            fill_rect(c, sr.x, y0 + TABS_H - 1, sr.w, 1, k->line);
+            if (click_new) new_tab(w, home_url(), true);
+        }
     }
     if (close_req >= 0) close_tab(w, close_req);
     else if (switch_req >= 0 && switch_req != bw->cur) switch_tab(w, switch_req);
@@ -2193,7 +2393,7 @@ static void br_mouse(window_t *w, int type, int mx, int my, int btn) {
             else if (c->type == C_RADIO) { for (int i = 0; i < b->page->nctrls; i++) { ctrl_t *o = &b->page->ctrls[i]; if (o->type == C_RADIO && o->form == c->form && !strcmp(o->name, c->name)) o->checked = false; } c->checked = true; }
             if (js && c->type != C_SELECT) { page_post(b->page, c->node, "click", 0); w->dirty = true; return; }
             if (c->type == C_SUBMIT) submit_form(b, c->form, ctl);
-            else if (c->type == C_RESET) { for (int i = 0; i < b->page->nctrls; i++) if (b->page->ctrls[i].form == c->form && (b->page->ctrls[i].type == C_TEXT || b->page->ctrls[i].type == C_TEXTAREA)) b->page->ctrls[i].value[0] = 0; }
+            else if (c->type == C_RESET) reset_form(b->page, c->form);
             else if (c->type == C_SELECT && c->nopts) {
                 menu_item_t mi[20]; int k = MIN(c->nopts, 20);
                 for (int i = 0; i < k; i++) { mi[i].label = c->opts[i]; mi[i].id = i; mi[i].flags = i == c->sel ? MI_CHECKED | MI_RADIO : 0; }
@@ -2208,6 +2408,12 @@ static void br_mouse(window_t *w, int type, int mx, int my, int btn) {
         w->dirty = true;
     }
 }
+static int key_lower_letter(key_event_t *e) {
+    int k = e->ch >= 'A' && e->ch <= 'Z' ? e->ch + 32 : e->ch;
+    if (k >= 'a' && k <= 'z') return k;
+    k = e->key >= 'A' && e->key <= 'Z' ? e->key + 32 : e->key;
+    return k >= 'a' && k <= 'z' ? k : 0;
+}
 static void br_key(window_t *w, key_event_t *e) {
     brwin_t *bw = w->data;
     browser_t *b = active_tab(w);
@@ -2218,36 +2424,60 @@ static void br_key(window_t *w, key_event_t *e) {
         else if (e->key == KEY_LEFT || e->key == KEY_RIGHT || e->key == KEY_END || e->key == KEY_HOME) bw->addr_all = false;
     }
     if (e->mods & MOD_CTRL) {
-        int ch = e->ch | 0x20;
+        int ch = key_lower_letter(e);
         if (ch == 't') { new_tab(w, home_url(), true); return; }
         if (ch == 'w') { close_tab(w, bw->cur); return; }
-        if (ch == 'l') { w->ui.focus = bw->addr_id; bw->addr_all = true; bw->addr_was_focused = true; w->dirty = true; return; }
+        if (ch == 'l' || ch == 'd') { w->ui.focus = bw->addr_id; bw->addr_all = true; bw->addr_was_focused = true; w->dirty = true; return; }
         if (e->key == KEY_TAB) { switch_tab(w, (bw->cur + ((e->mods & MOD_SHIFT) ? bw->n - 1 : 1)) % bw->n); return; }
-        if (e->ch >= '1' && e->ch <= '9') { switch_tab(w, e->ch == '9' ? bw->n - 1 : e->ch - '1'); return; }
+        int d = (e->ch >= '1' && e->ch <= '9') ? e->ch : (e->key >= '1' && e->key <= '9') ? e->key : 0;
+        if (d) { switch_tab(w, d == '9' ? bw->n - 1 : d - '1'); return; }
     }
     rect_t v = content_rect(w);
     if ((e->mods & MOD_ALT) && e->key == KEY_LEFT) { go_back(b); return; }
     if ((e->mods & MOD_ALT) && e->key == KEY_RIGHT) { go_fwd(b); return; }
-    if (e->key == KEY_F5) { browser_navigate_ext(b, b->page ? b->page->url : b->addr, NULL, false); return; }
+    if ((e->mods & MOD_ALT) && e->key == KEY_HOME) { browser_navigate_ext(b, home_url(), NULL, true); return; }
+    if (e->key == KEY_F5 || ((e->mods & MOD_CTRL) && key_lower_letter(e) == 'r')) { browser_navigate_ext(b, b->page ? b->page->url : b->addr, NULL, false); return; }
+    if (e->key == KEY_ESC && b->loading) { stop_loading(b); return; }
     if (w->ui.focus) return;                      /* typing into the address bar */
     if (b->page && b->focus_ctrl >= 0 && b->focus_ctrl < b->page->nctrls) {
         ctrl_t *c = &b->page->ctrls[b->focus_ctrl];
         if (c->type == C_TEXT || c->type == C_PASSWORD || c->type == C_TEXTAREA) {
             int l = strlen(c->value);
             bool js = scripted(b);
+            bool ctrl = (e->mods & MOD_CTRL) != 0;
+            int kc = key_lower_letter(e);
+            if (ctrl && kc == 'c') { if (c->value[0]) clip_set_text(c->value); return; }
+            if (ctrl && kc == 'x') {
+                if (c->value[0]) { clip_set_text(c->value); c->value[0] = 0; if (js) { page_post(b->page, c->node, "input", 0); page_post(b->page, c->node, "change", 0); } w->dirty = true; }
+                return;
+            }
+            if (ctrl && kc == 'v') {
+                const char *clip = clip_text();
+                if (clip) {
+                    for (const char *s = clip; *s && l < (int)sizeof c->value - 1; s++) {
+                        if (c->type != C_TEXTAREA && (*s == '\r' || *s == '\n')) continue;
+                        c->value[l++] = *s;
+                    }
+                    c->value[l] = 0;
+                    if (js) { page_post(b->page, c->node, "input", 0); page_post(b->page, c->node, "change", 0); }
+                    w->dirty = true;
+                }
+                return;
+            }
             if (js && e->key != KEY_ENTER) page_post(b->page, c->node, "keydown", e->key == KEY_BACKSPACE ? 8 : (uint8_t)e->ch);
             if (e->key == KEY_BACKSPACE) { if (l) c->value[l - 1] = 0; }
             else if (e->key == KEY_ENTER) {
                 if (c->type == C_TEXTAREA) { if (l < (int)sizeof c->value - 1) { c->value[l] = '\n'; c->value[l + 1] = 0; } }
                 else if (js) page_post(b->page, c->node, "enter", 13);
-                else submit_form(b, c->form, -1);
+                else submit_with_event(b, b->page, c->form, -1);
             }
             else if (e->ch >= 32 && (uint8_t)e->ch < 255 && l < (int)sizeof c->value - 1 && !(e->mods & MOD_CTRL)) { c->value[l] = e->ch; c->value[l + 1] = 0; }
             if (js && e->key != KEY_ENTER) { page_post(b->page, c->node, "input", 0); page_post(b->page, c->node, "keyup", e->key == KEY_BACKSPACE ? 8 : (uint8_t)e->ch); }
             w->dirty = true;
             return;
         }
-        if ((c->type == C_SUBMIT) && (e->key == KEY_ENTER || e->key == ' ')) { submit_form(b, c->form, b->focus_ctrl); return; }
+        if ((c->type == C_SUBMIT) && (e->key == KEY_ENTER || e->key == ' ')) { submit_with_event(b, b->page, c->form, b->focus_ctrl); return; }
+        if ((c->type == C_RESET) && (e->key == KEY_ENTER || e->key == ' ')) { reset_form(b->page, c->form); w->dirty = true; return; }
     }
     switch (e->key) {
     case KEY_UP: b->scroll -= 40; break;
@@ -2322,6 +2552,18 @@ static menu_t br_menus[] = {
                  { "Enable JavaScript", BM_JS, MI_CHECKED }, { "Script Messages...", BM_CONSOLE, 0 }, { "-", 0, 0 }, { "Internet Options", BM_INETOPTS, 0 }, { NULL } } },
     { "Help", { { "About The WRLD Browser", BM_ABOUT, 0 }, { NULL } } },
 };
+static void rebuild_fav_menus(void) {
+    menu_t *m = &br_menus[3];
+    int ni = 0;
+    for (unsigned i = 0; i < ARRAY_LEN(fav_names) && ni < 18; i++)
+        m->items[ni++] = (menu_item_t){ fav_names[i], BM_FAV0 + (int)i, 0 };
+    for (int i = 0; i < n_user_favs && i < MAX_SHOWN_FAVS && ni < 16; i++)
+        m->items[ni++] = (menu_item_t){ user_favs[i].name, BM_UFAV0 + i, 0 };
+    if (ni > 0 && ni < 19) m->items[ni++] = (menu_item_t){ "-", 0, 0 };
+    if (ni < 19) m->items[ni++] = (menu_item_t){ "Add Current Page to Favorites", BM_ADD_FAV, 0 };
+    if (ni < 20) m->items[ni++] = (menu_item_t){ "Edit Favorites...", BM_FAVEDIT, 0 };
+    if (ni < 20) m->items[ni] = (menu_item_t){ NULL, 0, 0 };
+}
 static void sync_menu_ticks(void) {
     br_menus[4].items[0].flags = adblock_enabled ? MI_CHECKED : 0;
     br_menus[4].items[4].flags = js_enabled ? MI_CHECKED : 0;
@@ -2336,11 +2578,26 @@ static void br_menu(window_t *w, int id) {
     case BM_OPEN: w->ui.focus = bw->addr_id; b->addr[0] = 0; w->dirty = true; break;
     case BM_SAVE: case BM_SOURCE:
         if (b->page && b->page->source) {
-            char path[300];
-            if (id == BM_SAVE) { snprintf(path, sizeof path, USER_DOCS "\\%s.html", b->page->title[0] ? "Saved page" : "page"); }
-            else strcpy(path, "C:\\tmp\\source.html.txt");
-            vfs_write_file(path, b->page->source, b->page->srclen);
-            if (id == BM_SOURCE) notepad_open(path); else { char m[400]; snprintf(m, sizeof m, "The page was saved as %s", path); msgbox("Save Page", m, MBI_INFO, MBX_OK, NULL, NULL); }
+            char path[360];
+            if (id == BM_SAVE) {
+                char name[160];
+                strlcpy(name, b->page->title[0] ? b->page->title : "page", sizeof name);
+                for (char *p = name; *p; p++) {
+                    unsigned char c = (unsigned char)*p;
+                    if (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') *p = '_';
+                }
+                while (name[0] && (name[strlen(name) - 1] == ' ' || name[strlen(name) - 1] == '.')) name[strlen(name) - 1] = 0;
+                if (!name[0]) strlcpy(name, "page", sizeof name);
+                vfs_mkdir_p(USER_DOCS);
+                snprintf(path, sizeof path, USER_DOCS "\\%s.html", name);
+            } else {
+                vfs_mkdir_p("C:\\tmp");
+                strcpy(path, "C:\\tmp\\source.html.txt");
+            }
+            bool ok = vfs_write_file(path, b->page->source, b->page->srclen) != NULL;
+            if (id == BM_SOURCE) notepad_open(path);
+            else if (ok) { char m[420]; snprintf(m, sizeof m, "The page was saved as %s", path); msgbox("Save Page", m, MBI_INFO, MBX_OK, NULL, NULL); }
+            else msgbox("Save Page", "The page could not be saved.", MBI_ERROR, MBX_OK, NULL, NULL);
         }
         break;
     case BM_CLOSE: wm_close(w); break;
@@ -2386,6 +2643,8 @@ static void br_menu(window_t *w, int id) {
     case BM_BACK: go_back(b); break;
     case BM_FWD: go_fwd(b); break;
     case BM_HOME: browser_navigate_ext(b, home_url(), NULL, true); break;
+    case BM_ADD_FAV: if (!user_favs_loaded) fav_load(); fav_add_current(b); break;
+    case BM_FAVEDIT: if (!user_favs_loaded) fav_load(); fav_edit_file(); break;
     case BM_INETOPTS: inetopts_open(0); break;
     case BM_ABOUT: {
         char m[600];
@@ -2394,10 +2653,14 @@ static void br_menu(window_t *w, int id) {
         msgbox("About The WRLD Browser", m, MBI_INFO, MBX_OK, NULL, NULL);
         break;
     }
-    default: if (id >= BM_FAV0 && id < BM_FAV0 + (int)ARRAY_LEN(favs)) browser_navigate_ext(b, favs[id - BM_FAV0], NULL, true);
+    default:
+        if (id >= BM_FAV0 && id < BM_FAV0 + (int)ARRAY_LEN(favs)) browser_navigate_ext(b, favs[id - BM_FAV0], NULL, true);
+        else if (id >= BM_UFAV0 && id < BM_UFAV0 + n_user_favs) browser_navigate_ext(b, user_favs[id - BM_UFAV0].url, NULL, true);
     }
 }
 void browser_classic_open(const char *url) {
+    fav_load();
+    rebuild_fav_menus();
     window_t *w = wm_create("The WRLD Browser", -1, -1, MIN(1000, SCREEN_W - 24), MIN(700, SCREEN_H - 60), WF_RESIZABLE);
     brwin_t *bw = kzalloc(sizeof *bw);
     bw->w = w;

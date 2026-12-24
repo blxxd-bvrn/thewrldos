@@ -200,18 +200,57 @@ bool webkit_clear_data(void) {
     if (running()) { tell("wrld:clear-data\n"); return true; }
     vnode_t *d = vfs_resolve(WK_PROFILE, NULL);
     if (d && d->dir) while (d->child) if (!vfs_delete(d->child)) break;
+    vnode_t *cache = vfs_resolve("C:\\WRLD\\Temp\\wrldweb-cache", NULL);
+    if (cache && cache->dir) while (cache->child) if (!vfs_delete(cache->child)) break;
     return true;
 }
 
 /* hand an address (or "" for a new tab with the home page) to the running browser */
 static void request(const char *url) {
     vfs_mkdir_p(WK_REQ_DIR);
-    char line[1100]; snprintf(line, sizeof line, "%s\n", url ? url : "");
+    char line[1100];
+    if (url && *url) snprintf(line, sizeof line, "@newtaburl:%s\n", url);
+    else strlcpy(line, "@newtab\n", sizeof line);
     vnode_t *n = vfs_resolve(WK_REQ, NULL);
     if (n && !n->dir) vfs_append_node(n, line, strlen(line));
     else vfs_write_file(WK_REQ, line, strlen(line));
     window_t *w = lxwin_window_of(wk_pid);
     if (w) wm_focus(w);
+}
+
+/* If the WPE process dies before it creates its window, bring up the classic
+ * engine instead of leaving the click with nothing on screen. */
+typedef struct { int pid; char url[1024]; } wk_watch_t;
+static void wk_fallback_gui(void *arg) {
+    char *url = arg;
+    notify_balloon("The WRLD Browser", "WPE WebKit stopped during startup; The WRLD Browser opened with its classic engine.");
+    browser_classic_open(url && *url ? url : NULL);
+    kfree(url);
+}
+static void wk_watch_task(void *arg) {
+    wk_watch_t *x = arg;
+    bool stable = false;
+    int with_window = 0;
+    for (int i = 0; i < 60; i++) {
+        bool have_win = lxwin_window_of(x->pid) != NULL;
+        if (have_win) {
+            if (++with_window >= 20) { stable = true; break; }   /* open and alive for 5 s */
+        } else with_window = 0;
+        if (!task_find(x->pid)) break;
+        task_sleep(250);
+    }
+    bool alive = task_find(x->pid) != NULL;
+    bool have_win = alive && lxwin_window_of(x->pid) != NULL;
+    /* If WPE died before its window stayed up (including a crash just after
+     * creating it), bring up the classic engine instead of leaving a blank desktop. */
+    if (!stable && !have_win && !alive && wk_pid == x->pid) {
+        wk_pid = 0;
+        if (lxwin_browser_pid == x->pid) lxwin_browser_pid = 0;
+        size_t n = strlen(x->url) + 1;
+        char *u = kmalloc(n);
+        if (u) { memcpy(u, x->url, n); wm_defer(wk_fallback_gui, u); }
+    }
+    kfree(x);
 }
 
 static bool webkit_open(const char *url) {
@@ -250,9 +289,15 @@ static bool webkit_open(const char *url) {
     if (url && *url) argv[argc++] = (char *)url;
     char err[160];
     int pid = lx_launch(WK_WEB, argc, argv, env, err, sizeof err);
-    if (pid < 0) { klog("browser: WPE WebKit did not start: %s", err); return false; }
+    if (pid < 0) { klog("browser: WPE WebKit did not start: %s", err); wk_pid = 0; return false; }
     wk_pid = lxwin_browser_pid = pid;
     klog("browser: WPE WebKit started (pid %d)", pid);
+    wk_watch_t *x = kzalloc(sizeof *x);
+    if (x) {
+        x->pid = pid;
+        if (url) strlcpy(x->url, url, sizeof x->url);
+        if (!task_create("browserwatch", wk_watch_task, x, 16 * 1024)) kfree(x);
+    }
     return true;
 }
 #else

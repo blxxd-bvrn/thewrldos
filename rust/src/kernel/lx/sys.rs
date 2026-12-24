@@ -407,7 +407,10 @@ unsafe fn sys_clone3(r: *mut Regs, uargs: u64, size: u64) -> i64 {
         0x10000000 | 0x20000000 | 0x40000000 | 0x80000000 | 0x1_0000_0000 | 0x2_0000_0000;
     if flags & !(SUPPORTED | UNSUPPORTED) != 0 { return -EINVAL; }
     if flags & UNSUPPORTED != 0 { return -ENOSYS; }
-    if pidfd != 0 { return -EINVAL; }
+    /* glibc's pthread_create fills pidfd with &pd->tid even without CLONE_PIDFD;
+     * the kernel only uses the field when CLONE_PIDFD is set (which we handle
+     * above as ENOSYS so glibc falls back to clone). Ignore it otherwise. */
+    let _ = pidfd;
     if set_tid_size != 0 {
         if set_tid == 0 { return -EINVAL; }
         return -ENOSYS;

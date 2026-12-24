@@ -84,10 +84,10 @@ syscall_entry:
     sti
     mov rdi, rbp
     call lx_syscall_c
-    call task_preempt_enable
-    mov rdi, rbp
-    call lx_return_check
     cli
+    mov rdi, rbp
+    call lx_return_check               ; still non-preemptible: signal frames and registers are atomic
+    call task_preempt_enable
     call task_preempt_check            ; timer time slice expired: schedule with IF=0
     FPU_RESTORE
     mov rsp, rbp

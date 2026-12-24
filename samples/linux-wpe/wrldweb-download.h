@@ -116,8 +116,12 @@ static void on_download(WebKitNetworkSession *s, WebKitDownload *dl, gpointer u)
 static void dl_init(void) {}
 static int dl_active(void) { return dl_current && dl_current->visible; }
 static void dl_choose(int mode) {
-    wpe_dl_t *d = dl_current; if (!d || !d->asking) return;
-    if (!mode) { webkit_download_cancel(d->dl); d->visible = FALSE; dl_current = NULL; chrome_sync(); return; }
+    wpe_dl_t *d = dl_current; if (!d) return;
+    if (!mode) {                                  /* Cancel also works while a transfer is running */
+        if (!d->done && !d->failed) webkit_download_cancel(d->dl);
+        d->visible = FALSE; d->asking = FALSE; dl_current = NULL; chrome_sync(); return;
+    }
+    if (!d->asking) return;
     const char *dir = downloads_dir;              /* the user's Downloads folder, never a temp folder */
     g_mkdir_with_parents(dir, 0755);
     d->mode = mode; g_free(d->dest); d->dest = unique_destination(dir, d->name);

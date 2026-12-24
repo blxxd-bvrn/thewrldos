@@ -139,10 +139,14 @@ mkdir -p "$BUILD_DIR"
 find "$BUILD_DIR" -mindepth 1 -maxdepth 1 ! -name build ! -name build64 -exec rm -rf {} +
 ( cd "$SRC" && tar --exclude=./build --exclude=./build64 --exclude=./rust/target --exclude=./.git --exclude='./.wpe-sdk-before-*' --exclude='*.iso' --exclude=./disk.img --exclude=./disk64.img -cf - . ) | ( cd "$BUILD_DIR" && tar -xf - )
 
-# Windows checkouts may have CRLF line endings: convert text files back to LF
+# Windows checkouts may have CRLF line endings: convert text files back to LF. Only touch
+# files that really contain CR so unchanged sources keep their mtimes for incremental builds.
+CRLIST=$(mktemp)
 find "$BUILD_DIR" \( -path "$BUILD_DIR/build" -o -path "$BUILD_DIR/build64" \) -prune -o -type f \( -name Makefile -o -name '*.c' -o -name '*.h' \
     -o -name '*.asm' -o -name '*.rs' -o -name '*.toml' -o -name '*.ld' -o -name '*.cfg' -o -name '*.conf' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \
-    -o -name '*.plist' -o -name '*.lnk' -o -name '.profile' -o -path '*/MacOS/*' \) -print0 | xargs -0 -r sed -i 's/\r$//'
+    -o -name '*.plist' -o -name '*.lnk' -o -name '.profile' -o -path '*/MacOS/*' \) -print0 | xargs -0 -r grep -IlZ $'\r' > "$CRLIST" || true
+[ -s "$CRLIST" ] && xargs -0 -r sed -i 's/\r$//' < "$CRLIST" || true
+rm -f "$CRLIST"
 
 # The default browser uses a pinned relocatable WPE SDK, not WebKitGTK. A local
 # .wpe-sdk makes offline builds possible; otherwise fetch the SDK built by the

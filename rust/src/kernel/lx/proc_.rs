@@ -121,13 +121,17 @@ unsafe fn thread_new(p: *mut LxProc, name: &[u8], regs: &Regs, fsbase: u64) -> *
     (*th).start_regs = *regs;
     (*th).fsbase = fsbase;
     let zn = zstr(name);
+    /* Do not let a timer preempt between task_create (which publishes the task as READY)
+     * and filling in its Linux thread, CR3 and console fields. */
+    task_preempt_disable();
     let t = task_create(zn.as_ptr() as *const c_char, lx_thread_start, th as *mut c_void, 64 * 1024);
-    if t.is_null() { zfree(th); return null_mut(); }
+    if t.is_null() { task_preempt_enable(); zfree(th); return null_mut(); }
     (*t).lx = th as *mut c_void; (*t).kind = 4;
     (*t).cr3 = uvm_cr3((*p).vm);
     (*t).console = (*p).con as *mut c_void;
     (*th).tid = (*t).pid;
     (*p).threads += 1;
+    task_preempt_enable();
     t
 }
 

@@ -24,7 +24,8 @@ enum {
     CM_NEWTAB = 1, CM_CLOSETAB, CM_DOWNLOADPAGE, CM_EXIT,
     CM_FIND, CM_ADDRESS, CM_BACK, CM_FORWARD, CM_HOME, CM_STOP, CM_RELOAD,
     CM_ZOOMIN, CM_ZOOMOUT, CM_ZOOMRESET, CM_MOBILE, CM_CLEAR, CM_ABOUT,
-    CM_FAV0 = 100
+    CM_INETOPTS, CM_ADD_FAV, CM_EDIT_FAV,
+    CM_FAV0 = 100, CM_UFAV0 = 200
 };
 
 static const struct { const char *name, *uri; } chrome_favorites[] = {
@@ -51,7 +52,7 @@ static menu_t wpe_menus[] = {
         { "Hacker News", CM_FAV0 + 3, 0 }, { "DuckDuckGo", CM_FAV0 + 4, 0 }, { "GitHub", CM_FAV0 + 5, 0 },
         { "BBC News", CM_FAV0 + 6, 0 }, { "Weather", CM_FAV0 + 7, 0 }, { NULL } } },
     { "Tools", {
-        { "Mobile view", CM_MOBILE, 0 }, { "-", 0, 0 },
+        { "Mobile view", CM_MOBILE, 0 }, { "Internet Options", CM_INETOPTS, 0 }, { "-", 0, 0 },
         { "Delete Browsing History...", CM_CLEAR, 0 }, { "About The WRLD Browser", CM_ABOUT, 0 }, { NULL } } },
     { "Help", { { "About The WRLD Browser", CM_ABOUT, 0 }, { NULL } } },
 };
@@ -78,6 +79,108 @@ typedef struct wpe_chrome {
 
 static wpe_chrome_t *chrome_list;
 static wpe_chrome_t *popup_owner;
+
+/* Favorites the user adds are kept in C:\WRLD\favorites.txt (shared with the classic browser):
+ * one "name<TAB>url" line per entry. */
+#define WPE_FAV_FILE "C:\\WRLD\\favorites.txt"
+#define MAX_WPE_USER_FAVS 8
+#define MAX_WPE_SHOWN_FAVS 8
+static struct { char name[96], url[768]; } wpe_user_favs[MAX_WPE_USER_FAVS];
+static int n_wpe_user_favs;
+static bool wpe_favs_loaded;
+static void wpe_fav_rebuild(void);
+static void wpe_fav_load(void) {
+    wpe_favs_loaded = true; n_wpe_user_favs = 0;
+    uint32_t len = 0;
+    uint8_t *d = vfs_read_file(WPE_FAV_FILE, &len);
+    if (!d) return;
+    uint32_t s = 0;
+    while (s < len && n_wpe_user_favs < MAX_WPE_USER_FAVS) {
+        uint32_t e = s;
+        while (e < len && d[e] != '\n' && d[e] != '\r') e++;
+        uint32_t a = s, b = e;
+        while (a < b && (d[a] == ' ' || d[a] == '\t')) a++;
+        while (b > a && (d[b - 1] == ' ' || d[b - 1] == '\t')) b--;
+        if (b > a && d[a] != '#') {
+            uint32_t tab = a;
+            while (tab < b && d[tab] != '\t') tab++;
+            if (tab < b) {
+                uint32_t u = tab + 1;
+                while (u < b && (d[u] == ' ' || d[u] == '\t')) u++;
+                if (u < b) {
+                    char *nm = wpe_user_favs[n_wpe_user_favs].name, *ur = wpe_user_favs[n_wpe_user_favs].url;
+                    uint32_t nl = MIN(tab - a, (uint32_t)sizeof wpe_user_favs[0].name - 1);
+                    uint32_t ul = MIN(b - u, (uint32_t)sizeof wpe_user_favs[0].url - 1);
+                    for (uint32_t i = 0; i < nl; i++) nm[i] = (char)d[a + i];
+                    nm[nl] = 0;
+                    for (uint32_t i = 0; i < ul; i++) ur[i] = (char)d[u + i];
+                    ur[ul] = 0;
+                    for (char *p = nm; *p; p++) if (*p == '\r' || *p == '\n' || *p == '\t' || (unsigned char)*p < 32) *p = ' ';
+                    for (char *p = ur; *p; p++) if (*p == '\r' || *p == '\n' || *p == '\t') *p = ' ';
+                    if (nm[0] && ur[0]) n_wpe_user_favs++;
+                }
+            }
+        }
+        s = e;
+        while (s < len && (d[s] == '\n' || d[s] == '\r')) s++;
+    }
+    kfree(d);
+}
+static void wpe_fav_save(void) {
+    uint32_t cap = (uint32_t)n_wpe_user_favs * 900 + 32;
+    char *out = kmalloc(cap);
+    if (!out) return;
+    int o = 0;
+    for (int i = 0; i < n_wpe_user_favs && o + 2 < (int)cap; i++)
+        o += snprintf(out + o, cap - (uint32_t)o, "%s\t%s\r\n", wpe_user_favs[i].name, wpe_user_favs[i].url);
+    vfs_mkdir_p("C:\\WRLD");
+    vfs_write_file(WPE_FAV_FILE, out, o);
+    kfree(out);
+}
+static void wpe_fav_rebuild(void) {
+    menu_t *m = &wpe_menus[3];
+    int ni = 0;
+    for (unsigned i = 0; i < ARRAY_LEN(chrome_favorites) && ni < 8; i++)
+        m->items[ni++] = (menu_item_t){ chrome_favorites[i].name, CM_FAV0 + (int)i, 0 };
+    for (int i = 0; i < n_wpe_user_favs && i < MAX_WPE_SHOWN_FAVS && ni < 16; i++)
+        m->items[ni++] = (menu_item_t){ wpe_user_favs[i].name, CM_UFAV0 + i, 0 };
+    if (ni > 0) m->items[ni++] = (menu_item_t){ "-", 0, 0 };
+    if (ni < 18) m->items[ni++] = (menu_item_t){ "Add to Favorites", CM_ADD_FAV, 0 };
+    if (ni < 19) m->items[ni++] = (menu_item_t){ "Edit Favorites...", CM_EDIT_FAV, 0 };
+    if (ni < 20) m->items[ni] = (menu_item_t){ NULL, 0, 0 };
+    for (wpe_chrome_t *c = chrome_list; c; c = c->next) {
+        if (c->w && c->w->menus) { memcpy(c->w->menus, wpe_menus, sizeof wpe_menus); c->w->dirty = true; }
+    }
+}
+static void wpe_fav_add(wpe_chrome_t *c) {
+    wpe_fav_load(); wpe_fav_rebuild();              /* pick up edits made in Notepad */
+    if (!c || !c->st.url[0]) { notify_balloon("The WRLD Browser", "Open a page before adding it to Favorites."); return; }
+    for (int i = 0; i < n_wpe_user_favs; i++) if (!strcasecmp(wpe_user_favs[i].url, c->st.url)) {
+        notify_balloon("The WRLD Browser", "This page is already in Favorites."); return;
+    }
+    if (n_wpe_user_favs >= MAX_WPE_USER_FAVS) {
+        notify_balloon("The WRLD Browser", "Favorites is full (8 entries): edit the list to make room."); return;
+    }
+    char name[96];
+    const char *title = "";
+    int cur = c->st.curtab;
+    if (cur >= 0 && cur < MAX_CTABS && c->st.tabs[cur].title[0]) title = c->st.tabs[cur].title;
+    if (!*title) { const char *s = strstr(c->st.url, "://"); title = s ? s + 3 : c->st.url; }
+    strlcpy(name, title, sizeof name);
+    for (char *p = name; *p; p++) if (*p == '\r' || *p == '\n' || *p == '\t' || (unsigned char)*p < 32) *p = ' ';
+    if (!name[0]) strlcpy(name, c->st.url, sizeof name);
+    strlcpy(wpe_user_favs[n_wpe_user_favs].name, name, sizeof wpe_user_favs[n_wpe_user_favs].name);
+    strlcpy(wpe_user_favs[n_wpe_user_favs].url, c->st.url, sizeof wpe_user_favs[n_wpe_user_favs].url);
+    n_wpe_user_favs++;
+    wpe_fav_save();
+    wpe_fav_rebuild();
+    char msg[160]; snprintf(msg, sizeof msg, "Added to Favorites: %s", name);
+    notify_balloon("The WRLD Browser", msg);
+}
+static void wpe_fav_edit(void) {
+    if (!vfs_resolve(WPE_FAV_FILE, NULL)) { vfs_mkdir_p("C:\\WRLD"); vfs_write_file(WPE_FAV_FILE, "", 0); }
+    notepad_open(WPE_FAV_FILE);
+}
 
 static wpe_chrome_t *chrome_of(window_t *w) {
     for (wpe_chrome_t *c = chrome_list; c; c = c->next) if (c->w == w) return c;
@@ -130,16 +233,26 @@ static void popup_ctx_cb(void *ctx, int id) {
     case 5:
         if (c->st.hover_url[0]) chrome_tellf("@download:%s", c->st.hover_url);
         break;
+    case 6:
+        if (c->st.hover_url[0]) chrome_tellf("@newtaburl:%s", c->st.hover_url);
+        break;
+    case 7:
+        if (c->st.hover_url[0]) clip_set_text(c->st.hover_url);
+        break;
     }
 }
 
 static void open_page_context_menu(wpe_chrome_t *c, int x, int y) {
-    menu_item_t items[8]; int n = 0;
+    menu_item_t items[10]; int n = 0;
     items[n++] = (menu_item_t){ "Back", 1, (c->st.flags & WRLDWIN_CF_CAN_BACK) ? 0 : MI_DISABLED };
     items[n++] = (menu_item_t){ "Forward", 2, (c->st.flags & WRLDWIN_CF_CAN_FWD) ? 0 : MI_DISABLED };
     items[n++] = (menu_item_t){ "Reload", 3, 0 };
     items[n++] = (menu_item_t){ "-", 0, 0 };
-    if (c->st.hover_url[0]) items[n++] = (menu_item_t){ "Download Linked File", 5, 0 };
+    if (c->st.hover_url[0]) {
+        items[n++] = (menu_item_t){ "Open Link in New Tab", 6, 0 };
+        items[n++] = (menu_item_t){ "Copy Link Address", 7, 0 };
+        items[n++] = (menu_item_t){ "Download Linked File", 5, 0 };
+    }
     items[n++] = (menu_item_t){ "Download This Page", 4, 0 };
     rect_t cr = wm_client_rect(c->w);
     popup_owner = c;
@@ -167,9 +280,14 @@ static void chrome_menu_cmd(window_t *w, int id) {
     case CM_MOBILE: chrome_tell("@mobile"); break;
     case CM_CLEAR: chrome_tell("@clear"); break;
     case CM_ABOUT: chrome_tell("@about"); break;
+    case CM_INETOPTS: inetopts_open(0); break;
+    case CM_ADD_FAV: wpe_fav_add(c); break;
+    case CM_EDIT_FAV: wpe_fav_edit(); break;
     default:
         if (id >= CM_FAV0 && id < CM_FAV0 + (int)ARRAY_LEN(chrome_favorites))
             chrome_tellf("@load:%s", chrome_favorites[id - CM_FAV0].uri);
+        else if (id >= CM_UFAV0 && id < CM_UFAV0 + n_wpe_user_favs)
+            chrome_tellf("@load:%s", wpe_user_favs[id - CM_UFAV0].url);
         break;
     }
     if (c->w) { c->w->dirty = true; wm_need_redraw = true; }
@@ -188,6 +306,7 @@ void wrldchrome_init(window_t *w) {
     c->st.ntabs = 1; c->st.scroll_h = 1; c->st.scroll_vis = 1;
     c->st.dl_active = c->st.dl_asking = c->st.dl_done = c->st.dl_failed = 0;
     c->next = chrome_list; chrome_list = c;
+    if (!wpe_favs_loaded) { wpe_fav_load(); wpe_fav_rebuild(); }
     /* reap_windows() frees w->menus with kfree, so give each window its own copy */
     menu_t *menus = kmalloc(sizeof wpe_menus);
     if (menus) { memcpy(menus, wpe_menus, sizeof wpe_menus); w->menus = menus; w->nmenus = (int)ARRAY_LEN(wpe_menus); }
@@ -318,7 +437,7 @@ static void paint_download_dialog(wpe_chrome_t *c) {
     } else if (!s->dl_done && !s->dl_failed) {
         if (ui_button_ex(w, R(bx + 184, by, 82, 25), "Cancel", true, false)) chrome_tell("@dl:0");
     } else {
-        if (ui_button_ex(w, R(bx, by, 82, 25), s->dl_failed ? "Close" : "Open", !s->dl_failed, false)) chrome_tell("@dlclose");
+        if (ui_button_ex(w, R(bx, by, 82, 25), s->dl_failed ? "Close" : "Open", !s->dl_failed, false)) chrome_tell(s->dl_done ? "@dlopen" : "@dlclose");
         if (s->dl_done && ui_button_ex(w, R(bx + 92, by, 82, 25), "Open Folder", true, false)) chrome_tell("@dlfolder");
         if (ui_button_ex(w, R(bx + 184, by, 82, 25), "Close", true, false)) chrome_tell("@dlclose");
     }
@@ -432,6 +551,21 @@ void wrldchrome_paint(window_t *w) {
         page_y += FIND_H;
     }
 
+    /* unresponsive page bar: Wait keeps waiting, Reload page restarts the web process */
+    if (s->flags & WRLDWIN_CF_UNRESPONSIVE) {
+        int uh = 32;
+        fill_rect(cv, 0, page_y, W, uh, T.face);
+        hline(cv, 0, page_y + uh - 1, W, edge);
+        draw_text_ellipsis(cv, FONT_UI_BOLD, 8, page_y + (uh - font_height(FONT_UI_BOLD)) / 2, MAX(40, W - 200), "The page is not responding.", T.text);
+        int bx = W - 174;
+        if (ui_button_ex(w, R(bx, page_y + 4, 52, uh - 8), "Wait", true, false)) chrome_tell("@wait");
+        if (ui_button_ex(w, R(bx + 58, page_y + 4, 112, uh - 8), "Reload page", true, false)) {
+            chrome_tell("@reloadpage");
+            c->st.flags &= ~WRLDWIN_CF_UNRESPONSIVE;
+        }
+        page_y += uh;
+    }
+
     /* page area background and native scrollbar */
     int page_h = MAX(1, H - page_y - STATUS_H);
     rect_t sb_r = R(W - SB_W, page_y, SB_W, page_h);
@@ -476,7 +610,7 @@ int wrldchrome_mouse(window_t *w, int type, int x, int y, int btn) {
     if (c->st.dl_active) return 0;
     /* a click leaves the address/search/find box; the paint that follows focuses a box that was clicked */
     if (type == ME_DOWN) w->ui.focus = 0;
-    int page_y = TOP_H + (c->find_open ? FIND_H : 0);
+    int page_y = TOP_H + (c->find_open ? FIND_H : 0) + ((c->st.flags & WRLDWIN_CF_UNRESPONSIVE) ? 32 : 0);
     int page_h = w->surf ? w->surf->h - page_y - STATUS_H : 0;
     bool in_page = x >= 0 && x < w->surf->w - SB_W && y >= page_y && y < page_y + page_h;
     if (type == ME_MOVE) return in_page;
@@ -515,24 +649,32 @@ int wrldchrome_key(window_t *w, key_event_t *e) {
         if (k == 'l') { if (c->addr_id) w->ui.focus = c->addr_id; ui_textbox_select_all(w); return 1; }
         if (k == 'f') { c->find_open = 1; c->find_focus = 1; chrome_tell("@findopen"); return 1; }
         if (k == 's') { chrome_tell("@downloadpage"); return 1; }
-        if (k == '+') { chrome_tell("@zoomin"); return 1; }
-        if (k == '-') { chrome_tell("@zoomout"); return 1; }
-        if (k == '0') { chrome_tell("@zoomreset"); return 1; }
+        if (e->key == '+' || e->key == '=' || e->ch == '+' || e->ch == '=') { chrome_tell("@zoomin"); return 1; }
+        if (e->key == '-' || e->key == '_' || e->ch == '-' || e->ch == '_') { chrome_tell("@zoomout"); return 1; }
+        if (e->key == '0' || e->ch == '0') { chrome_tell("@zoomreset"); return 1; }
+        if ((e->key >= '1' && e->key <= '9') || (e->ch >= '1' && e->ch <= '9')) {
+            int n = ((e->key >= '1' && e->key <= '9') ? e->key : e->ch) - '1';
+            chrome_tellf("@tab:%d", n);
+            return 1;
+        }
         if (e->key == KEY_TAB) { chrome_tell((e->mods & MOD_SHIFT) ? "@prevtab" : "@nexttab"); return 1; }
         if (w && w->ui.focus) return 1;
-        return 1;
+        /* Let the page do its own editing shortcuts (copy, cut, paste, select all, undo). */
+        return 0;
     }
     if (alt) {
         if (e->key == KEY_LEFT) { chrome_tell("@back"); return 1; }
         if (e->key == KEY_RIGHT) { chrome_tell("@forward"); return 1; }
         if (e->key == KEY_HOME) { chrome_tell("@home"); return 1; }
-        return 1;
+        if (w && w->ui.focus) return 1;
+        return 0;                                  /* leave page-specific Alt shortcuts to the page */
     }
     if (e->key == KEY_F5) { chrome_tell("@reload"); return 1; }
     if (e->key == KEY_ESC) {
         if (c->find_open) { c->find_open = 0; chrome_tell("@findclose"); return 1; }
         if (c->st.flags & WRLDWIN_CF_LOADING) { chrome_tell("@stop"); return 1; }
-        return 1;
+        if (w && w->ui.focus) return 1;
+        return 0;                                  /* pages use Escape to close menus and dialogs */
     }
     if (w && w->ui.focus) return 1;
     /* Keyboard scrolling of the page: arrows, Page Up/Down, Home/End, Space and Shift+Space.

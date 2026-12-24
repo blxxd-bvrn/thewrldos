@@ -76,8 +76,10 @@ task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t
     *--sp = 0x002;                      /* eflags (IF set in trampoline) */
     t->esp = (uintptr_t)sp;
     t->state = TASK_READY;
-    /* append */
+    /* append under a short IRQ guard: preemption can reach task_exit/task_kill */
+    uintptr_t f = irq_save();
     task_t *p = tasks; while (p->next) p = p->next; p->next = t;
+    irq_restore(f);
     klog("task: created pid %d '%s'", t->pid, t->name);
     return t;
 }

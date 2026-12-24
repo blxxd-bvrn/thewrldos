@@ -650,6 +650,7 @@ $(LXROOT)/Linux/usr/local/bin/wrldweb: samples/linux-wpe/wrldweb.c samples/linux
 	@if [ -d $(WPE_PREFIX)/lib/wpe ]; then cp -a $(WPE_PREFIX)/lib/wpe $(LXROOT)/Linux/opt/wpe/lib/; fi
 	@if [ -d $(WPE_PREFIX)/lib/wpe-webkit-2.0 ]; then cp -a $(WPE_PREFIX)/lib/wpe-webkit-2.0 $(LXROOT)/Linux/opt/wpe/lib/; fi
 	@if [ -d $(WPE_PREFIX)/share/wpe-webkit-2.0 ]; then cp -a $(WPE_PREFIX)/share/wpe-webkit-2.0 $(LXROOT)/Linux/opt/wpe/share/; fi
+	@if [ -f /usr/share/mime/mime.cache ]; then mkdir -p $(LXROOT)/Linux/usr/share/mime && cp /usr/share/mime/mime.cache $(LXROOT)/Linux/usr/share/mime/; fi
 	cp -L /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so $(LXROOT)/Linux/usr/lib/x86_64-linux-gnu/gio/modules/
 	@for lib in $$(ldd $@ $(WPE_PREFIX)/lib/libWPEWebKit-2.0.so.1 $(WPE_HELPERS)/WPE*Process $(WPE_PREFIX)/lib/wpe-webkit-2.0/injected-bundle/*.so \
 	    /usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so 2>/dev/null | awk '/=> \// { print $$3 }' | sort -u); do \

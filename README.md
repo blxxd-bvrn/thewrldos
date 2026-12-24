@@ -1371,7 +1371,9 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   part of the default build (`CLASSIC=1` leaves it out). WPEPlatform's headless backend supplies
   page frames and the WRLD OS draws the browser controls (`src/apps/wpechrome.c`): native OS
   buttons with the classic browser's icon atlas, native address and search text boxes, an OS
-  menu bar (File, Edit, View, Favorites, Tools, Help), native tabs with a `+` button, an always-visible
+  menu bar (File, Edit, View, Favorites, Tools, Help), native tabs with a `+` button, saved
+  user Favorites shared with the classic engine in `C:\WRLD\favorites.txt`, an unresponsive-page
+  Wait / Reload page bar, clipboard copy/cut/paste in pages and the address bar, an always-visible
   native scroll bar that follows whichever box scrolls the page (the viewport or an inner scrolling
   panel) and jumps to the clicked place, and an OS download dialog. Arrow keys, Page Up/Down,
   Home/End and Space scroll the page from the keyboard unless a form control on the page has focus.
@@ -1672,10 +1674,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Window:** up to 12 tabs per window, each with its own page, history and loading task, in
   the same 2007 look as the WebKit browser: round blue Back and Forward buttons, the address
   field with Refresh and Stop at its end (the lock shows on secure pages; focusing it selects
-  the address; a progress line while loading), a search box (DuckDuckGo), the Favorites star,
-  IE-style tabs with a small empty tab for a new one, Home, Page and Tools menus, and a status
-  bar with the ad blocker's count and the zone. Numeric addresses and ones with a port open
-  over plain HTTP.
+  the address; a progress line while loading), a search box (DuckDuckGo), the Favorites star
+  (adds the current page and edits the saved list in `C:\WRLD\favorites.txt`, shared with the
+  WebKit browser), IE-style tabs with a small empty tab for a new one, Home, Page and Tools
+  menus, and a status bar with the ad blocker's count and the zone. Numeric addresses and ones
+  with a port open over plain HTTP.
 - **CSS boxes:** `margin` (including `auto` to centre a box), `padding`, `border` /
   `border-width` / `border-color`, `width` and `max-width` in px, em, pt or %, on blocks and on
   `<body>`; borders without a background are drawn as outlines.

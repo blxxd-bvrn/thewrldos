@@ -362,6 +362,7 @@ static void on_responsive(WebKitWebView *v, GParamSpec *ps, gpointer d) {
         tabs[i].responsive = webkit_web_view_get_is_web_process_responsive(v);
         if (!tabs[i].responsive) g_printerr("wrldweb: %s stopped responding\n", webkit_web_view_get_uri(v));
         invalidate();
+        chrome_sync();
         break;
     }
 }
@@ -505,6 +506,47 @@ static gboolean response_is_download(WebKitURIResponse *r) {
     if (u) g_uri_unref(u);
     return yes;
 }
+/* Local file pages (C:\...\page.html) have no HTTP MIME header; WebKit may report their
+ * MIME type as unsupported (or text/plain) and offer a download or show source, so accept
+ * page-like local files and, when needed, load HTML bytes explicitly as text/html. */
+static gboolean uri_has_ext(const char *uri, gboolean html_only) {
+    if (!uri || g_ascii_strncasecmp(uri, "file:", 5)) return FALSE;
+    GUri *u = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+    const char *path = u ? g_uri_get_path(u) : NULL;
+    const char *dot = path ? strrchr(path, '.') : NULL;
+    gboolean yes = FALSE;
+    if (dot) {
+        static const char *const html_exts[] = {
+            "html", "htm", "xhtml", "xht", "shtml", "shtm", "mhtml", "mht", NULL
+        };
+        static const char *const page_exts[] = {
+            "html", "htm", "xhtml", "xht", "shtml", "shtm", "mhtml", "mht",
+            "txt", "xml", "svg", "css", "js", NULL
+        };
+        const char *const *list = html_only ? html_exts : page_exts;
+        for (unsigned i = 0; list[i]; i++)
+            if (!g_ascii_strcasecmp(dot + 1, list[i])) { yes = TRUE; break; }
+    }
+    if (u) g_uri_unref(u);
+    return yes;
+}
+static gboolean local_page_uri(const char *uri) { return uri_has_ext(uri, FALSE); }
+typedef struct { WebKitWebView *v; char *uri; } local_html_load_t;
+static gboolean local_html_idle(gpointer p) {
+    local_html_load_t *t = p;
+    char *path = g_filename_from_uri(t->uri, NULL, NULL);
+    char *data = NULL; gsize len = 0;
+    if (path && g_file_get_contents(path, &data, &len, NULL)) {
+        GBytes *b = g_bytes_new_take(data, len);
+        webkit_web_view_load_bytes(t->v, b, "text/html", NULL, t->uri);
+        g_bytes_unref(b);
+        set_status("Loading local page...");
+    }
+    g_free(path); g_free(t->uri);
+    g_object_unref(t->v);
+    g_free(t);
+    return G_SOURCE_REMOVE;
+}
 static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPolicyDecisionType type, gpointer d) {
     (void)d;
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
@@ -524,11 +566,20 @@ static gboolean on_policy(WebKitWebView *v, WebKitPolicyDecision *dec, WebKitPol
     if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
         WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(dec);
         WebKitURIResponse *resp = webkit_response_policy_decision_get_response(rd);
-        if (webkit_response_policy_decision_is_main_frame_main_resource(rd) &&
-            (!webkit_response_policy_decision_is_mime_type_supported(rd) ||
-             response_is_download(resp))) {
-            webkit_policy_decision_download(dec);
-            return TRUE;
+        const char *uri = resp ? webkit_uri_response_get_uri(resp) : NULL;
+        gboolean unsupported = !webkit_response_policy_decision_is_mime_type_supported(rd) || response_is_download(resp);
+        if (webkit_response_policy_decision_is_main_frame_main_resource(rd) && unsupported) {
+            if (uri_has_ext(uri, TRUE)) {
+                local_html_load_t *t = g_new0(local_html_load_t, 1);
+                t->v = g_object_ref(v); t->uri = g_strdup(uri);
+                webkit_policy_decision_ignore(dec);
+                g_idle_add(local_html_idle, t);
+                return TRUE;
+            }
+            if (!local_page_uri(uri)) {
+                webkit_policy_decision_download(dec);
+                return TRUE;
+            }
         }
     }
     return FALSE;
@@ -623,6 +674,8 @@ static void chrome_sync(void) {
         st.zoom = (int32_t)(webkit_web_view_get_zoom_level(v) * 100.0 + 0.5);
     }
     if (curtab >= 0 && curtab < ntabs && tabs[curtab].mobile) st.flags |= WRLDWIN_CF_MOBILE;
+    if (curtab >= 0 && curtab < ntabs && !tabs[curtab].responsive) st.flags |= WRLDWIN_CF_UNRESPONSIVE;
+    if (no_supported_nic) st.flags |= WRLDWIN_CF_OFFLINE;
     if (page_input) st.flags |= WRLDWIN_CF_PAGE_INPUT;
     st.curtab = curtab; st.ntabs = ntabs;
     for (int i = 0; i < ntabs && i < WRLDWIN_CHROME_TABS; i++) {
@@ -675,6 +728,7 @@ static void select_tab(int i) {
     if (i < 0 || i >= ntabs) return;
     if (curtab >= 0 && curtab < ntabs) snapshot_win_to_tab(&tabs[curtab]);
     curtab = i;
+    hover_url[0] = 0; status_text[0] = 0;     /* do not carry the old tab's link into the new one */
     const char *u = webkit_web_view_get_uri(current());
     set_tab_mobile(current(), wants_mobile(u));
     apply_ua(u);
@@ -734,9 +788,25 @@ static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean 
 }
 
 /* ---------------- navigation and commands ---------------- */
+/* C:\Samples\Welcome.html and file:///C:/Samples/Welcome.html both name the WRLD VFS drive,
+ * mounted in the Linux layer at /mnt/c. */
+static char *file_uri_to_linux(const char *t) {
+    const char *p = t;
+    if (!g_ascii_strncasecmp(p, "file:", 5)) { p += 5; while (*p == '/') p++; }
+    if (!g_ascii_isalpha(p[0]) || p[1] != ':' || (p[2] != '/' && p[2] != '\\')) return NULL;
+    GString *s = g_string_new("/mnt/");
+    g_string_append_c(s, g_ascii_tolower(p[0]));
+    for (const char *q = p + 2; *q; q++) g_string_append_c(s, (*q == '\\') ? '/' : *q);
+    char *unixp = g_string_free(s, FALSE);
+    char *uri = g_filename_to_uri(unixp, NULL, NULL);
+    g_free(unixp);
+    return uri;
+}
 static char *guess_uri(const char *t) {
     while (*t == ' ') t++;
     if (!*t) return g_strdup(HOME_URI);
+    char *local = file_uri_to_linux(t);
+    if (local) return local;
     if (strstr(t, "://") || g_str_has_prefix(t, "about:") || g_str_has_prefix(t, "data:") || g_str_has_prefix(t, "wrld:")) return g_strdup(t);
     if (strchr(t, ' ') || (!strchr(t, '.') && !g_str_has_prefix(t, "localhost"))) {
         char *q = g_uri_escape_string(t, NULL, TRUE), *u = g_strconcat(SEARCH_URI, q, NULL);
@@ -948,6 +1018,7 @@ static void os_drop(void) {
     struct wrldwin_clip q = { (uintptr_t)text, 65535, 0 };
     long n = ioctl(winfd, WRLDWIN_DROP_GET, &q);
     if (n <= 0) { free(text); return; }
+    if (n > 65535) n = 65535;
     text[n] = 0;
     char **lines = g_strsplit(text, "\n", -1);
     GString *html = g_string_new("<!doctype html><title>Dropped files</title><body style=\"font-family:'Liberation Sans',sans-serif;margin:30px\"><h2>Dropped files</h2><ul>");
@@ -970,6 +1041,57 @@ static void os_drop(void) {
     }
     set_status(count == 1 ? "Opened the dropped file." : "Dropped files: choose a link to open one.");
     g_string_free(html, TRUE); g_strfreev(lines); free(text);
+}
+/* ---------------- clipboard between the page and THE WRLD OS ---------------- */
+static void clipboard_copy_cb(GObject *obj, GAsyncResult *res, gpointer data) {
+    WebKitWebView *v = WEBKIT_WEB_VIEW(obj);
+    GError *err = NULL;
+    JSCValue *val = webkit_web_view_evaluate_javascript_finish(v, res, &err);
+    if (val) {
+        if (jsc_value_is_string(val) && winfd >= 0) {
+            char *js = jsc_value_to_string(val);
+            if (js && *js) {
+                size_t n = strlen(js); if (n > 65535) n = 65535;
+                struct wrldwin_clip q = { (uintptr_t)js, (uint32_t)n, 0 };
+                ioctl(winfd, WRLDWIN_CLIP_SET, &q);
+            }
+            g_free(js);
+        }
+        g_object_unref(val);
+    }
+    g_clear_error(&err);
+    if (GPOINTER_TO_INT(data) && v == current())
+        webkit_web_view_evaluate_javascript(v, "document.execCommand('delete')", -1, NULL, NULL, NULL, NULL, NULL);
+}
+static void page_copy(gboolean cut) {
+    WebKitWebView *v = current(); if (!v) return;
+    static const char js[] =
+        "(function(){var a=document.activeElement;"
+        "if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.selectionStart!=null&&a.selectionEnd>a.selectionStart)"
+        "return a.value.slice(a.selectionStart,a.selectionEnd);"
+        "return window.getSelection().toString();})()";
+    webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, clipboard_copy_cb, GINT_TO_POINTER(cut ? 1 : 0));
+}
+static void page_paste(void) {
+    WebKitWebView *v = current(); if (!v || winfd < 0) return;
+    char *text = malloc(65536); if (!text) return;
+    struct wrldwin_clip q = { (uintptr_t)text, 65535, 0 };
+    long n = ioctl(winfd, WRLDWIN_CLIP_GET, &q);
+    if (n <= 0) { free(text); return; }
+    if (n > 65535) n = 65535;
+    text[n] = 0;
+    char *b64 = g_base64_encode((const guchar *)text, (gsize)n);
+    free(text);
+    char *js = g_strdup_printf(
+        "(function(){var b=atob('%s'),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);"
+        "var t=new TextDecoder('utf-8').decode(u),a=document.activeElement;if(!a)return;"
+        "if(a.tagName==='INPUT'||a.tagName==='TEXTAREA'){var s=a.selectionStart,e=a.selectionEnd;"
+        "if(s==null){s=e=a.value.length;}a.value=a.value.slice(0,s)+t+a.value.slice(e);"
+        "a.selectionStart=a.selectionEnd=s+t.length;a.dispatchEvent(new Event('input',{bubbles:true}));}"
+        "else if(a.isContentEditable){document.execCommand('insertText',false,t);}})()", b64);
+    if (js) { webkit_web_view_evaluate_javascript(v, js, -1, NULL, NULL, NULL, NULL, NULL); g_free(js); }
+    g_free(b64);
+    g_timeout_add(80, query_scroll_timeout, NULL);
 }
 static void window_event(struct wrldwin_event *ev) {
     switch (ev->type) {
@@ -1005,9 +1127,17 @@ static void window_event(struct wrldwin_event *ev) {
         }
         break;
     }
-    case WRLDWIN_EV_KEY_DOWN: case WRLDWIN_EV_KEY_UP:
+    case WRLDWIN_EV_KEY_DOWN: case WRLDWIN_EV_KEY_UP: {
+        if (ev->type == WRLDWIN_EV_KEY_DOWN && (ev->mods & 2)) {
+            uint32_t k = ev->code;
+            if (k >= 'A' && k <= 'Z') k += 32;
+            if (k == 'c') { page_copy(FALSE); break; }
+            if (k == 'x') { page_copy(TRUE); break; }
+            if (k == 'v') { page_paste(); break; }
+        }
         page_key(ev);
         break;
+    }
     case WRLDWIN_EV_RESIZE: {
         struct wrldwin_size sz = { MAX(320, ev->x), MAX(240, ev->y) };
         if (ioctl(winfd, WRLDWIN_RESIZE, &sz) == 0) {
@@ -1085,8 +1215,12 @@ static void apply_options(void) {
 static void process_command(char *line) {
     if (!line || !*line) return;
     if (line[0] == '@') line++;
+    if (!strncmp(line, "wrld:options", 12)) { apply_options(); if (ab_on) ab_load(); set_status("Internet Options changed."); chrome_sync(); return; }
+    if (!strncmp(line, "wrld:clear-data", 15)) { do_action(A_CLEAR, NULL); return; }
     if (!strncmp(line, "navigate:", 9)) {
         char *u = guess_uri(line + 9); load(current(), u); g_free(u);
+    } else if (!strncmp(line, "newtaburl:", 10)) {
+        char *u = guess_uri(line + 10); new_tab(u, NULL, TRUE); g_free(u);
     } else if (!strncmp(line, "search:", 7)) {
         go_search_text(line + 7);
     } else if (!strcmp(line, "back")) do_action(A_BACK, NULL);
@@ -1104,6 +1238,11 @@ static void process_command(char *line) {
     else if (!strcmp(line, "zoomout")) zoom(1 / 1.1);
     else if (!strcmp(line, "zoomreset")) zoom(0);
     else if (!strcmp(line, "mobile")) do_action(A_MOBILE, NULL);
+    else if (!strcmp(line, "wait")) { set_status("Waiting for the page..."); }
+    else if (!strcmp(line, "reloadpage")) {
+        WebKitWebView *v = current();
+        if (v) { const char *u = webkit_web_view_get_uri(v); char *dup = g_strdup(u && *u ? u : HOME()); webkit_web_view_terminate_web_process(v); load(v, dup); g_free(dup); }
+    }
     else if (!strcmp(line, "clear")) do_action(A_CLEAR, NULL);
     else if (!strcmp(line, "about")) do_action(A_ABOUT, NULL);
     else if (!strcmp(line, "downloadpage")) do_action(A_DOWNLOAD_PAGE, NULL);
@@ -1120,9 +1259,7 @@ static void process_command(char *line) {
     else if (!strncmp(line, "scroll:", 7)) scroll_to(atoi(line + 7));
     else if (!strncmp(line, "load:", 5)) { char *u = guess_uri(line + 5); load(current(), u); g_free(u); }
     else if (!strcmp(line, "exit")) running = 0;
-    else if (line[0] != '@' && line[0] != 'w') { new_tab(*line ? line : HOME(), NULL, TRUE); }
-    else if (!strncmp(line, "wrld:options", 12)) { apply_options(); if (ab_on) ab_load(); set_status("Internet Options changed."); }
-    else if (!strncmp(line, "wrld:clear-data", 15)) do_action(A_CLEAR, NULL);
+    else { char *u = guess_uri(*line ? line : HOME()); if (u) { new_tab(u, NULL, TRUE); g_free(u); } }
     chrome_sync();
 }
 static gboolean poll_requests(gpointer d) {
@@ -1276,7 +1413,7 @@ int main(int argc, char **argv) {
     /* WPE_AVAILABLE_INPUT_DEVICE_TOUCHSCREEN is deliberately not asked for: with it declared, the
        web process aborts on ordinary pages (en.wikipedia.org included) under the headless
        platform. The phone user agent below is what actually gets the phone pages. */
-    new_tab(start && *start ? start : HOME(), NULL, TRUE);
+    { char *u = start && *start ? guess_uri(start) : g_strdup(HOME()); new_tab(u, NULL, TRUE); g_free(u); }
     resize_views(); chrome_sync();
     g_timeout_add(60, poll_requests, NULL);
 

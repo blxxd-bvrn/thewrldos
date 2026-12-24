@@ -22,8 +22,21 @@ const uint32_t rust_dom_layout[12] = {
 int dom_fetch(void *page, const char *url, const char *method, const char *body, char **out, int *outlen, int *status, char **ctype) {
     *out = NULL; *ctype = NULL; *outlen = 0; *status = 0;
     if (!strncasecmp(url, "file:", 5)) {
+        /* A page served over HTTP(S) must not be able to read local files. */
+        const char *pu = PG->url;
+        if (!(!pu || !*pu || !strncasecmp(pu, "file:", 5) || !strncasecmp(pu, "wrld:", 5) || !strncasecmp(pu, "about:", 6) || !strncasecmp(pu, "data:", 5))) return 0;
         const char *pth = url + 5; while (*pth == '/') pth++;
-        uint32_t l; uint8_t *d = vfs_read_file(pth, &l);
+        const char *end = pth; while (*end && *end != '?' && *end != '#') end++;
+        char vp[600]; int o = 0;
+        for (const char *q = pth; q < end && o < (int)sizeof vp - 1; q++) {
+            unsigned char c;
+            if (*q == '%' && q + 2 < end && isxdigit((unsigned char)q[1]) && isxdigit((unsigned char)q[2])) {
+                char h[3] = { q[1], q[2], 0 }; c = (unsigned char)strtoul(h, NULL, 16); q += 2;
+            } else c = (unsigned char)*q;
+            vp[o++] = c == '/' ? '\\' : (char)c;
+        }
+        vp[o] = 0;
+        uint32_t l; uint8_t *d = vfs_read_file(vp, &l);
         if (!d) return 0;
         *out = kmalloc(l + 1); memcpy(*out, d, l); (*out)[l] = 0; *outlen = l; kfree(d);
         *status = 200; *ctype = strdup("text/plain");

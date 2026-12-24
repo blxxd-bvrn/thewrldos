@@ -230,7 +230,9 @@ unsafe extern "C" fn win_mouse(w: *mut Window, ty: c_int, x: c_int, y: c_int, bt
     let mods = keyboard_mods() as u32;
     match ty {
         ME_MOVE => push(lw, WEV_MOTION, x, y, 0, 0, mods),
-        ME_DOWN | ME_DBLCLICK => push(lw, WEV_BUTTON_DOWN, x, y, button(btn), 0, mods),
+        /* The WM sends ME_DOWN and then ME_DBLCLICK on the second press. Only send one
+         * button-down to the page so its click count goes 1 then 2, not 1 then 3. */
+        ME_DOWN => push(lw, WEV_BUTTON_DOWN, x, y, button(btn), 0, mods),
         ME_UP => push(lw, WEV_BUTTON_UP, x, y, button(btn), 0, mods),
         ME_WHEEL => push(lw, WEV_WHEEL, x, y, btn as u32, 0, mods),
         ME_LEAVE => push(lw, WEV_LEAVE, 0, 0, 0, 0, mods),

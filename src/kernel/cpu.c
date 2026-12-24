@@ -184,7 +184,10 @@ void isr_handler(regs_t *r) {
             if (irq == 7) { outb(0x20, 0x0B); in_service = (inb(0x20) & 0x80) != 0; }
             else { outb(0xA0, 0x0B); in_service = (inb(0xA0) & 0x80) != 0; }
             if (!in_service) {
-                if (irq == 15) outb(0x20, 0x20);     /* master saw the cascade line */
+                if (irq == 15) {               /* EOI the master only if its cascade IRQ2 is in service */
+                    outb(0x20, 0x0B);
+                    if (inb(0x20) & 0x04) outb(0x20, 0x20);
+                }
                 return;
             }
         }
@@ -331,14 +334,17 @@ void cpu_enable_avx(void) {
     uint32_t a, b, c, d;
     cpuid(1, &a, &b, &c, &d);
     if (!((c >> 26) & 1) || !((c >> 28) & 1)) return;             /* XSAVE and AVX */
+    cpuid(0xD, &a, &b, &c, &d);
+    if (!(a & 4)) return;                                         /* XCR0: the AVX state is supported */
     uint64_t cr4; __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 | (1ull << 18)));
     __asm__ volatile("xsetbv" :: "c"(0), "a"(7), "d"(0));
-    /* CPUID.0D:0 EBX is the area for *all* supported state (AVX-512/AMX make
-     * it >1024 even though XCR0 only enables x87/SSE/AVX); ECX is the area
-     * for the state actually enabled in XCR0, which is what XSAVE/XRSTOR use. */
-    cpuid(0xD, &a, &b, &c, &d);
-    if (c == 0 || c > 1024) { __asm__ volatile("xsetbv" :: "c"(0), "a"(3), "d"(0)); __asm__ volatile("mov %0, %%cr4" :: "r"(cr4)); return; }
+    /* XCR0 = x87 | SSE | AVX, so the standard XSAVE area is always 832 bytes
+     * (512-byte legacy area + 64-byte header + 256-byte YMM state). Do not
+     * reject AVX because CPUID.0D:0 EBX/ECX is large or zero: EBX includes
+     * disabled AVX-512/AMX state on some CPUs and QEMU TCG returns ECX=0,
+     * and both used to leave AVX enabled in CPUID but XCR0 unconfigured,
+     * crashing programs that execute AVX instructions (libatomic, WebKit). */
     fpu_xsave = 1;
 #endif
 }
