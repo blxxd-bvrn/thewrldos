@@ -39,7 +39,7 @@
 #define WRLDWIN_CHROME_TABS   16
 
 #define WRLDWIN_CHROME_MAGIC   0x57434852u   /* "WCHR" */
-#define WRLDWIN_CHROME_VERSION 1u
+#define WRLDWIN_CHROME_VERSION 2u            /* v2: image_url, download speed/ETA/autoclose */
 
 /* wrldwin_chrome.flags */
 #define WRLDWIN_CF_CAN_BACK  1u
@@ -72,6 +72,10 @@ struct wrldwin_chrome {
     uint64_t dl_size, dl_got;
     char dl_name[128], dl_host[128], dl_type[96], dl_dest[512], dl_error[192];
     char find_status[128];
+    char image_url[1024];       /* hit-test image URI under the pointer, or empty */
+    uint32_t dl_speed;          /* download transfer speed in bytes per second */
+    int32_t  dl_eta;            /* seconds remaining, -1 when unknown */
+    uint32_t dl_autoclose;      /* close the download dialog when a Save-mode download completes */
 };
 #define WRLDWIN_DO_MOVE 1
 #define WRLDWIN_DO_RESIZE(edges) (2 | ((edges) << 8))   /* edges: 1 left, 2 right, 4 top, 8 bottom */

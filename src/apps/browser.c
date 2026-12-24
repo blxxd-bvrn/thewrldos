@@ -39,8 +39,9 @@ static const char *home_url(void) {
 #define STATUS_H 22
 #define SB_W 16
 
-enum { BM_NEWTAB = 50, BM_CLOSETAB, BM_ADD_FAV = 60, BM_FAVEDIT, BM_NEW = 1, BM_OPEN, BM_SAVE, BM_CLOSE, BM_SOURCE, BM_REFRESH, BM_STOP, BM_BACK, BM_FWD, BM_HOME, BM_ABOUT, BM_ADBLOCK, BM_ADALLOW, BM_ADLIST, BM_JS, BM_CONSOLE, BM_INETOPTS, BM_FAV0 = 100, BM_UFAV0 = 200 };
+enum { BM_NEWTAB = 50, BM_CLOSETAB, BM_ADD_FAV = 60, BM_FAVEDIT, BM_CTXOPEN = 70, BM_CTXCOPY, BM_CTXDOWNLOAD, BM_NEW = 1, BM_OPEN, BM_SAVE, BM_CLOSE, BM_SOURCE, BM_REFRESH, BM_STOP, BM_BACK, BM_FWD, BM_HOME, BM_ABOUT, BM_ADBLOCK, BM_ADALLOW, BM_ADLIST, BM_JS, BM_CONSOLE, BM_INETOPTS, BM_FAV0 = 100, BM_UFAV0 = 200 };
 static void br_menu(window_t *w, int id);
+static void new_tab(window_t *w, const char *url, bool activate);
 
 typedef struct {
     window_t *w;
@@ -70,6 +71,37 @@ static void tab_title(browser_t *b) {
     if (!tab_shown(b)) return;
     char t[200]; snprintf(t, sizeof t, "%s - The WRLD Browser", b->page ? (b->page->title[0] ? b->page->title : b->page->url) : "New Tab");
     wm_set_title(b->w, t);
+}
+/* the pop-up setting is "allow pages to open windows" (Internet Options: pop-ups off by default) */
+static bool popups_allowed(void) {
+    const char *s = settings_get("popups");
+    return s && (*s == '1' || !strcasecmp(s, "true") || !strcasecmp(s, "yes") || !strcasecmp(s, "on"));
+}
+typedef struct { window_t *w; char url[1024]; bool activate; } open_tab_job_t;
+static void open_tab_deferred(void *arg) {
+    open_tab_job_t *t = arg;
+    if (wm_alive(t->w)) new_tab(t->w, t->url, t->activate);
+    kfree(t);
+}
+static void open_window_deferred(void *arg) {
+    char *u = arg;
+    browser_classic_open(u);
+    kfree(u);
+}
+/* new page in a tab of the same window; a new window when the source page has none */
+static void open_new_tab(browser_t *b, const char *url, bool activate) {
+    if (!url || !*url) return;
+    window_t *w = b && !b->closed ? b->w : NULL;
+    if (w && b->win && wm_alive(w)) {
+        open_tab_job_t *t = kzalloc(sizeof *t);
+        if (!t) return;
+        t->w = w; t->activate = activate;
+        strlcpy(t->url, url, sizeof t->url);
+        wm_defer(open_tab_deferred, t);
+    } else {
+        char *u = strdup(url);
+        if (u) wm_defer(open_window_deferred, u);
+    }
 }
 
 /* ---------------- display list ---------------- */
@@ -1149,20 +1181,23 @@ static void progress(void *ctx, const char *st, uint32_t got, uint32_t total) {
     j->b->prog_got = got; j->b->prog_total = total;
 }
 static void browser_release(browser_t *b) { if (--b->refs <= 0) { page_free(b->page); kfree(b); } }
+static void hist_push_url(browser_t *b, const char *url, bool dedup) {
+    if (b->hpos < b->nhist - 1) b->nhist = b->hpos + 1;
+    if (dedup && b->nhist > 0 && b->hpos >= 0 && b->hpos < b->nhist && !strcmp(b->hist[b->hpos], url)) return;
+    if (b->nhist >= 48) {
+        memmove(b->hist[0], b->hist[1], sizeof b->hist[0] * 47);
+        b->nhist = 47;
+        if (b->hpos > 0) b->hpos--;
+    }
+    strlcpy(b->hist[b->nhist], url, sizeof b->hist[0]);
+    b->hpos = b->nhist++;
+}
 static void install_page(browser_t *b, page_t *p, job_t *j) {
     page_t *old = b->page;
     b->page = p;
     b->scroll = j->scroll_to;
     b->hover_link = -1; b->focus_ctrl = -1;
     strlcpy(b->addr, p->url, sizeof b->addr);
-    if (j->push) {
-        if (b->hpos < b->nhist - 1) b->nhist = b->hpos + 1;
-        if (b->nhist && !strcmp(b->hist[b->hpos], p->url)) {}
-        else {
-            if (b->nhist == 48) { memmove(b->hist[0], b->hist[1], sizeof b->hist[0] * 47); b->nhist--; }
-            strlcpy(b->hist[b->nhist], p->url, sizeof b->hist[0]); b->hpos = b->nhist++;
-        }
-    }
     tab_title(b);
     if (old) { if (old->worker_running) old->orphan = true; else page_free(old); }
 }
@@ -1400,6 +1435,14 @@ static void submit_with_event(browser_t *b, page_t *p, int form, int submitter) 
     if (form >= 0 && form < p->nforms && p->forms[form].node && js_page_dispatch(p->js, p->forms[form].node, "submit", 0)) return;
     submit_form(b, form, submitter);
 }
+static bool anchor_target_blank(node_t *n) {
+    for (node_t *a = n; a; a = a->parent) {
+        if (a->type || strcmp(a->tag, "a")) continue;
+        const char *t = node_attr(a, "target");
+        return t && !strcasecmp(t, "_blank");
+    }
+    return false;
+}
 /* the default action of a click that no script cancelled */
 static void click_default(browser_t *b, page_t *p, node_t *n) {
     int ci; ctrl_t *c = ctrl_for(p, n, &ci);
@@ -1416,7 +1459,8 @@ static void click_default(browser_t *b, page_t *p, node_t *n) {
         char abs[1024];
         if (!strncasecmp(href, "javascript:", 11)) strlcpy(abs, href, sizeof abs);
         else url_resolve(p->doc->base[0] ? p->doc->base : p->url, href, abs, sizeof abs);
-        open_link(b, abs);
+        if (anchor_target_blank(n) && strncasecmp(abs, "javascript:", 11) && strncasecmp(abs, "mailto:", 7)) open_new_tab(b, abs, true);
+        else open_link(b, abs);
         return;
     }
 }
@@ -1457,13 +1501,116 @@ static int alive(page_t *p) { browser_t *b = p->browser; return b && !b->closed 
 void dom_navigate(void *page, const char *url, int replace) { page_t *p = page; if (alive(p)) browser_navigate_ext(p->browser, url, NULL, !replace); }
 void dom_history(void *page, int d) { page_t *p = page; if (!alive(p)) return; if (d < 0) go_back(p->browser); else if (d > 0) go_fwd(p->browser); }
 void dom_reload(void *page) { page_t *p = page; if (alive(p)) browser_navigate_ext(p->browser, p->url, NULL, false); }
-void dom_alert(void *page, const char *kind, const char *text) {
+int dom_history_len(void *page) {
     page_t *p = page;
-    if (!alive(p) || ++p->alerts > 5) return;          /* no endless alert() loops */
+    if (!p || !p->browser) return 0;
+    browser_t *b = p->browser;
+    return b->nhist > 0 ? b->nhist : 1;
+}
+int dom_history_state(void *page, const char *url, int replace) {
+    page_t *p = page;
+    if (!p || !p->browser || !url || !*url || strlen(url) >= sizeof p->url) return 0;
+    browser_t *b = p->browser;
+    if (b->closed || b->gen != p->gen || p->orphan) return 0;
+    if (!strncasecmp(url, "javascript:", 11)) return 0;
+    char old[1024];
+    strlcpy(old, p->url, sizeof old);
+    strlcpy(p->url, url, sizeof p->url);
+    /* With no <base> element, doc->base holds the document URL (rust/src/html.rs). */
+    if (p->doc && (!p->doc->base[0] || !strcmp(p->doc->base, old))) strlcpy(p->doc->base, url, sizeof p->doc->base);
+    strlcpy(b->addr, url, sizeof b->addr);
+    if (replace) {
+        if (b->hpos >= 0 && b->hpos < b->nhist) strlcpy(b->hist[b->hpos], url, sizeof b->hist[0]);
+        else hist_push_url(b, url, false);
+    } else hist_push_url(b, url, false);
+    if (b->page == p) tab_title(b);
+    if (b->w && !b->closed) b->w->dirty = true;
+    return 1;
+}
+int dom_open(void *page, const char *url) {
+    page_t *p = page;
+    if (!alive(p) || !popups_allowed()) return 0;
+    if (!url || !*url) url = "about:blank";
+    char abs[1024]; abs[0] = 0;
+    url_resolve(p->doc->base[0] ? p->doc->base : p->url, url, abs, sizeof abs);
+    if (!abs[0]) strlcpy(abs, url, sizeof abs);
+    open_new_tab(p->browser, abs, true);
+    return 1;
+}
+static volatile int dlg_done, dlg_reply, dlg_token, dlg_busy;
+static void dlg_cb(void *ctx, int r) {
+    if ((uintptr_t)ctx != (uintptr_t)dlg_token) return;
+    dlg_reply = r == IDYES ? 1 : 0;
+    dlg_done = 1;
+}
+/* the prompt dialog: a small modal one-line input box, like input_box() but with a
+ * Cancel result so the waiting script knows the difference between "" and null */
+static struct { char prompt[256], buf[256]; volatile int result; bool first; } pd;
+static volatile int pd_busy, pd_gen;
+static void prompt_destroy(window_t *w) {
+    /* wm_destroy() runs this later: ignore dialogs from an earlier prompt */
+    if ((uintptr_t)w->data == (uintptr_t)pd_gen && !pd.result) pd.result = 2;
+}
+static void prompt_paint(window_t *w) {
+    canvas_t *c = w->surf;
+    gfx_clear(c, T.face);
+    draw_text_wrapped(c, FONT_UI, 12, 12, c->w - 24, pd.prompt, T.text, 2);
+    if (pd.first) { w->ui.focus = 1; pd.first = false; }
+    bool enter = ui_textbox(w, R(12, 54, c->w - 24, 22), pd.buf, sizeof pd.buf);
+    bool ok = ui_button_ex(w, R(c->w - 170, c->h - 34, 75, 23), "OK", true, false);
+    bool cancel = ui_button(w, R(c->w - 87, c->h - 34, 75, 23), "Cancel");
+    if (enter || ok) { pd.result = 1; wm_destroy(w); }
+    else if (cancel) { pd.result = 2; wm_destroy(w); }
+}
+char *dom_prompt(void *page, const char *text, const char *def) {
+    page_t *p = page;
+    if (!p || !alive(p) || ++p->alerts > 5) return NULL;
+    while (pd_busy) { if (!alive(p)) return NULL; task_sleep(50); }
+    pd_busy = 1; pd.result = 0; pd.first = true;
+    char *l1 = kmalloc(strlen(text) * 3 + 1);
+    if (l1) { utf8_normalise((const uint8_t *)text, strlen(text), l1); strlcpy(pd.prompt, l1, sizeof pd.prompt); kfree(l1); }
+    else pd.prompt[0] = 0;
+    if (def) {
+        char *l2 = kmalloc(strlen(def) * 3 + 1);
+        if (l2) { utf8_normalise((const uint8_t *)def, strlen(def), l2); strlcpy(pd.buf, l2, sizeof pd.buf); kfree(l2); }
+        else pd.buf[0] = 0;
+    } else pd.buf[0] = 0;
+    int cw = CLAMP(text_width(FONT_UI, pd.prompt) + 40, 320, 520);
+    window_t *owner = p->browser && !((browser_t *)p->browser)->closed ? ((browser_t *)p->browser)->w : NULL;
+    char t[200]; snprintf(t, sizeof t, "Message from %s", p->title[0] ? p->title : "webpage");
+    int gen = ++pd_gen;
+    window_t *w = wm_create(t, -1, -1, cw, 124, WF_DIALOG | WF_NO_MAX | WF_NO_MIN);
+    w->data = (void *)(uintptr_t)gen; w->paint = prompt_paint; w->destroy = prompt_destroy; w->icon = ICON_QUESTION;
+    if (owner) { w->owner = owner; w->flags |= WF_MODAL; }
+    wm_center(w);
+    while (!pd.result) task_sleep(50);     /* the destroy callback ends this if the window closes */
+    int r = pd.result;
+    pd_busy = 0;
+    if (r != 1) return NULL;
+    char *out = kmalloc(strlen(pd.buf) * 3 + 1);
+    if (out) utf8_normalise((const uint8_t *)pd.buf, strlen(pd.buf), out);
+    return out;
+}
+int dom_alert(void *page, const char *kind, const char *text) {
+    page_t *p = page;
+    if (!alive(p) || ++p->alerts > 5) return 0;          /* no endless alert() loops */
     char *l1 = kmalloc(strlen(text) * 3 + 1); utf8_normalise((const uint8_t *)text, strlen(text), l1);
     char t[200]; snprintf(t, sizeof t, "Message from %s", p->title[0] ? p->title : "webpage");
-    msgbox(t, l1, !strcmp(kind, "alert") ? MBI_WARNING : MBI_QUESTION, MBX_OK, NULL, NULL);
+    bool confirm = !strcmp(kind, "confirm");
+    if (!confirm) {
+        msgbox(t, l1, !strcmp(kind, "alert") ? MBI_WARNING : MBI_QUESTION, MBX_OK, NULL, NULL);
+        kfree(l1);
+        return 1;
+    }
+    while (dlg_busy) { if (!alive(p)) { kfree(l1); return 0; } task_sleep(50); }
+    dlg_busy = 1; dlg_done = 0; dlg_reply = 0;
+    int tok = ++dlg_token;
+    msgbox(t, l1, MBI_QUESTION, MBX_YESNO, dlg_cb, (void *)(uintptr_t)tok);
+    while (!dlg_done && alive(p)) task_sleep(50);
+    int r = dlg_reply;
+    dlg_busy = 0;
     kfree(l1);
+    return r;
 }
 static void con_add(browser_t *b, const char *line) {
     if (b->ncon == 64) { kfree(b->con[0]); memmove(b->con, b->con + 1, sizeof(char *) * 63); b->ncon--; }
@@ -1677,6 +1824,9 @@ static void nav_worker(void *arg) {
     if (b->gen != j->gen || b->closed) { page_free(p); goto out; }
     p->browser = b; p->gen = j->gen;
     strlcpy(p->referrer, j->referrer, sizeof p->referrer);
+    /* Record the history entry before page scripts run, so history.length and
+     * pushState/replaceState behave correctly during load as well. */
+    if (j->push) hist_push_url(b, p->url, true);
     p->worker_running = true;
     /* scripts run before the first layout, so document.write and DOM changes show at once */
     if (js_enabled) {
@@ -2349,6 +2499,36 @@ static void select_cb(void *ctx, int id) {
         if (scripted(b)) { page_post(b->page, b->page->ctrls[b->focus_ctrl].node, "input", 0); page_post(b->page, b->page->ctrls[b->focus_ctrl].node, "change", 0); }
     }
 }
+static char ctx_link_url[1024];
+static void ctx_menu_cb(void *ctx, int id) {
+    window_t *w = ctx;
+    if (!w || !wm_alive(w) || w->menu_cmd != br_menu) return;
+    br_menu(w, id);
+    w->dirty = true;
+}
+static void page_context_menu(browser_t *b, window_t *w, int link, int sx, int sy) {
+    if (!b || !b->page) return;
+    menu_item_t mi[16]; int n = 0;
+    ctx_link_url[0] = 0;
+    if (link >= 0 && link < b->page->nlinks) {
+        strlcpy(ctx_link_url, b->page->links[link], sizeof ctx_link_url);
+        mi[n++] = (menu_item_t){ "Open Link in New Tab", BM_CTXOPEN, 0 };
+        mi[n++] = (menu_item_t){ "Copy Link Address", BM_CTXCOPY, 0 };
+        bool dl = !strncasecmp(ctx_link_url, "http://", 7) || !strncasecmp(ctx_link_url, "https://", 8);
+        mi[n++] = (menu_item_t){ "Download Linked File", BM_CTXDOWNLOAD, dl ? 0 : MI_DISABLED };
+        mi[n++] = (menu_item_t){ "-", 0, 0 };
+    }
+    mi[n++] = (menu_item_t){ "Back", BM_BACK, b->hpos > 0 ? 0 : MI_DISABLED };
+    mi[n++] = (menu_item_t){ "Forward", BM_FWD, b->hpos < b->nhist - 1 ? 0 : MI_DISABLED };
+    mi[n++] = (menu_item_t){ "Reload", BM_REFRESH, 0 };
+    mi[n++] = (menu_item_t){ "-", 0, 0 };
+    mi[n++] = (menu_item_t){ "View Source", BM_SOURCE, b->page && b->page->source ? 0 : MI_DISABLED };
+    mi[n++] = (menu_item_t){ "Save Page", BM_SAVE, b->page && b->page->source ? 0 : MI_DISABLED };
+    mi[n++] = (menu_item_t){ "-", 0, 0 };
+    mi[n++] = (menu_item_t){ "Internet Options", BM_INETOPTS, 0 };
+    mi[n++] = (menu_item_t){ "About The WRLD Browser", BM_ABOUT, 0 };
+    popup_menu(sx, sy, mi, n, ctx_menu_cb, w);
+}
 static void br_mouse(window_t *w, int type, int mx, int my, int btn) {
     browser_t *b = active_tab(w);
     rect_t v = content_rect(w);
@@ -2370,6 +2550,11 @@ static void br_mouse(window_t *w, int type, int mx, int my, int btn) {
     if (type == ME_MOVE) {
         if (link != b->hover_link) { b->hover_link = link; w->dirty = true; }
         w->cursor = link >= 0 ? CURSOR_HAND : ctl >= 0 && b->page && (b->page->ctrls[ctl].type == C_TEXT || b->page->ctrls[ctl].type == C_PASSWORD || b->page->ctrls[ctl].type == C_TEXTAREA) ? CURSOR_IBEAM : CURSOR_ARROW;
+        return;
+    }
+    if (type == ME_DOWN && btn == MB_RIGHT) {
+        rect_t cr = wm_client_rect(w);
+        page_context_menu(b, w, link, cr.x + mx, cr.y + my);
         return;
     }
     if (type == ME_DOWN && btn == MB_MIDDLE && link >= 0) {
@@ -2395,16 +2580,25 @@ static void br_mouse(window_t *w, int type, int mx, int my, int btn) {
             if (c->type == C_SUBMIT) submit_form(b, c->form, ctl);
             else if (c->type == C_RESET) reset_form(b->page, c->form);
             else if (c->type == C_SELECT && c->nopts) {
-                menu_item_t mi[20]; int k = MIN(c->nopts, 20);
-                for (int i = 0; i < k; i++) { mi[i].label = c->opts[i]; mi[i].id = i; mi[i].flags = i == c->sel ? MI_CHECKED | MI_RADIO : 0; }
-                rect_t cr = wm_client_rect(w);
-                popup_menu(cr.x + v.x + c->r.x, cr.y + v.y + c->r.y - b->scroll + c->r.h, mi, k, select_cb, b);
+                int k = MIN(c->nopts, 200);
+                menu_item_t *mi = kmalloc(sizeof(menu_item_t) * k);
+                if (mi) {
+                    for (int i = 0; i < k; i++) { mi[i].label = c->opts[i]; mi[i].id = i; mi[i].flags = i == c->sel ? MI_CHECKED | MI_RADIO : 0; }
+                    rect_t cr = wm_client_rect(w);
+                    popup_menu(cr.x + v.x + c->r.x, cr.y + v.y + c->r.y - b->scroll + c->r.h, mi, k, select_cb, b);
+                    kfree(mi);
+                }
             }
             w->dirty = true;
             return;
         }
         if (js) { page_post(b->page, node_at(b->page, px, py), "click", 0); w->dirty = true; return; }
-        if (link >= 0) open_link(b, b->page->links[link]);
+        if (link >= 0) {
+            node_t *n = node_at(b->page, px, py);
+            const char *u = b->page->links[link];
+            if (anchor_target_blank(n) && strncasecmp(u, "javascript:", 11) && strncasecmp(u, "mailto:", 7)) open_new_tab(b, u, true);
+            else open_link(b, u);
+        }
         w->dirty = true;
     }
 }
@@ -2413,6 +2607,43 @@ static int key_lower_letter(key_event_t *e) {
     if (k >= 'a' && k <= 'z') return k;
     k = e->key >= 'A' && e->key <= 'Z' ? e->key + 32 : e->key;
     return k >= 'a' && k <= 'z' ? k : 0;
+}
+static char find_last[128];
+static bool find_ci(const char *hay, int hlen, const char *needle) {
+    int nl = strlen(needle);
+    if (!nl || nl > hlen) return false;
+    for (int i = 0; i + nl <= hlen; i++) {
+        int k = 0;
+        for (; k < nl; k++) {
+            unsigned char a = (unsigned char)hay[i + k], c = (unsigned char)needle[k];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (c >= 'A' && c <= 'Z') c += 32;
+            if (a != c) break;
+        }
+        if (k == nl) return true;
+    }
+    return false;
+}
+static void find_cb(void *ctx, const char *text) {
+    window_t *w = ctx;
+    if (!w || !wm_alive(w) || w->menu_cmd != br_menu) return;
+    browser_t *b = active_tab(w);
+    if (!b || !b->page) return;
+    strlcpy(find_last, text ? text : "", sizeof find_last);
+    if (!find_last[0]) return;
+    for (int i = 0; i < b->page->nitems; i++) {
+        item_t *it = &b->page->items[i];
+        if (it->kind != IT_TEXT || !it->text || it->len <= 0) continue;
+        if (!find_ci(it->text, it->len, find_last)) continue;
+        rect_t v = content_rect(w);
+        b->scroll = MAX(0, it->y - 40);
+        clamp_scroll(b, v);
+        w->dirty = true;
+        char st[180]; snprintf(st, sizeof st, "Found: %s", find_last);
+        set_status(b, st);
+        return;
+    }
+    set_status(b, "The text was not found on this page.");
 }
 static void br_key(window_t *w, key_event_t *e) {
     brwin_t *bw = w->data;
@@ -2427,6 +2658,7 @@ static void br_key(window_t *w, key_event_t *e) {
         int ch = key_lower_letter(e);
         if (ch == 't') { new_tab(w, home_url(), true); return; }
         if (ch == 'w') { close_tab(w, bw->cur); return; }
+        if (ch == 'f') { input_box("Find", "Find text on this page:", find_last, find_cb, w); return; }
         if (ch == 'l' || ch == 'd') { w->ui.focus = bw->addr_id; bw->addr_all = true; bw->addr_was_focused = true; w->dirty = true; return; }
         if (e->key == KEY_TAB) { switch_tab(w, (bw->cur + ((e->mods & MOD_SHIFT) ? bw->n - 1 : 1)) % bw->n); return; }
         int d = (e->ch >= '1' && e->ch <= '9') ? e->ch : (e->key >= '1' && e->key <= '9') ? e->key : 0;
@@ -2541,6 +2773,57 @@ static void close_tab(window_t *w, int i) {
     tab_free(b);
     switch_tab(w, bw->cur);
 }
+/* "Download Linked File": fetch in the background and save into Downloads */
+typedef struct { char url[1024]; } dl_job_t;
+static void dl_notify_cb(void *arg) {
+    char *m = arg;
+    notify_balloon("The WRLD Browser", m);
+    kfree(m);
+}
+static void download_task(void *arg) {
+    dl_job_t *j = arg;
+    http_response_t r;
+    bool ok = http_get(j->url, &r, NULL, NULL);
+    bool good = ok && r.status >= 200 && r.status < 300 && r.body_len > 0;
+    char base[256] = "download.bin";
+    bool saved = false;
+    if (good) {
+        char sch[8], host[256], path[1024]; uint16_t port;
+        url_parse(r.url[0] ? r.url : j->url, sch, host, sizeof host, &port, path, sizeof path);
+        char *q = strchr(path, '?'); if (q) *q = 0;
+        const char *base0 = strrchr(path, '/'); base0 = base0 && base0[1] ? base0 + 1 : "download.bin";
+        int bo = 0;
+        for (const char *s = base0; *s && bo < (int)sizeof base - 1; s++) {
+            unsigned char c;
+            if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
+                char hx[3] = { s[1], s[2], 0 }; c = (unsigned char)strtoul(hx, NULL, 16); s += 2;
+            } else c = (unsigned char)*s;
+            base[bo++] = (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') ? '_' : (char)c;
+        }
+        base[bo] = 0;
+        if (!base[0] || !strcmp(base, ".") || !strcmp(base, "..")) strlcpy(base, "download.bin", sizeof base);
+        vfs_mkdir_p(USER_DOWNLOADS);
+        char dst[700];
+        for (int n = 0; n < 1000; n++) {
+            if (!n) snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s", base);
+            else {
+                char stem[200], *ext = strrchr(base, '.');
+                if (ext) { int sl = MIN((int)(ext - base), (int)sizeof stem - 1); memcpy(stem, base, sl); stem[sl] = 0; snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s (%d)%s", stem, n, ext); }
+                else snprintf(dst, sizeof dst, USER_DOWNLOADS "\\%s (%d)", base, n);
+            }
+            if (!vfs_resolve(dst, NULL)) break;
+        }
+        saved = vfs_write_file(dst, r.body, r.body_len) != NULL;
+    }
+    http_free(&r);
+    char msg[400];
+    if (saved) snprintf(msg, sizeof msg, "Saved %s to Downloads.", base);
+    else snprintf(msg, sizeof msg, "The linked file could not be downloaded.");
+    char *m = strdup(msg);
+    if (m) wm_defer(dl_notify_cb, m);
+    kfree(j);
+    task_exit(0);
+}
 static menu_t br_menus[] = {
     { "File", { { "New Tab    Ctrl+T", BM_NEWTAB, 0 }, { "New Window", BM_NEW, 0 }, { "Open Location...    Ctrl+L", BM_OPEN, 0 }, { "Save Page As...", BM_SAVE, 0 }, { "-", 0, 0 },
                 { "Close Tab    Ctrl+W", BM_CLOSETAB, 0 }, { "Close Window", BM_CLOSE, 0 }, { NULL } } },
@@ -2574,6 +2857,18 @@ static void br_menu(window_t *w, int id) {
     switch (id) {
     case BM_NEWTAB: new_tab(w, home_url(), true); break;
     case BM_CLOSETAB: close_tab(w, bw->cur); break;
+    case BM_CTXOPEN: if (ctx_link_url[0]) open_new_tab(b, ctx_link_url, true); break;
+    case BM_CTXCOPY: if (ctx_link_url[0]) { clip_set_text(ctx_link_url); set_status(b, "Link address copied to clipboard."); } break;
+    case BM_CTXDOWNLOAD:
+        if (ctx_link_url[0]) {
+            dl_job_t *dj = kzalloc(sizeof *dj);
+            if (dj) {
+                strlcpy(dj->url, ctx_link_url, sizeof dj->url);
+                if (!task_create("xdownload", download_task, dj, 256 * 1024)) kfree(dj);
+                else set_status(b, "Downloading linked file...");
+            }
+        }
+        break;
     case BM_NEW: browser_open(NULL); break;
     case BM_OPEN: w->ui.focus = bw->addr_id; b->addr[0] = 0; w->dirty = true; break;
     case BM_SAVE: case BM_SOURCE:
@@ -2679,6 +2974,7 @@ void browser_classic_open(const char *url) {
  * and the address of the page in front, for "Use current" */
 static bool is_browser(window_t *w) { return w && w->paint == br_paint && w->data; }
 void browser_classic_clear_history(void) {
+    http_cookie_clear();                       /* the HTTP client's session cookie jar */
     for (int i = 0; i < wm_window_count(); i++) {
         window_t *w = wm_window_at(i);
         if (!is_browser(w)) continue;

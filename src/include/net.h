@@ -149,12 +149,16 @@ typedef struct {
     char error[200];
     bool secure;
     char tls_info[80];
+    char allow_origin[128];     /* Access-Control-Allow-Origin, empty if absent */
+    char allow_methods[256];    /* Access-Control-Allow-Methods, empty if absent */
 } http_response_t;
 typedef void (*http_progress_t)(void *ctx, const char *status, uint32_t got, uint32_t total);
 bool http_get(const char *url, http_response_t *r, http_progress_t cb, void *ctx);
 bool http_request(const char *method, const char *url, const char *content_type, const void *body, uint32_t body_len,
                   http_response_t *r, http_progress_t cb, void *ctx);
 void http_free(http_response_t *r);
+void http_cookie_clear(void);       /* Internet Options: Delete Browsing History */
+int http_cookie_count(void);
 bool url_resolve(const char *base, const char *rel, char *out, int cap);    /* relative -> absolute */
 bool url_parse(const char *url, char *scheme, char *host, int hostcap, uint16_t *port, char *path, int pathcap);
 #endif

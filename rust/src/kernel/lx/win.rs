@@ -130,6 +130,7 @@ struct LxWin {
     browser: bool,                                   /* native WRLD OS browser chrome (WPE page pixels below it) */
     opaque: bool,                                    /* frontend writes 0xFF alpha: win_paint can memcpy rows */
     page_down: bool,
+    page_hover: bool,                                /* pointer is over the page area (not native chrome) */
     chrome_key: u32,
     next: *mut LxWin,
     drop_list: *mut u8, drop_len: usize,             /* the last drop, as a text/uri-list (kmalloc) */
@@ -213,14 +214,33 @@ unsafe extern "C" fn win_mouse(w: *mut Window, ty: c_int, x: c_int, y: c_int, bt
     let lw = (*w).data as *mut LxWin;
     if lw.is_null() { return; }
     if (*lw).browser {
-        if ty == ME_DOWN {
+        if ty == ME_MOVE {
+            if wrldchrome_mouse(w, ty, x, y, btn) == 0 {
+                /* Moving off the page into native chrome: tell the page once, so :hover and
+                 * the link status clear. Further chrome motion stays out of the page queue. */
+                if (*lw).page_hover {
+                    (*lw).page_hover = false;
+                    push(lw, WEV_LEAVE, 0, 0, 0, 0, keyboard_mods() as u32);
+                }
+                return;
+            }
+            (*lw).page_hover = true;
+        } else if ty == ME_DOWN {
             if wrldchrome_mouse(w, ty, x, y, btn) == 0 { (*lw).page_down = false; return; }
             (*lw).page_down = true;
+            (*lw).page_hover = true;
         } else if ty == ME_UP {
             if !(*lw).page_down { return; }
             (*lw).page_down = false;
         } else if ty == ME_DBLCLICK {
             if wrldchrome_mouse(w, ty, x, y, btn) == 0 { return; }
+            (*lw).page_hover = true;
+        } else if ty == ME_LEAVE {
+            if (*lw).page_hover {
+                (*lw).page_hover = false;
+                push(lw, WEV_LEAVE, 0, 0, 0, 0, keyboard_mods() as u32);
+            }
+            return;
         } else if wrldchrome_mouse(w, ty, x, y, btn) == 0 {
             return;
         }
@@ -418,7 +438,7 @@ pub unsafe fn lxwin_ioctl(o: *mut c_void, cmd: u64, arg: u64, vm: *mut Uvm) -> i
         }
         WIN_CHROME => {
             let Some(h) = uget::<[u32; 3]>(vm, arg) else { return -EFAULT };
-            if h[0] != 0x5743_4852 || h[1] != 1 || h[2] < 64 || h[2] > 8192 { return -EINVAL; }
+            if h[0] != 0x5743_4852 || h[1] != 2 || h[2] < 64 || h[2] > 8192 { return -EINVAL; }
             let mut buf = [0u8; 8192];
             let n = (h[2] as usize).min(buf.len());
             if !uin(vm, buf.as_mut_ptr(), arg, n as u64) { return -EFAULT; }

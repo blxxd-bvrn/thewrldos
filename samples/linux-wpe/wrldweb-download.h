@@ -7,8 +7,11 @@ typedef struct {
     char *name, *host, *dest;
     guint64 size;
     int mode;                                  /* 0 undecided, 1 Run, 2 Save */
-    gboolean used, visible, asking, done, failed;
-    gint64 started;
+    gboolean used, visible, asking, done, failed, autoclose;
+    gint64 started, sample_at;                 /* monotonic microseconds */
+    guint64 sample_got, got;
+    double speed;                              /* smoothed bytes per second */
+    gint32 eta;                                /* seconds remaining, -1 unknown */
     char error[192];
 } wpe_dl_t;
 static wpe_dl_t downloads[MAX_DL];
@@ -82,14 +85,17 @@ static void on_dl_finished(WebKitDownload *dl, gpointer p) {
     (void)dl;
     wpe_dl_t *d = p; if (d->failed) return;
     d->done = TRUE; d->asking = FALSE; d->visible = TRUE; dl_current = d;
+    d->speed = 0; d->eta = 0;
+    if (d->size) d->sample_got = d->size;
     char *s = g_strdup_printf("Saved %s", d->name); set_status(s); g_free(s);
     if (d->mode == 1 && d->dest) { os_open(d->dest); d->visible = FALSE; dl_release(d); }
+    else if (d->mode == 2 && d->autoclose && d->dest) { d->visible = FALSE; dl_release(d); }
     chrome_sync();
 }
 static void on_dl_failed2(WebKitDownload *dl, GError *e, gpointer p) {
     (void)dl;
     wpe_dl_t *d = p;
-    d->failed = TRUE; d->asking = FALSE;
+    d->failed = TRUE; d->asking = FALSE; d->speed = 0; d->eta = -1;
     gboolean cancelled = e && g_error_matches(e, WEBKIT_DOWNLOAD_ERROR, WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER);
     d->visible = !cancelled && d->name != NULL; if (cancelled && dl_current == d) dl_current = NULL;
     snprintf(d->error, sizeof d->error, "%s", e ? e->message : "error");
@@ -107,7 +113,7 @@ static void on_download(WebKitNetworkSession *s, WebKitDownload *dl, gpointer u)
         webkit_download_cancel(dl); return;
     }
     memset(d, 0, sizeof *d); d->used = TRUE; d->name = g_strdup("download"); d->host = g_strdup("this computer"); d->size = 0;
-    d->dl = g_object_ref(dl); d->started = g_get_monotonic_time(); dl_current = d;
+    d->dl = g_object_ref(dl); d->started = g_get_monotonic_time(); d->sample_at = d->started; d->eta = -1; dl_current = d;
     g_signal_connect(dl, "decide-destination", G_CALLBACK(on_dl_decide), d);
     g_signal_connect(dl, "finished", G_CALLBACK(on_dl_finished), d);
     g_signal_connect(dl, "failed", G_CALLBACK(on_dl_failed2), d);
@@ -126,6 +132,9 @@ static void dl_choose(int mode) {
     g_mkdir_with_parents(dir, 0755);
     d->mode = mode; g_free(d->dest); d->dest = unique_destination(dir, d->name);
     d->asking = FALSE;
+    d->sample_at = g_get_monotonic_time();
+    d->sample_got = webkit_download_get_received_data_length(d->dl);
+    d->speed = 0; d->eta = -1;
     webkit_download_set_destination(d->dl, d->dest);
     set_status(mode == 1 ? "Opening the file when the download finishes..." : "Downloading...");
     chrome_sync();
@@ -144,6 +153,13 @@ static void dl_close_dialog(void) {
     if (!d->done && !d->failed) { webkit_download_cancel(d->dl); d->visible = FALSE; dl_current = NULL; chrome_sync(); return; }
     dl_release(d);
 }
+static void dl_set_autoclose(int on) {
+    wpe_dl_t *d = dl_current; if (!d) return;
+    d->autoclose = on ? TRUE : FALSE;
+    /* Toggled on just after a Save-mode transfer finished: close it now. */
+    if (d->autoclose && d->done && d->mode == 2 && d->dest) { d->visible = FALSE; dl_release(d); return; }
+    chrome_sync();
+}
 /* /mnt/c/Documents and Settings/User/Downloads/x -> C:\Documents and Settings\User\Downloads\x */
 static void dl_win_path(const char *in, char *out, size_t cap) {
     if (!out || !cap) return;
@@ -157,13 +173,20 @@ static void dl_win_path(const char *in, char *out, size_t cap) {
 static void dl_fill_state(struct wrldwin_chrome *st) {
     wpe_dl_t *d = dl_current && dl_current->visible ? dl_current : NULL;
     st->dl_active = d != NULL;
-    if (!d) { st->dl_asking = st->dl_done = st->dl_failed = 0; return; }
+    if (!d) {
+        st->dl_asking = st->dl_done = st->dl_failed = 0;
+        st->dl_speed = 0; st->dl_eta = -1; st->dl_autoclose = 0;
+        return;
+    }
     st->dl_asking = d->asking; st->dl_done = d->done; st->dl_failed = d->failed; st->dl_mode = d->mode;
     st->dl_size = d->size;
-    st->dl_got = d->dl ? webkit_download_get_received_data_length(d->dl) : 0;
+    st->dl_got = d->dl ? webkit_download_get_received_data_length(d->dl) : d->got;
     double pr = d->done ? 1.0 : (d->dl ? webkit_download_get_estimated_progress(d->dl) : 0.0);
     if (pr < 0) pr = 0; if (pr > 1) pr = 1;
     st->dl_pct = (uint32_t)(pr * 100.0 + 0.5);
+    st->dl_speed = d->speed > 4294967295.0 ? 4294967295u : (uint32_t)(d->speed + 0.5);
+    st->dl_eta = d->done ? 0 : (d->failed ? -1 : d->eta);
+    st->dl_autoclose = d->autoclose ? 1u : 0u;
     snprintf(st->dl_name, sizeof st->dl_name, "%s", d->name ? d->name : "download");
     snprintf(st->dl_host, sizeof st->dl_host, "%s", d->host ? d->host : "this computer");
     char *tp = type_of(d->name ? d->name : "download");
@@ -171,4 +194,31 @@ static void dl_fill_state(struct wrldwin_chrome *st) {
     dl_win_path(d->dest, st->dl_dest, sizeof st->dl_dest);
     snprintf(st->dl_error, sizeof st->dl_error, "%s", d->error);
 }
-static void dl_tick(void) {}
+static void dl_tick(void) {
+    gint64 now = g_get_monotonic_time();
+    for (int i = 0; i < MAX_DL; i++) {
+        wpe_dl_t *d = &downloads[i];
+        if (!d->used) continue;
+        if (!d->dl || d->asking || d->mode == 0 || d->done || d->failed) {
+            d->speed = 0; d->eta = d->done ? 0 : -1;
+            continue;
+        }
+        guint64 got = webkit_download_get_received_data_length(d->dl);
+        d->got = got;
+        if (!d->sample_at) { d->sample_at = now; d->sample_got = got; continue; }
+        gint64 elapsed = now - d->sample_at;
+        if (elapsed < 500000) continue;             /* sample every 500 ms: stable, no 0-dt spikes */
+        double secs = elapsed / 1000000.0;
+        double inst = got > d->sample_got ? (double)(got - d->sample_got) / secs : 0.0;
+        if (d->speed <= 0.0) d->speed = inst;
+        else if (inst <= 0.0) d->speed *= 0.5;      /* stall: decay quickly */
+        else d->speed = d->speed * 0.6 + inst * 0.4;
+        if (d->speed < 1.0) d->speed = 0.0;
+        d->sample_at = now; d->sample_got = got;
+        if (d->size > got && d->speed > 0.0) {
+            double rem = (double)(d->size - got) / d->speed;
+            d->eta = rem > 7.0 * 24.0 * 3600.0 ? -1 : (gint32)(rem + 0.999);
+        } else if (d->size > 0 && got >= d->size) d->eta = 0;
+        else d->eta = -1;
+    }
+}

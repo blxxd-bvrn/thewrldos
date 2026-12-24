@@ -11,6 +11,7 @@
 //! download instead of crashing.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_BODY: u32 = 24 * 1024 * 1024;
 pub const USER_AGENT: &[u8] = b"Mozilla/5.0 (compatible; WRLDBrowser/2.0; THE WRLD OS 1.0)";
@@ -30,6 +31,12 @@ fn strlcat(d: &mut Vec<u8>, s: &[u8], cap: usize) {
     d.extend_from_slice(&s[..s.len().min(room)]);
 }
 fn isspace(c: u8) -> bool { matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) }
+/// Leading and trailing HTTP whitespace removed.
+fn trim(mut b: &[u8]) -> &[u8] {
+    while let Some(&c) = b.first() { if isspace(c) { b = &b[1..]; } else { break; } }
+    while let Some(&c) = b.last() { if isspace(c) { b = &b[..b.len() - 1]; } else { break; } }
+    b
+}
 /// The kernel's strtoul(s, NULL, 10), as a 32-bit value (the C callers keep 32 bits).
 fn strtoul10(s: &[u8]) -> u32 {
     let mut i = 0;
@@ -222,7 +229,298 @@ pub fn ungzip(b: &[u8]) -> Option<Vec<u8>> {
 
 /// A response as the client keeps it.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Response { pub status: i32, pub content_type: Option<Vec<u8>>, pub charset: Option<Vec<u8>>, pub location: Option<Vec<u8>>, pub body: Vec<u8> }
+pub struct Response { pub status: i32, pub content_type: Option<Vec<u8>>, pub charset: Option<Vec<u8>>, pub location: Option<Vec<u8>>, pub body: Vec<u8>, pub allow_origin: Option<Vec<u8>>, pub allow_methods: Option<Vec<u8>> }
+
+// ---------------------------------------------------------------- session cookie jar
+
+const MAX_COOKIES: usize = 64;
+const MAX_COOKIE_NAME: usize = 128;
+const MAX_COOKIE_VALUE: usize = 512;
+const MAX_COOKIE_DOMAIN: usize = 128;
+const MAX_COOKIE_PATH: usize = 256;
+#[allow(dead_code)]
+const MAX_COOKIE_HDR: usize = 4096;
+const MAX_COOKIE_LIFETIME: u64 = 10 * 365 * 24 * 60 * 60;
+
+#[allow(dead_code)]
+#[derive(Clone)]
+struct Cookie {
+    name: Vec<u8>, value: Vec<u8>, domain: Vec<u8>, path: Vec<u8>,
+    secure: bool, host_only: bool, expires: Option<u64>,
+}
+
+static mut JAR: Vec<Cookie> = Vec::new();
+static COOKIE_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn jar_lock() {
+    while COOKIE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+}
+fn jar_unlock() { COOKIE_LOCK.store(false, Ordering::Release); }
+unsafe fn jar() -> &'static mut Vec<Cookie> { &mut *core::ptr::addr_of_mut!(JAR) }
+
+fn civil_to_epoch(y: i64, m: i64, d: i64, hh: i64, mm: i64, ss: i64) -> u64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = (if m > 2 { m - 3 } else { m + 9 }) as u64;
+    let doy = (153 * mp + 2) / 5 + (d.max(1) as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe as i64 - 719468;
+    if days < 0 { return 0; }
+    (days as u64) * 86400 + hh.max(0) as u64 * 3600 + mm.max(0) as u64 * 60 + ss.max(0) as u64
+}
+
+#[cfg(feature = "kernel")]
+fn now_secs() -> u64 {
+    #[repr(C)]
+    struct RtcTime { year: core::ffi::c_int, month: core::ffi::c_int, day: core::ffi::c_int,
+                     hour: core::ffi::c_int, minute: core::ffi::c_int, second: core::ffi::c_int, weekday: core::ffi::c_int }
+    extern "C" { fn rtc_read(t: *mut RtcTime); }
+    let mut t = RtcTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, weekday: 0 };
+    unsafe { rtc_read(&mut t); }
+    civil_to_epoch(t.year as i64, t.month as i64, t.day as i64, t.hour as i64, t.minute as i64, t.second as i64)
+}
+#[cfg(not(feature = "kernel"))]
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn parse_u64(s: &[u8]) -> Option<u64> {
+    if s.is_empty() { return None; }
+    let mut v: u64 = 0;
+    for &c in s {
+        if !c.is_ascii_digit() { return None; }
+        v = v.saturating_mul(10).saturating_add((c - b'0') as u64);
+    }
+    Some(v)
+}
+
+/// An HTTP date (RFC 1123, RFC 850 or asctime form), as Unix seconds. Approximate by design:
+/// anything unparseable leaves the cookie a session cookie.
+fn parse_http_date(v: &[u8]) -> Option<u64> {
+    const MONTHS: [&[u8]; 12] = [b"jan", b"feb", b"mar", b"apr", b"may", b"jun", b"jul", b"aug", b"sep", b"oct", b"nov", b"dec"];
+    let mut toks: [(usize, usize); 12] = [(0, 0); 12];
+    let mut nt = 0;
+    let mut i = 0;
+    while i < v.len() && nt < toks.len() {
+        while i < v.len() && (isspace(v[i]) || v[i] == b',' || v[i] == b'-') { i += 1; }
+        let st = i;
+        while i < v.len() && !(isspace(v[i]) || v[i] == b',' || v[i] == b'-') { i += 1; }
+        if i > st { toks[nt] = (st, i); nt += 1; }
+    }
+    let tok = |k: usize| &v[toks[k].0..toks[k].1];
+    let mut mi = None;
+    let mut month = 0i64;
+    for k in 0..nt {
+        let t = tok(k);
+        if t.len() == 3 {
+            if let Some(m) = MONTHS.iter().position(|&mo| t.eq_ignore_ascii_case(mo)) { mi = Some(k); month = (m + 1) as i64; break; }
+        }
+    }
+    let mi = mi?;
+    let mut day_idx = None;
+    for k in (0..mi).rev() {
+        if let Some(d) = parse_u64(tok(k)) {
+            if (1..=31).contains(&d) { day_idx = Some(k); break; }
+        }
+    }
+    if day_idx.is_none() {
+        for k in mi + 1..nt {
+            if let Some(d) = parse_u64(tok(k)) {
+                if (1..=31).contains(&d) && tok(k).len() <= 2 { day_idx = Some(k); break; }
+            }
+        }
+    }
+    let day = day_idx.and_then(|k| parse_u64(tok(k)))? as i64;
+    let mut hms = (0i64, 0i64, 0i64);
+    let mut time_idx = None;
+    for k in 0..nt {
+        let t = tok(k);
+        if let Some(c1) = t.iter().position(|&c| c == b':') {
+            let a = &t[..c1];
+            let b = &t[c1 + 1..];
+            if let Some(c2) = b.iter().position(|&x| x == b':') {
+                if let (Some(h), Some(m), Some(s)) = (parse_u64(a), parse_u64(&b[..c2]), parse_u64(&b[c2 + 1..])) {
+                    hms = (h as i64, m as i64, s as i64); time_idx = Some(k); break;
+                }
+            }
+        }
+    }
+    let mut year = None;
+    if let Some(ti) = time_idx {
+        for k in ti + 1..nt {
+            if let Some(y) = parse_u64(tok(k)) { year = Some(y); break; }
+        }
+    }
+    if year.is_none() {
+        for k in mi + 1..nt {
+            if Some(k) == day_idx || Some(k) == time_idx { continue; }
+            let t = tok(k);
+            if let Some(y) = parse_u64(t) {
+                if t.len() == 4 || t.len() == 2 { year = Some(y); break; }
+            }
+        }
+    }
+    let mut year = year? as i64;
+    if year < 100 { year += if year < 70 { 2000 } else { 1900 }; }
+    if !(1601..=9999).contains(&year) || hms.0 > 23 || hms.1 > 59 || hms.2 > 60 { return None; }
+    Some(civil_to_epoch(year, month, day, hms.0, hms.1, hms.2))
+}
+
+fn parse_max_age(v: &[u8]) -> Option<i64> {
+    let v = trim(v);
+    if v.is_empty() { return None; }
+    let (neg, digits) = match v[0] { b'-' => (true, &v[1..]), b'+' => (false, &v[1..]), _ => (false, v) };
+    let n = parse_u64(digits)?;
+    let n = n.min(i64::MAX as u64) as i64;
+    Some(if neg { -n } else { n })
+}
+
+fn domain_match(domain: &[u8], host_only: bool, host: &[u8]) -> bool {
+    if host == domain { return true; }
+    if host_only { return false; }
+    host.len() > domain.len() && host.ends_with(domain) && host[host.len() - domain.len() - 1] == b'.'
+}
+#[allow(dead_code)]
+fn path_match(cp: &[u8], rp: &[u8]) -> bool {
+    if cp == rp { return true; }
+    if !rp.starts_with(cp) { return false; }
+    cp.last() == Some(&b'/') || rp.get(cp.len()) == Some(&b'/')
+}
+
+fn prune_list(j: &mut Vec<Cookie>, now: u64) {
+    j.retain(|c| c.expires.map_or(true, |e| e > now));
+}
+fn prune_jar(now: u64) {
+    let j = unsafe { jar() };
+    prune_list(j, now);
+}
+
+/// Parses one Set-Cookie line received from `host` and updates the jar.
+fn apply_set_cookie(host: &[u8], line: &[u8], now: u64) {
+    let mut parts = line.split(|&c| c == b';');
+    let first = trim(parts.next().unwrap_or(&[]));
+    let Some(eq) = first.iter().position(|&c| c == b'=') else { return };
+    let name = trim(&first[..eq]);
+    let value = trim(&first[eq + 1..]);
+    if name.is_empty() || name.len() > MAX_COOKIE_NAME || name.iter().any(|&c| c <= 32 || c == 127 || c == b';' || c == b',' || c == b'=') { return; }
+
+    let mut domain = host.to_vec();
+    let mut host_only = true;
+    let mut cpath: Vec<u8> = b"/".to_vec();
+    let mut secure = false;
+    let mut max_age: Option<i64> = None;
+    let mut expires_attr: Option<u64> = None;
+    let mut reject = false;
+
+    for part in parts {
+        let p = trim(part);
+        if p.is_empty() { continue; }
+        let (key, val) = match p.iter().position(|&c| c == b'=') {
+            Some(e) => (trim(&p[..e]), trim(&p[e + 1..])),
+            None => (p, &b""[..]),
+        };
+        if key.eq_ignore_ascii_case(b"domain") {
+            let mut d = val;
+            while d.first() == Some(&b'.') { d = &d[1..]; }
+            if d.is_empty() || d.len() > MAX_COOKIE_DOMAIN { reject = true; break; }
+            let d: Vec<u8> = d.iter().map(|c| c.to_ascii_lowercase()).collect();
+            if !domain_match(&d, false, host) { reject = true; break; }
+            domain = d; host_only = false;
+        } else if key.eq_ignore_ascii_case(b"path") {
+            if val.first() == Some(&b'/') { cpath = val[..val.len().min(MAX_COOKIE_PATH)].to_vec(); }
+        } else if key.eq_ignore_ascii_case(b"secure") {
+            secure = true;
+        } else if key.eq_ignore_ascii_case(b"httponly") {
+            /* stored and sent, not exposed to scripts (script cookies live in dom.rs) */
+        } else if key.eq_ignore_ascii_case(b"max-age") {
+            max_age = parse_max_age(val);
+        } else if key.eq_ignore_ascii_case(b"expires") {
+            expires_attr = parse_http_date(val);
+        }
+    }
+    if reject { return; }
+    let expires = match max_age {
+        Some(ma) if ma <= 0 => Some(0),
+        Some(ma) => Some(now.saturating_add((ma as u64).min(MAX_COOKIE_LIFETIME))),
+        None => expires_attr,
+    };
+    let value: Vec<u8> = value.iter().copied().filter(|&c| c >= 32 && c != 127).take(MAX_COOKIE_VALUE).collect();
+
+    jar_lock();
+    let j = unsafe { jar() };
+    prune_list(j, now);
+    let existing = j.iter().position(|c| c.name == name && c.domain == domain && c.path == cpath);
+    if expires.is_some_and(|e| e <= now) {
+        if let Some(i) = existing { j.remove(i); }
+        jar_unlock();
+        return;
+    }
+    let c = Cookie { name: name.to_vec(), value, domain, path: cpath, secure, host_only, expires };
+    if let Some(i) = existing {
+        j[i] = c;
+    } else {
+        if j.len() >= MAX_COOKIES {
+            prune_list(j, now);
+            if j.len() >= MAX_COOKIES { j.remove(0); }
+        }
+        j.push(c);
+    }
+    jar_unlock();
+}
+
+fn for_each_header(hdrs: &[u8], name: &[u8], mut f: impl FnMut(&[u8])) {
+    let nl = name.len();
+    let mut p = 0;
+    while p < hdrs.len() {
+        let e = find(&hdrs[p..], b"\r\n").map_or(hdrs.len(), |i| p + i);
+        if e - p > nl && hdrs[p..p + nl].eq_ignore_ascii_case(name) && hdrs[p + nl] == b':' {
+            let mut v = p + nl + 1;
+            while v < e && (hdrs[v] == b' ' || hdrs[v] == b'\t') { v += 1; }
+            f(&hdrs[v..e]);
+        }
+        p = if e < hdrs.len() { e + 2 } else { e };
+    }
+}
+
+#[allow(dead_code)]
+fn cookie_header(scheme: &[u8], host: &[u8], path: &[u8]) -> Vec<u8> {
+    let now = now_secs();
+    let rp = path.iter().position(|&c| c == b'?' || c == b'#').map_or(path, |e| &path[..e]);
+    jar_lock();
+    prune_jar(now);
+    let j = unsafe { jar() };
+    let mut out = Vec::new();
+    for c in j.iter() {
+        if c.secure && scheme != b"https" { continue; }
+        if !domain_match(&c.domain, c.host_only, host) { continue; }
+        if !path_match(&c.path, rp) { continue; }
+        let sep = if out.is_empty() { 0 } else { 2 };
+        if out.len() + sep + c.name.len() + 1 + c.value.len() > MAX_COOKIE_HDR { continue; }
+        if sep != 0 { out.extend_from_slice(b"; "); }
+        out.extend_from_slice(&c.name);
+        out.push(b'=');
+        out.extend_from_slice(&c.value);
+    }
+    jar_unlock();
+    out
+}
+
+pub fn cookie_clear() {
+    jar_lock();
+    unsafe { jar().clear(); }
+    jar_unlock();
+}
+pub fn cookie_count() -> usize {
+    let now = now_secs();
+    jar_lock();
+    prune_jar(now);
+    let n = unsafe { jar().len() };
+    jar_unlock();
+    n
+}
 
 /// Where the headers end ("\r\n\r\n", in the text before any NUL) and the Content-Length they
 /// give, as the download loop sees them.
@@ -250,6 +548,14 @@ pub fn parse_response(buf: &[u8], url: &[u8]) -> Result<Response, &'static str> 
         if let Some(cs) = find(&v, b"charset=") { charset = Some(cut(v[cs + 8..].to_vec(), 24)); }
     }
     if let Some(v) = hdr_find(hdrs, b"Location", 256) { location = Some(url_resolve(url, &v, 1024).1); }
+    let allow_origin = hdr_find(hdrs, b"Access-Control-Allow-Origin", 128).map(|v| trim(&v).to_vec());
+    let allow_methods = hdr_find(hdrs, b"Access-Control-Allow-Methods", 256).map(|v| trim(&v).to_vec());
+    if let ParsedUrl { scheme: Some(scheme), rest: Some((host, _, _)) } = url_parse(url, 256, 2048) {
+        if scheme == b"http" || scheme == b"https" {
+            let now = now_secs();
+            for_each_header(hdrs, b"Set-Cookie", |v| apply_set_cookie(&host, v, now));
+        }
+    }
     let mut body: &[u8] = &buf[hdr_end..];
     if total != 0 && body.len() > total as usize { body = &body[..total as usize]; }
     let dec;
@@ -263,15 +569,22 @@ pub fn parse_response(buf: &[u8], url: &[u8]) -> Result<Response, &'static str> 
                 } else { None };
         if let Some(u) = u { unz = u; body = &unz; }
     }
-    Ok(Response { status, content_type, charset, location, body: body.to_vec() })
+    Ok(Response { status, content_type, charset, location, body: body.to_vec(), allow_origin, allow_methods })
 }
 
 /// The request line and headers.
 pub fn request(method: &[u8], path: &[u8], hosthdr: &[u8], body: Option<(&[u8], u32)>) -> Vec<u8> {
+    request_with_cookie(method, path, hosthdr, body, &[])
+}
+/// The request with a Cookie header already formatted as "name=value; name2=value2".
+pub fn request_with_cookie(method: &[u8], path: &[u8], hosthdr: &[u8], body: Option<(&[u8], u32)>, cookie: &[u8]) -> Vec<u8> {
     let mut r = Vec::new();
     for p in [method, b" ", path, b" HTTP/1.1\r\nHost: ", hosthdr, b"\r\nUser-Agent: ", USER_AGENT, b"\r\n\
 Accept: text/html,application/xhtml+xml,text/plain;q=0.9,image/*;q=0.8,*/*;q=0.5\r\nAccept-Language: en\r\n\
 Accept-Encoding: gzip, deflate\r\nConnection: close\r\n"] { r.extend_from_slice(p); }
+    if !cookie.is_empty() {
+        r.extend_from_slice(b"Cookie: "); r.extend_from_slice(cookie); r.extend_from_slice(b"\r\n");
+    }
     if let Some((ctype, blen)) = body {
         r.extend_from_slice(b"Content-Type: "); r.extend_from_slice(ctype);
         r.extend_from_slice(b"\r\nContent-Length: "); r.extend_from_slice(alloc::format!("{}", blen).as_bytes()); r.extend_from_slice(b"\r\n");
@@ -297,6 +610,8 @@ mod ffi {
         error: [u8; 200],
         secure: crate::CBool,
         tls_info: [u8; 80],
+        allow_origin: [u8; 128],
+        allow_methods: [u8; 256],
     }
     pub fn layout() -> [u32; 6] {
         use core::mem::{offset_of, size_of};
@@ -386,7 +701,8 @@ mod ffi {
         let defport = (https && port == 443) || (!https && port == 80);
         let hosthdr = if defport { host.clone() } else { cut([&host[..], alloc::format!(":{}", port).as_bytes()].concat(), 300) };
         let body_hdr = (!body.is_null()).then(|| (if ctype.is_null() { &b"application/x-www-form-urlencoded"[..] } else { cs(ctype) }, blen));
-        let req = request(method, &path, &hosthdr, body_hdr);
+        let cookie = super::cookie_header(&scheme, &host, &path);
+        let req = request_with_cookie(method, &path, &hosthdr, body_hdr, &cookie);
         if c.write(&req) < 0 || (!body.is_null() && blen != 0 && c.write(core::slice::from_raw_parts(body, blen as usize)) < 0) {
             let m = if !c.tls.is_null() { cs(tls_error_text(c.tls)).to_vec() } else { b"The connection was reset while sending the request.".to_vec() };
             put(r.error.as_mut_ptr(), 200, &m);
@@ -428,6 +744,8 @@ mod ffi {
                 if let Some(ct) = p.content_type { put(r.content_type.as_mut_ptr(), 96, &ct); }
                 if let Some(cs_) = p.charset { put(r.charset.as_mut_ptr(), 24, &cs_); }
                 if let Some(l) = p.location { put(r.location.as_mut_ptr(), 1024, &l); }
+                if let Some(ao) = p.allow_origin { put(r.allow_origin.as_mut_ptr(), 128, &ao); }
+                if let Some(am) = p.allow_methods { put(r.allow_methods.as_mut_ptr(), 256, &am); }
                 let b = kmalloc(p.body.len() + 1) as *mut u8;
                 if b.is_null() { put(r.error.as_mut_ptr(), 200, b"Not enough memory."); return false; }
                 core::ptr::copy_nonoverlapping(p.body.as_ptr(), b, p.body.len());
@@ -470,6 +788,10 @@ mod ffi {
         let r = &mut *r;
         kfree(r.body as *mut c_void); r.body = null_mut(); r.body_len = 0;
     }
+    #[no_mangle]
+    pub unsafe extern "C" fn http_cookie_clear() { super::cookie_clear(); }
+    #[no_mangle]
+    pub unsafe extern "C" fn http_cookie_count() -> c_int { super::cookie_count().min(c_int::MAX as usize) as c_int }
 }
 #[cfg(any(feature = "kernel", feature = "htmldoc"))]
 pub use ffi::layout;
@@ -519,5 +841,26 @@ mod tests {
         let mut resp = b"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\n\r\n".to_vec(); resp.extend_from_slice(zl);
         assert_eq!(parse_response(&resp, b"http://h/").unwrap().body, b"deflated body");
         assert_eq!(parse_response(b"SMTP 220\n\nx", b"http://h/"), Err("The server did not answer with HTTP."));
+    }
+    #[test]
+    fn cookies_and_cors() {
+        cookie_clear();
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: https://a.example\r\nAccess-Control-Allow-Methods: GET, POST\r\n\
+Set-Cookie: a=1; Path=/\r\nSet-Cookie: sec=2; Secure; HttpOnly\r\nSet-Cookie: sub=3; Domain=.EXAMPLE.com; Path=/x\r\n\
+Set-Cookie: old=4; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\nSet-Cookie: gone=5; Max-Age=0\r\n\r\n", b"http://example.com/x/y").unwrap();
+        assert_eq!(r.allow_origin, Some(b"https://a.example".to_vec()));
+        assert_eq!(r.allow_methods, Some(b"GET, POST".to_vec()));
+        assert_eq!(cookie_count(), 3);
+        assert_eq!(cookie_header(b"http", b"example.com", b"/x/z?a=1"), b"a=1; sub=3".to_vec());
+        assert_eq!(cookie_header(b"https", b"example.com", b"/x/z"), b"a=1; sec=2; sub=3".to_vec());
+        assert_eq!(cookie_header(b"https", b"sub.example.com", b"/x/z"), b"sub=3".to_vec());
+        assert_eq!(cookie_header(b"https", b"example.com", b"/y"), b"a=1; sec=2".to_vec());
+        assert_eq!(cookie_header(b"https", b"other.com", b"/"), Vec::new());
+        let _ = parse_response(b"HTTP/1.1 404 Not Found\r\nSet-Cookie: a=; Max-Age=0\r\n\r\n", b"http://example.com/");
+        assert_eq!(cookie_header(b"https", b"example.com", b"/"), b"sec=2".to_vec());
+        let req = request_with_cookie(b"GET", b"/", b"example.com", None, b"a=1");
+        assert!(find(&req, b"\r\nCookie: a=1\r\n").is_some());
+        cookie_clear();
+        assert_eq!(cookie_count(), 0);
     }
 }

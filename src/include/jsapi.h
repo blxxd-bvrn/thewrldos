@@ -75,7 +75,11 @@ char *dom_referrer(void *page);
 void dom_navigate(void *page, const char *url, int replace);
 void dom_history(void *page, int delta);
 void dom_reload(void *page);
-void dom_alert(void *page, const char *kind, const char *text);
+int dom_alert(void *page, const char *kind, const char *text);   /* confirm(): 1 for Yes, 0 for No */
+char *dom_prompt(void *page, const char *text, const char *def); /* free with dom_free; NULL cancels */
+int dom_open(void *page, const char *url);                       /* window.open(): 1 created, 0 blocked */
+int dom_history_len(void *page);
+int dom_history_state(void *page, const char *url, int replace); /* pushState/replaceState */
 void dom_console(void *page, int level, const char *text);
 void dom_status(void *page, const char *text);
 char *dom_cookie(void *page);

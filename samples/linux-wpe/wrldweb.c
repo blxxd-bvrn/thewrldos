@@ -59,7 +59,9 @@ static tab_t tabs[MAX_TABS];
 static int ntabs, curtab = -1, shutting_down;
 static char status_text[512] = "Done";
 static char find_text[256];
+static char find_status[128];
 static char hover_url[1024];
+static char image_url[1024];
 static int scroll_y, scroll_h, scroll_vis;
 static int page_input;                       /* the page has a focused form control that keeps arrow/space keys */
 static char *downloads_dir;
@@ -411,6 +413,12 @@ static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, G
 static void on_target(WebKitWebView *v, WebKitHitTestResult *h, guint mods, gpointer d) {
     (void)mods; (void)d;
     if (v != current()) return;
+    if (webkit_hit_test_result_context_is_image(h)) {
+        const char *iu = webkit_hit_test_result_get_image_uri(h);
+        snprintf(image_url, sizeof image_url, "%s", iu ? iu : "");
+    } else {
+        image_url[0] = 0;
+    }
     if (webkit_hit_test_result_context_is_link(h)) {
         const char *u = webkit_hit_test_result_get_link_uri(h);
         snprintf(hover_url, sizeof hover_url, "%s", u ? u : "");
@@ -419,6 +427,20 @@ static void on_target(WebKitWebView *v, WebKitHitTestResult *h, guint mods, gpoi
         hover_url[0] = 0;
         set_status(NULL);
     }
+    chrome_sync();
+}
+static void on_find_found(WebKitFindController *fc, guint count, gpointer d) {
+    (void)d;
+    if (webkit_find_controller_get_web_view(fc) != current()) return;
+    if (count == 1) snprintf(find_status, sizeof find_status, "1 match");
+    else if (count > 1) snprintf(find_status, sizeof find_status, "%u matches", count);
+    else snprintf(find_status, sizeof find_status, "Not found");
+    chrome_sync();
+}
+static void on_find_failed(WebKitFindController *fc, gpointer d) {
+    (void)d;
+    if (webkit_find_controller_get_web_view(fc) != current()) return;
+    snprintf(find_status, sizeof find_status, "Not found");
     chrome_sync();
 }
 /* WebKit writes its own complaints (an assertion, an allocator refusal, a codec's error) to
@@ -687,6 +709,8 @@ static void chrome_sync(void) {
     if (u) snprintf(st.url, sizeof st.url, "%s", u);
     snprintf(st.status, sizeof st.status, "%s", status_text);
     snprintf(st.hover_url, sizeof st.hover_url, "%s", hover_url);
+    snprintf(st.image_url, sizeof st.image_url, "%s", image_url);
+    snprintf(st.find_status, sizeof st.find_status, "%s", find_status);
     st.scroll_y = scroll_y; st.scroll_h = scroll_h; st.scroll_vis = scroll_vis;
     dl_fill_state(&st);
     ioctl(winfd, WRLDWIN_CHROME, &st);
@@ -728,7 +752,7 @@ static void select_tab(int i) {
     if (i < 0 || i >= ntabs) return;
     if (curtab >= 0 && curtab < ntabs) snapshot_win_to_tab(&tabs[curtab]);
     curtab = i;
-    hover_url[0] = 0; status_text[0] = 0;     /* do not carry the old tab's link into the new one */
+    hover_url[0] = 0; image_url[0] = 0; find_status[0] = 0; status_text[0] = 0;     /* do not carry the old tab's link into the new one */
     const char *u = webkit_web_view_get_uri(current());
     set_tab_mobile(current(), wants_mobile(u));
     apply_ua(u);
@@ -777,6 +801,11 @@ static WebKitWebView *new_tab(const char *uri, WebKitWebView *related, gboolean 
     g_signal_connect(v, "load-changed", G_CALLBACK(on_load), NULL);
     g_signal_connect(v, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(v, "mouse-target-changed", G_CALLBACK(on_target), NULL);
+    WebKitFindController *fc = webkit_web_view_get_find_controller(v);
+    if (fc) {
+        g_signal_connect(fc, "found-text", G_CALLBACK(on_find_found), NULL);
+        g_signal_connect(fc, "failed-to-find-text", G_CALLBACK(on_find_failed), NULL);
+    }
     g_signal_connect(v, "create", G_CALLBACK(on_create), NULL);
     g_signal_connect(v, "decide-policy", G_CALLBACK(on_policy), NULL);
     g_signal_connect(v, "close", G_CALLBACK(on_close_req), NULL);
@@ -827,14 +856,21 @@ static void zoom(double f) {
 }
 static void find_now(gboolean back) {
     WebKitFindController *fc = webkit_web_view_get_find_controller(current());
-    if (!*find_text) { webkit_find_controller_search_finish(fc); return; }
+    if (!fc) return;
+    if (!*find_text) { webkit_find_controller_search_finish(fc); find_status[0] = 0; chrome_sync(); return; }
+    snprintf(find_status, sizeof find_status, "Searching...");
     if (g_strcmp0(webkit_find_controller_get_search_text(fc), find_text))
         webkit_find_controller_search(fc, find_text, WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND, 1000);
     else if (back) webkit_find_controller_search_previous(fc); else webkit_find_controller_search_next(fc);
+    chrome_sync();
 }
 static void show_find(gboolean on) {
     find_open = on;
-    if (!on) { WebKitFindController *fc = webkit_web_view_get_find_controller(current()); if (fc) webkit_find_controller_search_finish(fc); }
+    if (!on) {
+        find_status[0] = 0;
+        WebKitFindController *fc = webkit_web_view_get_find_controller(current());
+        if (fc) webkit_find_controller_search_finish(fc);
+    }
     resize_views();
 }
 static void history_cleared(GObject *o, GAsyncResult *r, gpointer d) {
@@ -1096,11 +1132,20 @@ static void page_paste(void) {
 static void window_event(struct wrldwin_event *ev) {
     switch (ev->type) {
     case WRLDWIN_EV_MOTION:
+        pointer_x = ev->x; pointer_y = ev->y;
         if (curtab >= 0 && ev->x >= 0 && ev->x < W - SB_W && ev->y >= content_y() && ev->y < content_y() + content_h())
             page_pointer(WPE_EVENT_POINTER_MOVE, ev->x, ev->y, 0, ev->mods);
         else if (curtab >= 0) page_pointer(WPE_EVENT_POINTER_LEAVE, ev->x, ev->y, 0, ev->mods);
         break;
+    case WRLDWIN_EV_LEAVE:
+        if (curtab >= 0) page_pointer(WPE_EVENT_POINTER_LEAVE, pointer_x, pointer_y, 0, 0);
+        if (hover_url[0] || image_url[0]) {
+            hover_url[0] = 0; image_url[0] = 0;
+            set_status(NULL);
+        }
+        break;
     case WRLDWIN_EV_BUTTON_DOWN:
+        pointer_x = ev->x; pointer_y = ev->y;
         if (curtab >= 0 && ev->x >= 0 && ev->x < W - SB_W && ev->y >= content_y() && ev->y < content_y() + content_h()) {
             page_pressed = TRUE; page_button = ev->code;
             page_pointer(WPE_EVENT_POINTER_DOWN, ev->x, ev->y, ev->code, ev->mods);
@@ -1256,6 +1301,7 @@ static void process_command(char *line) {
     else if (!strcmp(line, "dlopen")) dl_open_file();
     else if (!strcmp(line, "dlfolder")) dl_open_folder();
     else if (!strcmp(line, "dlclose")) dl_close_dialog();
+    else if (!strncmp(line, "dlautoclose:", 12)) dl_set_autoclose(atoi(line + 12));
     else if (!strncmp(line, "scroll:", 7)) scroll_to(atoi(line + 7));
     else if (!strncmp(line, "load:", 5)) { char *u = guess_uri(line + 5); load(current(), u); g_free(u); }
     else if (!strcmp(line, "exit")) running = 0;

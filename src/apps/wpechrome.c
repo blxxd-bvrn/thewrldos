@@ -74,6 +74,8 @@ typedef struct wpe_chrome {
     int sb_pending, sb_sent;       /* a scroll position sent to WPE and not yet reported back */
     uint32_t sb_sent_at;
     int menu_addf;                 /* menu command to send for popup context menu */
+    int dlauto_pending, dlauto_want;
+    uint32_t dlauto_at;
     struct wpe_chrome *next;
 } wpe_chrome_t;
 
@@ -239,11 +241,20 @@ static void popup_ctx_cb(void *ctx, int id) {
     case 7:
         if (c->st.hover_url[0]) clip_set_text(c->st.hover_url);
         break;
+    case 8:
+        if (c->st.image_url[0]) chrome_tellf("@download:%s", c->st.image_url);
+        break;
+    case 9:
+        if (c->st.image_url[0]) clip_set_text(c->st.image_url);
+        break;
+    case 10:
+        if (c->st.image_url[0]) chrome_tellf("@newtaburl:%s", c->st.image_url);
+        break;
     }
 }
 
 static void open_page_context_menu(wpe_chrome_t *c, int x, int y) {
-    menu_item_t items[10]; int n = 0;
+    menu_item_t items[20]; int n = 0;
     items[n++] = (menu_item_t){ "Back", 1, (c->st.flags & WRLDWIN_CF_CAN_BACK) ? 0 : MI_DISABLED };
     items[n++] = (menu_item_t){ "Forward", 2, (c->st.flags & WRLDWIN_CF_CAN_FWD) ? 0 : MI_DISABLED };
     items[n++] = (menu_item_t){ "Reload", 3, 0 };
@@ -252,6 +263,13 @@ static void open_page_context_menu(wpe_chrome_t *c, int x, int y) {
         items[n++] = (menu_item_t){ "Open Link in New Tab", 6, 0 };
         items[n++] = (menu_item_t){ "Copy Link Address", 7, 0 };
         items[n++] = (menu_item_t){ "Download Linked File", 5, 0 };
+        items[n++] = (menu_item_t){ "-", 0, 0 };
+    }
+    if (c->st.image_url[0]) {
+        items[n++] = (menu_item_t){ "Download Image", 8, 0 };
+        items[n++] = (menu_item_t){ "Copy Image Address", 9, 0 };
+        items[n++] = (menu_item_t){ "Open Image in New Tab", 10, 0 };
+        items[n++] = (menu_item_t){ "-", 0, 0 };
     }
     items[n++] = (menu_item_t){ "Download This Page", 4, 0 };
     rect_t cr = wm_client_rect(c->w);
@@ -305,6 +323,7 @@ void wrldchrome_init(window_t *w) {
     c->st.size = sizeof(c->st);
     c->st.ntabs = 1; c->st.scroll_h = 1; c->st.scroll_vis = 1;
     c->st.dl_active = c->st.dl_asking = c->st.dl_done = c->st.dl_failed = 0;
+    c->st.dl_speed = 0; c->st.dl_eta = -1; c->st.dl_autoclose = 0;
     c->next = chrome_list; chrome_list = c;
     if (!wpe_favs_loaded) { wpe_fav_load(); wpe_fav_rebuild(); }
     /* reap_windows() frees w->menus with kfree, so give each window its own copy */
@@ -342,6 +361,11 @@ void wrldchrome_set_state(window_t *w, const void *p, int len) {
     if (s->magic != WRLDWIN_CHROME_MAGIC || s->version != WRLDWIN_CHROME_VERSION) return;
     if (memcmp(&c->st, s, sizeof c->st) == 0) return;
     memcpy(&c->st, s, sizeof c->st);
+    if (c->dlauto_pending) {
+        if ((int)c->st.dl_autoclose == c->dlauto_want) c->dlauto_pending = 0;
+        else if ((int32_t)(timer_ticks() - c->dlauto_at) < 1200) c->st.dl_autoclose = (uint32_t)c->dlauto_want;
+        else c->dlauto_pending = 0;
+    }
     c->st.url[sizeof c->st.url - 1] = 0;
     c->st.status[sizeof c->st.status - 1] = 0;
     c->st.hover_url[sizeof c->st.hover_url - 1] = 0;
@@ -352,6 +376,7 @@ void wrldchrome_set_state(window_t *w, const void *p, int len) {
     c->st.dl_dest[sizeof c->st.dl_dest - 1] = 0;
     c->st.dl_error[sizeof c->st.dl_error - 1] = 0;
     c->st.find_status[sizeof c->st.find_status - 1] = 0;
+    c->st.image_url[sizeof c->st.image_url - 1] = 0;
     for (int i = 0; i < MAX_CTABS; i++) c->st.tabs[i].title[sizeof c->st.tabs[i].title - 1] = 0;
     if (c->st.ntabs < 0) c->st.ntabs = 0;
     if (c->st.ntabs > MAX_CTABS) c->st.ntabs = MAX_CTABS;
@@ -424,10 +449,32 @@ static void paint_download_dialog(wpe_chrome_t *c) {
         char line[192];
         if (s->dl_failed) strlcpy(line, s->dl_error[0] ? s->dl_error : "The download could not be completed.", sizeof line);
         else if (s->dl_done) strlcpy(line, "Download complete.", sizeof line);
-        else snprintf(line, sizeof line, "%llu KB of %llu KB copied (%u%%)",
+        else if (s->dl_size) snprintf(line, sizeof line, "%llu KB of %llu KB copied (%u%%)",
                       (unsigned long long)(s->dl_got / 1024), (unsigned long long)(s->dl_size / 1024), s->dl_pct);
-        draw_text_ellipsis(cv, FONT_UI, b.x + 16, b.y + 158, b.w - 32, line, T.text);
-        draw_text_ellipsis(cv, FONT_UI, b.x + 16, b.y + 178, b.w - 32, s->dl_dest, T.gray_text);
+        else snprintf(line, sizeof line, "%llu KB copied (%u%%)",
+                      (unsigned long long)(s->dl_got / 1024), s->dl_pct);
+        draw_text_ellipsis(cv, FONT_UI, b.x + 16, b.y + 156, b.w - 32, line, T.text);
+        if (!s->dl_done && !s->dl_failed) {
+            char sp[160];
+            if (s->dl_speed > 0) {
+                unsigned long long kbs = ((unsigned long long)s->dl_speed + 512) / 1024;
+                if (!kbs) kbs = 1;
+                if (s->dl_eta > 0) snprintf(sp, sizeof sp, "%llu KB/s - %d seconds remaining", kbs, (int)s->dl_eta);
+                else if (s->dl_eta == 0) snprintf(sp, sizeof sp, "%llu KB/s - less than 1 second remaining", kbs);
+                else snprintf(sp, sizeof sp, "%llu KB/s - calculating time remaining", kbs);
+            } else strlcpy(sp, "Calculating transfer speed...", sizeof sp);
+            draw_text_ellipsis(cv, FONT_UI, b.x + 16, b.y + 174, b.w - 32, sp, T.text);
+        }
+        draw_text_ellipsis(cv, FONT_UI, b.x + 16, b.y + 192, b.w - 32, s->dl_dest, T.gray_text);
+    }
+    if (!s->dl_done && !s->dl_failed) {
+        bool auto_old = s->dl_autoclose != 0;
+        bool auto_new = auto_old;
+        if (ui_checkbox(w, b.x + 16, b.y + 214, "Close this dialog box when download completes", &auto_new) && auto_new != auto_old) {
+            s->dl_autoclose = auto_new ? 1u : 0u;
+            c->dlauto_pending = 1; c->dlauto_want = auto_new ? 1 : 0; c->dlauto_at = timer_ticks();
+            chrome_tell(auto_new ? "@dlautoclose:1" : "@dlautoclose:0");
+        }
     }
     int by = b.y + b.h - 38, bx = b.x + b.w - 92 * 3;
     if (s->dl_asking) {
@@ -544,9 +591,20 @@ void wrldchrome_paint(window_t *w) {
             if (c->find_focus) { w->ui.focus = c->find_id; c->find_focus = 0; ff = true; }
             if (enter) { chrome_tellf("@find:%s", c->find); w->ui.focus = c->find_id; }
             int bx = ft.x + ft.w + 8;
-            if (ui_button_ex(w, R(bx, fy + 3, 70, FIND_H - 6), "Previous", true, false)) chrome_tell("@findprev");
-            if (ui_button_ex(w, R(bx + 76, fy + 3, 50, FIND_H - 6), "Next", true, false)) chrome_tell("@findnext");
+            if (ui_button_ex(w, R(bx, fy + 3, 70, FIND_H - 6), "Previous", true, false)) {
+                chrome_tell("@findprev");
+                c->find_focus = 1; w->ui.focus = c->find_id;
+            }
+            if (ui_button_ex(w, R(bx + 76, fy + 3, 50, FIND_H - 6), "Next", true, false)) {
+                chrome_tell("@findnext");
+                c->find_focus = 1; w->ui.focus = c->find_id;
+            }
             if (ui_button_ex(w, R(bx + 132, fy + 3, 54, FIND_H - 6), "Close", true, false)) { c->find_open = 0; chrome_tell("@findclose"); }
+            if (s->find_status[0]) {
+                int stx = bx + 132 + 54 + 10;
+                int stw = W - stx - 8;
+                if (stw > 30) draw_text_ellipsis(cv, FONT_UI, stx, fy + (FIND_H - font_height(FONT_UI)) / 2, stw, s->find_status, T.gray_text);
+            }
         }
         page_y += FIND_H;
     }

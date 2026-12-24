@@ -230,8 +230,20 @@ FN(h_history) { dom_history(PG(), int_arg(ctx, argc, argv, 0)); return JS_UNDEFI
 FN(h_reload) { dom_reload(PG()); return JS_UNDEFINED; }
 FN(h_alert) {
     const char *k = str_arg(ctx, argc, argv, 0), *s = str_arg(ctx, argc, argv, 1);
-    dom_alert(PG(), k ? k : "alert", s ? s : "");
-    FREE_S(k); FREE_S(s); return JS_UNDEFINED;
+    int r = dom_alert(PG(), k ? k : "alert", s ? s : "");
+    FREE_S(k); FREE_S(s); return JS_NewBool(ctx, r);
+}
+FN(h_prompt) {
+    const char *m = str_arg(ctx, argc, argv, 0), *d = str_arg(ctx, argc, argv, 1);
+    char *r = dom_prompt(PG(), m ? m : "", d ? d : "");
+    FREE_S(m); FREE_S(d); return own_str(ctx, r);
+}
+FN(h_open) { const char *s = str_arg(ctx, argc, argv, 0); int ok = s ? dom_open(PG(), s) : 0; FREE_S(s); return JS_NewBool(ctx, ok); }
+FN(h_history_len) { return JS_NewInt32(ctx, dom_history_len(PG())); }
+FN(h_push_state) {
+    const char *s = str_arg(ctx, argc, argv, 0);
+    int ok = s ? dom_history_state(PG(), s, int_arg(ctx, argc, argv, 1)) : 0;
+    FREE_S(s); return JS_NewBool(ctx, ok);
 }
 FN(h_console) { const char *s = str_arg(ctx, argc, argv, 1); dom_console(PG(), int_arg(ctx, argc, argv, 0), s ? s : ""); FREE_S(s); return JS_UNDEFINED; }
 FN(h_status) { const char *s = str_arg(ctx, argc, argv, 0); dom_status(PG(), s ? s : ""); FREE_S(s); return JS_UNDEFINED; }
@@ -291,6 +303,7 @@ static const struct { const char *name; JSCFunction *fn; int nargs; } host_fns[]
     { "submit", h_submit, 1 }, { "defaultAction", h_default_action, 2 }, { "title", h_title, 0 }, { "setTitle", h_set_title, 1 },
     { "url", h_url, 0 }, { "referrer", h_referrer, 0 }, { "resolve", h_resolve, 1 }, { "resolveAgainst", h_resolve_against, 2 },
     { "navigate", h_navigate, 2 }, { "history", h_history, 1 }, { "reload", h_reload, 0 }, { "alert", h_alert, 2 },
+    { "prompt", h_prompt, 2 }, { "open", h_open, 1 }, { "historyLen", h_history_len, 0 }, { "pushState", h_push_state, 2 },
     { "console", h_console, 2 }, { "status", h_status, 1 }, { "cookie", h_cookie, 0 }, { "setCookie", h_set_cookie, 1 },
     { "sget", h_sget, 1 }, { "sset", h_sset, 2 }, { "sclear", h_sclear, 0 }, { "storageKeys", h_storage_keys, 0 },
     { "viewport", h_viewport, 1 }, { "scrollTo", h_scroll_to, 2 }, { "rect", h_rect, 1 }, { "fetch", h_fetch, 3 },

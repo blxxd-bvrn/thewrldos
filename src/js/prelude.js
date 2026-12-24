@@ -542,8 +542,25 @@ const location = {
 for (const part of ["protocol", "host", "hostname", "port", "pathname", "search", "origin"])
     Object.defineProperty(location, part, { get() { return parseURL(H.url())[part]; }, enumerable: true });
 Object.defineProperty(location, "hash", { get() { return parseURL(H.url()).hash; }, set(v) { v = str(v); if (v && v[0] !== "#") v = "#" + v; H.navigate(H.url().replace(/#.*$/, "") + v, 1); }, enumerable: true });
-const history = { get length() { return 1; }, state: null, back() { H.history(-1); }, forward() { H.history(1); }, go(d) { if (d) H.history(d | 0); else H.reload(); },
-                  pushState(s) { this.state = s; }, replaceState(s) { this.state = s; }, scrollRestoration: "auto" };
+function stateURL(u) {
+    const cur = H.url();
+    const abs = (u === undefined || u === null) ? cur : H.resolve(str(u));
+    const a = parseURL(abs), b = parseURL(cur);
+    if (!a.protocol || a.protocol === "javascript:" || a.protocol === "data:") throw new Error("SecurityError: the URL is not allowed");
+    if (a.protocol !== b.protocol) throw new Error("SecurityError: the URL is not from the same origin");
+    if (a.host.toLowerCase() !== b.host.toLowerCase()) throw new Error("SecurityError: the URL is not from the same origin");
+    return abs;
+}
+const history = { get length() { const n = H.historyLen(); return n > 0 ? n : 1; }, state: null,
+                  back() { H.history(-1); }, forward() { H.history(1); }, go(d) { if (d) H.history(d | 0); else H.reload(); },
+                  pushState(s, t, u) { const abs = stateURL(u); if (!H.pushState(abs, 0)) throw new Error("SecurityError: could not update the history"); this.state = s === undefined ? null : s; },
+                  replaceState(s, t, u) { const abs = stateURL(u); if (!H.pushState(abs, 1)) throw new Error("SecurityError: could not update the history"); this.state = s === undefined ? null : s; },
+                  scrollRestoration: "auto" };
+function makeOpenedWindow(name) {
+    const pw = { closed: false, name: name ? str(name) : "", opener: window, length: 0,
+                 close() { pw.closed = true; }, focus() {}, blur() {}, postMessage() {} };
+    return pw;
+}
 const navigator = { userAgent: "Mozilla/5.0 (THE WRLD OS; i686) WRLDBrowser/2.0", appName: "Netscape", appVersion: "5.0 (THE WRLD OS)", appCodeName: "Mozilla",
                     product: "Gecko", vendor: "", platform: "WRLD i686", language: "en-US", languages: ["en-US", "en"], onLine: true, cookieEnabled: true,
                     hardwareConcurrency: 1, maxTouchPoints: 0, doNotTrack: "1", webdriver: false, javaEnabled: () => false,
@@ -568,8 +585,10 @@ const props = {
     requestAnimationFrame: (f) => addTimer(() => f(H.now() - startTime), 16, [], false), cancelAnimationFrame: (id) => { timers.delete(id); },
     requestIdleCallback: (f) => addTimer(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, [], false), cancelIdleCallback: (id) => { timers.delete(id); },
     queueMicrotask: (f) => { Promise.resolve().then(f); },
-    alert: (m) => { H.alert("alert", str(m)); }, confirm: (m) => { H.alert("confirm", str(m)); return true; }, prompt: (m, d) => { H.alert("prompt", str(m)); return d === undefined ? null : str(d); },
-    print() {}, focus() {}, blur() {}, close() {}, stop() {}, open: (u) => { if (u) H.navigate(H.resolve(str(u)), 0); return null; },
+    alert: (m) => { H.alert("alert", str(m)); }, confirm: (m) => !!H.alert("confirm", str(m)),
+    prompt: (m, d) => { const r = H.prompt(str(m), d === undefined ? "" : str(d)); return r === null ? null : r; },
+    print() {}, focus() {}, blur() {}, close() {}, stop() {},
+    open: (u, name) => { const raw = u === undefined || u === null ? "" : str(u); const target = raw === "" ? "about:blank" : H.resolve(raw); if (!H.open(target)) return null; return makeOpenedWindow(name); },
     scrollTo: (x, y) => { if (typeof x === "object" && x) { y = x.top; } H.scrollTo(0, +y || 0); },
     scroll: (x, y) => window.scrollTo(x, y), scrollBy: (x, y) => { if (typeof x === "object" && x) y = x.top; H.scrollTo(0, H.viewport(2) + (+y || 0)); },
     getComputedStyle: (el) => el && el.style ? new Proxy({}, { get: (t, p) => p === "getPropertyValue" ? (q) => el.style.getPropertyValue(q) : (typeof p === "string" ? el.style[p] || "" : undefined) }) : {},

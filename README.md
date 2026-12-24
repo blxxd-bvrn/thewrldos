@@ -1375,8 +1375,10 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   user Favorites shared with the classic engine in `C:\WRLD\favorites.txt`, an unresponsive-page
   Wait / Reload page bar, clipboard copy/cut/paste in pages and the address bar, an always-visible
   native scroll bar that follows whichever box scrolls the page (the viewport or an inner scrolling
-  panel) and jumps to the clicked place, and an OS download dialog. Arrow keys, Page Up/Down,
-  Home/End and Space scroll the page from the keyboard unless a form control on the page has focus.
+  panel) and jumps to the clicked place, and an OS download dialog (with transfer rate, time
+  remaining, and close-on-complete). Right-clicking a page offers Back/Forward/Reload/link
+  actions and image download/copy/open actions; the find bar shows match status. Arrow keys,
+  Page Up/Down, Home/End and Space scroll the page from the keyboard unless a form control has focus.
   The page is supplied without Cairo by the Linux
   browser process, and the default browser does not start GTK or a Wayland compositor.
   Find (Ctrl+F), zoom, Delete Browsing
@@ -1431,10 +1433,12 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   block all; the pop-up blocker), Content (the ad blocker and its allowed sites, the certificates
   folder), Connections (network status, an HTTP proxy), Programs (WebKit or the classic engine)
   and Advanced (smooth scrolling, pictures, reset). OK and Apply save them in `wrld.ini`; a
-  running WebKit browser picks them up at once. Cookies, pop-ups, the proxy and smooth scrolling
-  apply to WebKit; the ad blocker and its zero-tolerance mode apply to both engines; the
-  remaining settings apply to both. Disk Management uses its own Aero-style
-  disk/partition/volume/check/format icons from the generated icon atlas.
+  running WebKit browser picks them up at once. Persistent profile cookies, pop-ups, the proxy
+  and smooth scrolling apply to WebKit; the classic engine keeps session cookies in its HTTP
+  client and enforces same-origin/CORS rules for `fetch`/`XMLHttpRequest`. The ad blocker and its
+  zero-tolerance mode apply to both engines; the remaining settings apply to both. Disk
+  Management uses its own Aero-style disk/partition/volume/check/format icons from the generated
+  icon atlas.
 - **Memory limits.** The WPE browser uses WebKit's document-viewer cache model, which does not
   retain whole documents or a back/forward page cache. Memory-pressure settings release caches
   before a process can exhaust the system: the limit is a quarter of installed memory, at least
@@ -1737,8 +1741,13 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   - Events with bubbling: `addEventListener`, `onclick` properties and attributes,
     `preventDefault`, click/input/change/keydown/submit, `DOMContentLoaded` and `load`.
   - `setTimeout`/`setInterval`/`requestAnimationFrame`, Promises, `localStorage`,
-    `sessionStorage`, `document.cookie`, `fetch`, `XMLHttpRequest`, `location`, `history`,
-    `navigator`, `alert`, `console`.
+    `sessionStorage`, `document.cookie`, `fetch`, `XMLHttpRequest`, `location`, `history`
+    (including `pushState`/`replaceState`), `window.open`/`target="_blank"` new tabs, `navigator`,
+    `alert`, real `confirm`/`prompt` dialogs, `console`. The browser has a right-click page
+    context menu (link actions, Back/Forward, Reload, View Source, Save Page, Internet Options)
+    and Ctrl+F find-in-page. The HTTP client keeps a bounded session cookie jar and the classic
+    engine enforces same-origin/CORS rules for scripted HTTP(S) requests (and blocks local
+    `file:` reads from remote pages).
   - Inline and external scripts run in order before the first layout; each page then keeps a
     script task for events and timers. The page is laid out again whenever a script changes it.
   - Scripts that run long are interrupted regularly so the desktop stays responsive.
