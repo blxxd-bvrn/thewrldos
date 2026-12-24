@@ -1230,6 +1230,16 @@ static bool audio_mix_silent(void) {
         if (voices[v].active && !voices[v].paused) return false;
     return true;
 }
+/* True when USB audio is the selected output and the mixer has something to
+ * play. The USB task asks this so an idle (or unselected) USB output does not
+ * keep feeding silence packets every couple of milliseconds. */
+bool audio_usb_active(void)
+{
+    uint32_t f = irq_save();
+    bool active = dev == DEV_USB && !off_reason[0] && !audio_mix_silent();
+    irq_restore(f);
+    return active;
+}
 static void mix_into(int16_t *out, int frames) {
     if (audio_mix_silent()) { memset(out, 0, (size_t)frames * 2 * sizeof(int16_t)); return; }
     static int32_t acc[BUFFRAMES * 2];
@@ -1279,6 +1289,11 @@ static int cur_position(void) {
 }
 static int last_cur = -1;
 static uint32_t underruns, bad_positions;
+/* When nothing is playing the ring only needs to be cleared once; after that
+ * the card can loop over silence on its own without the timer interrupt
+ * touching it every 16 ms. */
+static uint32_t audio_silent_ticks;
+static bool audio_refill_wake;
 /* When the card reports no usable position, estimate it from the time since the
  * last good reading at the card's sample rate, so the buffers keep being filled
  * (some emulated cards play fine but report nonsense positions). */
@@ -1300,7 +1315,7 @@ static void fill_buf(int b) {
     }
 }
 static void refill(void) {
-    if (dev == DEV_VIRTIO) { vsnd_refill(); return; }        /* paced by the device handing periods back */
+    if (dev == DEV_VIRTIO) { audio_refill_wake = false; vsnd_refill(); return; }   /* paced by the device handing periods back */
     int cur = cur_position();
     uint32_t now = timer_ticks();
     if (dev == DEV_ES1370 || dev == DEV_ES1371) {
@@ -1324,6 +1339,13 @@ static void refill(void) {
         if (!est_set) { est_bytes = 0; est_tick = now; est_set = true; }
         uint64_t b = est_bytes + (uint64_t)(now - est_tick) * out_rate * 2 * ring_bps / 1000;
         cur = (int)((b / HBUF) % NBUF);
+    }
+    if (audio_refill_wake) {
+        /* Waking from a long silent stretch: the ring is already all silence,
+         * refill ahead of where the hardware is now without a stale gap. */
+        audio_refill_wake = false;
+        last_cur = cur;
+        next_fill = (cur + 1) % NBUF;
     }
     if (last_cur >= 0)
         for (int b = last_cur; b != cur; b = (b + 1) % NBUF) clear_buf(b);
@@ -1349,6 +1371,19 @@ static void refill(void) {
 static uint64_t tsc_per_ms, budget_used, budget_start;
 static void audio_tick(uint32_t t) {
     if ((t & 3) != 0 || !dev || dev == DEV_USB) return;
+    /* Keep refilling long enough to flush the queued sound out of the ring,
+     * then leave the card looping over silence until a stream or voice starts.
+     * VirtIO sound hands periods back through its queue, so it keeps its own
+     * refill cadence. */
+    if (dev != DEV_VIRTIO) {
+        if (audio_mix_silent()) {
+            if (audio_silent_ticks > 40) return;
+            audio_silent_ticks++;
+        } else {
+            if (audio_silent_ticks > 40) audio_refill_wake = true;
+            audio_silent_ticks = 0;
+        }
+    }
     uint64_t a = rdtsc();
     refill();
     if (!tsc_per_ms) return;

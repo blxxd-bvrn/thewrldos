@@ -9,6 +9,8 @@
 #include "disk.h"
 #include "uac.h"
 
+extern bool usb_audio_playing(void);         /* src/usb/audio.c: a USB stream is actually producing sound */
+
 static usb_dev_t *devices;
 static int next_id = 1;
 int usb_unsupported;
@@ -1256,8 +1258,11 @@ static void usb_rescan(void)
  * has not changed is one movement already counted, not another. Once the
  * interrupt endpoint has delivered a report of its own, it is trusted alone. */
 #define HID_SILENT_MS     1000
-#define HID_KBD_CTL_MS      32
-#define HID_MOUSE_CTL_MS    16
+/* The GET_REPORT fallback is a slow poll for a device whose interrupt endpoint
+ * never answers; asking at interrupt-report rates kept a control transfer in
+ * flight continuously on an idle device, so keep it at a handful per second. */
+#define HID_KBD_CTL_MS     128
+#define HID_MOUSE_CTL_MS    64
 #define HID_CTL_RETRY_MS   500                  /* after a failure */
 #define HID_CTL_GIVE_UP      8
 
@@ -1333,7 +1338,10 @@ void usb_poll(void)
             }
         }
         /* One transfer per poll, one packet long: an interrupt IN delivers a
-         * whole report, and a short one must be taken as it is. */
+         * whole report, and a short one must be taken as it is. The controller
+         * drivers treat a short timeout as an interrupt poll: they keep the
+         * endpoint armed in hardware and return -2 immediately when no report
+         * is ready, so this task never waits for a NAKing device. */
         if (!d->polls) continue;               /* another interface moves this endpoint */
         uint8_t rep[64];
         memset(rep, 0, sizeof rep);
@@ -1366,12 +1374,15 @@ void usb_poll(void)
 
 static int usb_poll_interval_ms(void)
 {
-    /* Only USB audio needs the 2 ms cadence. HID polling at 125 Hz is plenty
-     * and avoids continuous wakeups on real hardware; with neither present,
-     * stay asleep and leave port rescans to notice a later plug-in. */
-    if (usb_audio_present()) return 2;
+    /* Only an actively playing USB audio stream needs the 2 ms cadence. HID
+     * polling at 125 Hz is plenty and avoids continuous wakeups on real
+     * hardware; an idle USB audio device still wakes at the HID rate so a
+     * stream that starts is noticed promptly, and with nothing present stay
+     * asleep and leave port rescans to notice a later plug-in. */
+    if (usb_audio_playing()) return 2;
     for (usb_dev_t *d = devices; d; d = d->next)
         if (!d->gone && (d->kind == USB_KIND_KEYBOARD || d->kind == USB_KIND_MOUSE)) return 8;
+    if (usb_audio_present()) return 8;
     return 250;
 }
 

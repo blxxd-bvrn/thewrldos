@@ -6,6 +6,7 @@
 #include "wm.h"
 #include "apps.h"
 #include "disk.h"
+#include "animation.h"
 
 void file_dialog(const char *title, const char *initial, bool save, const char *ext, void (*cb)(void *, const char *), void *ctx);
 
@@ -27,17 +28,57 @@ uint8_t *bmp_save(canvas_t *c, uint32_t *size) {
 }
 
 /* ======================= Task Manager ======================= */
-typedef struct { int tab, sel, scroll; uint8_t cpu[120], mem[120]; uint32_t last_idle, last_tick; int cpu_now; } tm_t;
+typedef struct { int tab, sel, scroll; uint8_t cpu[120], mem[120]; uint32_t last_idle, last_tick; int cpu_now;
+                 uint32_t proc_sig, status_sig; bool proc_sig_valid, status_sig_valid; } tm_t;
+/* What the Processes tab displays changes only when a task's CPU seconds, K,
+ * state or identity changes; hashing those avoids a repaint every tick. */
+static uint32_t tm_proc_sig(void) {
+    uint32_t h = 2166136261u, n = 0;
+    for (task_t *k = task_list(); k; k = k->next, n++) {
+        uint32_t v[5] = { (uint32_t)k->pid, (uint32_t)k->state, k->pid == 0 ? 0 : k->cpu_ms / 1000u, k->mem_bytes / 1024u, (uint32_t)k->kind };
+        for (int i = 0; i < 5; i++) { h ^= v[i]; h *= 16777619u; }
+    }
+    h ^= n; h *= 16777619u;
+    return h;
+}
+static uint32_t tm_status_sig(int cpu_now, int mem_pct) {
+    uint32_t h = 2166136261u;
+    uint32_t v[5] = { (uint32_t)cpu_now, (uint32_t)mem_pct, (uint32_t)(mm_used() >> 20), (uint32_t)(mm_total() >> 20), (uint32_t)task_count() };
+    for (int i = 0; i < 5; i++) { h ^= v[i]; h *= 16777619u; }
+    return h;
+}
 static void tm_sample(window_t *w) {
     tm_t *t = w->data;
-    uint32_t now = timer_ticks(), idle = idle_ticks;
+    /* Read the clock first: a tick arriving between the reads then makes the
+     * idle delta slightly too large (clamped to 0% load), never a false spike. */
+    uint32_t now = timer_ticks();
+    uint32_t idle = idle_ticks;
     uint32_t dt = now - t->last_tick, di = idle - t->last_idle;
-    int pct = dt ? 100 - (int)(di * 100 / dt) : 0;
-    t->cpu_now = CLAMP(pct, 0, 100);
-    memmove(t->cpu, t->cpu + 1, 119); t->cpu[119] = t->cpu_now;
-    memmove(t->mem, t->mem + 1, 119); t->mem[119] = mm_used() * 100 / mm_total();
+    int pct;
+    if (!cpu_usage_percent(di, dt, &pct)) return;       /* skip tick-boundary noise */
     t->last_idle = idle; t->last_tick = now;
-    w->dirty = true;
+    t->cpu_now = pct;
+    int mem_pct = mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0;
+    mem_pct = CLAMP(mem_pct, 0, 100);
+    memmove(t->cpu, t->cpu + 1, 119); t->cpu[119] = (uint8_t)t->cpu_now;
+    memmove(t->mem, t->mem + 1, 119); t->mem[119] = (uint8_t)mem_pct;
+    if (w->state == WS_MINIMIZED || (w->flags & WF_HIDDEN)) return;
+    if (t->tab == 2) { w->dirty = true; return; }      /* history graph + up time */
+    uint32_t ss = tm_status_sig(t->cpu_now, mem_pct);
+    bool status_changed = !t->status_sig_valid || ss != t->status_sig;
+    if (status_changed) { t->status_sig = ss; t->status_sig_valid = true; }
+    if (t->tab == 0) {
+        /* Applications only shows window titles/states, which the WM invalidates
+         * directly when they change; only the status line samples here. */
+        if (status_changed) w->dirty = true;
+        return;
+    }
+    if (t->tab == 1) {
+        uint32_t sig = tm_proc_sig();
+        bool rows_changed = !t->proc_sig_valid || sig != t->proc_sig;
+        if (rows_changed) { t->proc_sig = sig; t->proc_sig_valid = true; }
+        if (rows_changed || status_changed) w->dirty = true;
+    }
 }
 static void graph(canvas_t *c, rect_t r, uint8_t *data, uint32_t col) {
     fill_rect(c, r.x, r.y, r.w, r.h, BLACK);
@@ -171,11 +212,13 @@ static void about_paint(window_t *w) {
     draw_text_ellipsis(c, FONT_UI, 20, y + 42, c->w - 40, b, T.gray_text);
     if (ui_button_ex(w, R(c->w - 90, c->h - 34, 76, 24), "OK", true, true)) wm_destroy(w);
 }
-static void about_tick(window_t *w) { w->dirty = true; }
+static void about_tick(window_t *w) {
+    if (w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) w->dirty = true;
+}
 void about_open(void) {
     window_t *w = wm_create("About " OS_NAME, -1, -1, 470, 352, WF_NO_MAX | WF_NO_MIN);
     w->paint = about_paint; w->icon = ICON_ABOUT;
-    wm_set_timer(w, 50, about_tick);
+    wm_set_timer(w, 1000, about_tick);                 /* rotating globe/clock: 1 Hz is enough */
     wm_center(w);
 }
 
@@ -194,7 +237,8 @@ typedef struct {
  * small number of nodes per timer tick instead; no recursion or allocation. */
 static void prop_size_step(window_t *w) {
     prop_t *p = w->data;
-    if (p->size_done) return;
+    if (p->size_done) { wm_set_timer(w, 0, NULL); return; }
+    uint32_t before = p->total;
     for (int i = 0; i < 64; i++) {
         vnode_t *v = p->cursor;
         p->total += v->size;
@@ -205,7 +249,8 @@ static void prop_size_step(window_t *w) {
             p->cursor = p->cursor->next;
         }
     }
-    w->dirty = true;
+    if (p->size_done) wm_set_timer(w, 0, NULL);       /* do not wake every 8 ms once done */
+    if (p->total != before || p->size_done) w->dirty = true;
 }
 static void prop_paint(window_t *w) {
     prop_t *p = w->data; canvas_t *c = w->surf; vnode_t *n = p->n;

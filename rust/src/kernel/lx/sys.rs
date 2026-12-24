@@ -25,7 +25,7 @@ pub(super) unsafe fn mono_ns() -> u64 {
     if TSC_PER_MS == 0 {
         let a = rdtsc();
         let t0 = timer_ticks();
-        while timer_ticks().wrapping_sub(t0) < 5 {}
+        task_sleep(5);
         TSC_PER_MS = ((rdtsc() - a) / timer_ticks().wrapping_sub(t0).max(1) as u64).max(1);
     }
     let (t, base, now) = loop {

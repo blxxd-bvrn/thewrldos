@@ -3,12 +3,13 @@
  * itself: endpoint descriptors (EDs) own queues of transfer descriptors (TDs),
  * and the controller walks three lists - control, bulk and periodic.
  *
- * This driver is polled. A transfer puts one ED and its TDs on the right list,
- * enables that list, watches the condition codes until the last TD has been
- * touched, then disables the list again. The periodic list is used the same way
- * for one interrupt poll: its ED is placed in the 32-entry frame table for the
- * duration of the transfer. Full- and low-speed devices are both native here,
- * so a USB 1.1 keyboard and mouse work without a companion controller. */
+ * This driver is polled. Control and bulk transfers put one ED and its TDs on
+ * the right list, enable that list, watch the condition codes until the last
+ * TD has been touched, then disable the list again. Interrupt endpoints get
+ * their own EDs in the 32-entry periodic table and stay armed: the controller
+ * retries NAKed IN tokens itself and the USB task only checks whether a report
+ * has completed. Full- and low-speed devices are both native here, so a USB
+ * 1.1 keyboard and mouse work without a companion controller. */
 #ifndef WRLD_NO_USB                    /* both editions; -DWRLD_NO_USB leaves USB out */
 #include "usb.h"
 #include "devmgr.h"
@@ -84,6 +85,14 @@ typedef struct {
     uint32_t reserved[26];
 } hcca_t;
 
+#define O_POLL_N 6
+typedef struct {
+    bool used, armed;
+    int addr, ep;
+    bool in, low;
+    uint16_t maxpkt, armed_len;
+} opoll_t;
+
 typedef struct {
     usb_hcd_t hcd;
     volatile uint32_t *mmio;
@@ -93,6 +102,9 @@ typedef struct {
     td_t *td;                       /* 96 real descriptors and three tails */
     uint8_t *bounce;
     uint32_t buf_start[96];
+    uint8_t poll_buf[O_POLL_N][64];
+    opoll_t poll[O_POLL_N];
+    bool ple_on;                    /* periodic list left enabled for async polls */
 } ohci_t;
 
 #define TD_SLOTS 32
@@ -244,6 +256,74 @@ static int ohci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     return in ? got : len;
 }
 
+static void opoll_idle(ohci_t *o, int s)
+{
+    ed_t *ed = &o->ed_int[s];
+    uint32_t dummy = phys(&o->td[TD_DUMMY + 2]);
+    ed->tail = dummy;
+    ed->head = dummy;
+    __asm__ volatile("" ::: "memory");
+    o->poll[s].armed = false;
+    o->poll[s].used = false;
+}
+static void ohci_del_device(usb_hcd_t *h, int addr)
+{
+    ohci_t *o = h->priv;
+    for (int i = 0; i < O_POLL_N; i++)
+        if (o->poll[i].used && o->poll[i].addr == addr) opoll_idle(o, i);
+}
+static int opoll_slot(ohci_t *o, int addr, int ep, bool in, bool low)
+{
+    int free_slot = -1;
+    for (int i = 0; i < O_POLL_N; i++) {
+        opoll_t *p = &o->poll[i];
+        if (p->used) {
+            if (p->addr == addr && p->ep == ep && p->in == in) return i;
+        } else if (free_slot < 0) free_slot = i;
+    }
+    if (free_slot < 0) return -1;
+    opoll_t *p = &o->poll[free_slot];
+    memset(p, 0, sizeof *p);
+    p->used = true; p->addr = addr; p->ep = ep; p->in = in; p->low = low;
+    memset(o->poll_buf[free_slot], 0, sizeof o->poll_buf[free_slot]);
+    ed_t *ed = &o->ed_int[free_slot];
+    uint32_t next = ed->next;
+    uint32_t dummy = phys(&o->td[TD_DUMMY + 2]);
+    ed_fill(ed, addr, ep, in, low, 8);
+    ed->next = next;
+    ed->head = ed->tail = dummy;
+    __asm__ volatile("" ::: "memory");
+    return free_slot;
+}
+static void opoll_arm(ohci_t *o, int s, int addr, int ep, bool in, bool low,
+                      uint16_t maxpkt, uint8_t toggle, const void *obuf, int len)
+{
+    if (maxpkt > 1023) maxpkt = 1023;
+    if (len > 64) len = 64;
+    if (len > maxpkt) len = maxpkt;
+    if (len < 1) len = 1;
+    uint8_t *b = o->poll_buf[s];
+    if (!in && obuf) memcpy(b, obuf, (size_t)len);
+    ed_t *ed = &o->ed_int[s];
+    td_t *td = &o->td[TD_INT + s];
+    uint32_t next = ed->next;
+    uint32_t dummy = phys(&o->td[TD_DUMMY + 2]);
+    ed->head = ed->tail = dummy;
+    ed->control = (uint32_t)(addr & 0x7F) | (uint32_t)(ep & 0x0F) << 7 |
+                  (uint32_t)(in ? ED_IN : ED_OUT) | (low ? ED_LOWSPEED : 0) |
+                  (uint32_t)(maxpkt & 0x7FF) << 16;
+    ed->next = next;
+    td_fill(td, in ? TD_DP_IN : TD_DP_OUT,
+            toggle ? TD_T_DATA1 : TD_T_DATA0, b, len);
+    td->next = dummy;
+    __asm__ volatile("" ::: "memory");
+    ed->tail = dummy;
+    ed->head = phys(td);
+    __asm__ volatile("" ::: "memory");
+    o->poll[s].armed = true;
+    o->poll[s].maxpkt = maxpkt;
+    o->poll[s].armed_len = (uint16_t)len;
+}
 static int ohci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
                          uint16_t maxpkt, uint8_t *toggle, void *buf, int len, int timeout_ms)
 {
@@ -252,20 +332,33 @@ static int ohci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
     if (maxpkt > 1023) maxpkt = 1023;
     bool poll = timeout_ms <= 100;
     if (poll) {
-        if (len > maxpkt) len = maxpkt;
-        ed_fill(o->ed_int, addr, ep, in, low, maxpkt);
-        td_fill(&o->td[TD_INT], in ? TD_DP_IN : TD_DP_OUT,
-                *toggle ? TD_T_DATA1 : TD_T_DATA0, buf, len);
-        ohci_link(o, o->ed_int, TD_INT, 1, 2);
-        int r = ohci_wait(o, TD_INT, 1, timeout_ms);
-        ohci_unlink(o, o->ed_int, 2);
-        /* a report that arrived while the list was being taken down was still
-         * answered, so it has to be kept */
-        if (r == -2) r = ohci_wait(o, TD_INT, 1, 0);
-        if (r == -1) return -1;
-        if (r == -2) return -2;
-        int got = td_actual(&o->td[TD_INT], (uint32_t)(uintptr_t)buf, len);
+        if (!o->ple_on) {
+            ow32(o, HC_CONTROL, or32(o, HC_CONTROL) | CTRL_PLE);
+            o->ple_on = true;
+        }
+        int s = opoll_slot(o, addr, ep, in, low);
+        if (s < 0) return -2;
+        opoll_t *ps = &o->poll[s];
+        if (!ps->armed) {
+            opoll_arm(o, s, addr, ep, in, low, maxpkt, *toggle, buf, len);
+            return -2;
+        }
+        td_t *td = &o->td[TD_INT + s];
+        uint32_t cc = TD_CC_GET(td->info);
+        if (cc == 0xF) return -2;
+        ed_t *ed = &o->ed_int[s];
+        uint32_t dummy = phys(&o->td[TD_DUMMY + 2]);
+        ed->tail = dummy;
+        ed->head = dummy;
+        __asm__ volatile("" ::: "memory");
+        ps->armed = false;
+        if (td_error(cc)) { opoll_idle(o, s); return -1; }
+        int got = td_actual(td, (uint32_t)(uintptr_t)o->poll_buf[s], ps->armed_len);
+        if (got < 0) got = 0;
+        if (got > len) got = len;
+        if (in && got > 0 && buf) memcpy(buf, o->poll_buf[s], (size_t)got);
         *toggle ^= 1;
+        opoll_arm(o, s, addr, ep, in, low, maxpkt, *toggle, buf, len);
         return got;
     }
 
@@ -384,7 +477,7 @@ static int ohci_init(ohci_t *o, const pci_dev_t *pd)
     o->hcca = kmalloc_aligned(sizeof *o->hcca, 256);
     o->ed_ctl = kmalloc_aligned(sizeof *o->ed_ctl, 16);
     o->ed_bulk = kmalloc_aligned(sizeof *o->ed_bulk, 16);
-    o->ed_int = kmalloc_aligned(sizeof *o->ed_int, 16);
+    o->ed_int = kmalloc_aligned((size_t)O_POLL_N * sizeof *o->ed_int, 16);
     o->td = kmalloc_aligned((size_t)(TD_SLOTS * 3 + 3) * sizeof *o->td, 16);
     o->bounce = kmalloc_aligned(4096, 4096);
     if (!o->hcca || !o->ed_ctl || !o->ed_bulk || !o->ed_int || !o->td || !o->bounce) return -1;
@@ -393,8 +486,21 @@ static int ohci_init(ohci_t *o, const pci_dev_t *pd)
     memset(o->bounce, 0, 4096);
     memset(o->ed_ctl, 0, sizeof *o->ed_ctl);
     memset(o->ed_bulk, 0, sizeof *o->ed_bulk);
-    memset(o->ed_int, 0, sizeof *o->ed_int);
+    memset(o->ed_int, 0, (size_t)O_POLL_N * sizeof *o->ed_int);
+    memset(o->poll_buf, 0, sizeof o->poll_buf);
+    memset(o->poll, 0, sizeof o->poll);
     memset(o->buf_start, 0, sizeof o->buf_start);
+    o->td[TD_DUMMY + 2].info = TD_CC;         /* tail of every interrupt poll ED */
+    {
+        uint32_t dummy = phys(&o->td[TD_DUMMY + 2]);
+        for (int i = 0; i < O_POLL_N; i++) {
+            ed_fill(&o->ed_int[i], 0, 0, false, false, 8);
+            o->ed_int[i].next = (i + 1 < O_POLL_N) ? phys(&o->ed_int[i + 1]) : 0;
+            o->ed_int[i].head = o->ed_int[i].tail = dummy;
+        }
+        for (int i = 0; i < 32; i++) o->hcca->intr[i] = phys(&o->ed_int[0]);
+    }
+    o->ple_on = false;
 
     ow32(o, HC_HCCA, phys(o->hcca));
     ow32(o, HC_FM_INTERVAL, 0x27782EDF);
@@ -417,6 +523,7 @@ static int ohci_init(ohci_t *o, const pci_dev_t *pd)
     o->hcd.port_reset = ohci_port_reset;
     o->hcd.port_up = ohci_port_up;
     o->hcd.port_speed = ohci_port_speed;
+    o->hcd.del_device = ohci_del_device;
     o->hcd.ports = o->ports;
     o->hcd.priv = o;
     return 0;

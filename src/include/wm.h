@@ -188,6 +188,8 @@ int shell_cursor(int x, int y);
 bool shell_key(key_event_t *e);
 void shell_paint_overlays(canvas_t *c);
 void shell_tick(void);
+bool shell_animating(void);            /* a shell transition still needs frames */
+uint32_t shell_anim_delay(void);       /* ms until the next animation frame, 0 if idle */
 void shell_animate(uint32_t now);      /* short, nonblocking animation tick */
 void shell_effects_changed(void);
 rect_t shell_task_button_rect(window_t *w);

@@ -51,22 +51,29 @@
 typedef struct { uint32_t link, status, token, buffer[5]; } td_t;
 typedef struct { uint32_t link, element, reserved[2]; } qh_t;
 
+#define U_POLL_N 4
+typedef struct {
+    bool used, armed;
+    int addr, ep;
+    bool in;
+    uint16_t maxpkt, armed_len;
+} upoll_t;
+
 typedef struct {
     usb_hcd_t hcd;
     uint16_t io;
     uint32_t *frames;
-    qh_t *qh;
+    qh_t *qh;                                  /* control and bulk queue head */
+    qh_t *pqh;                                 /* interrupt poll queue heads */
     td_t *tds;
+    td_t *ptd;                                 /* interrupt poll descriptors */
     uint8_t *bounce;
-    int rot;                                   /* where the next interrupt poll starts */
+    uint8_t poll_buf[U_POLL_N][64];
+    upoll_t poll[U_POLL_N];
 } uhci_t;
 
 #define TD_CTL_FIRST 0                        /* control and bulk transfers */
 #define TD_CTL_COUNT 16
-#define TD_INT_FIRST 16                       /* interrupt polls, rotated so a NAKed
-                                               * descriptor is not reused while the
-                                               * controller may still hold it */
-#define TD_INT_COUNT 16
 
 static uhci_t *the_uhci;
 
@@ -196,19 +203,88 @@ static int uhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     return in ? got : len;
 }
 
+static void upoll_idle(uhci_t *u, int s)
+{
+    u->pqh[s].element = 1;
+    __asm__ volatile("" ::: "memory");
+    u->poll[s].armed = false;
+    u->poll[s].used = false;
+}
+static void uhci_del_device(usb_hcd_t *h, int addr)
+{
+    uhci_t *u = h->priv;
+    for (int i = 0; i < U_POLL_N; i++)
+        if (u->poll[i].used && u->poll[i].addr == addr) upoll_idle(u, i);
+}
+static int upoll_slot(uhci_t *u, int addr, int ep, bool in)
+{
+    int free_slot = -1;
+    for (int i = 0; i < U_POLL_N; i++) {
+        upoll_t *p = &u->poll[i];
+        if (p->used) {
+            if (p->addr == addr && p->ep == ep && p->in == in) return i;
+        } else if (free_slot < 0) free_slot = i;
+    }
+    if (free_slot < 0) return -1;
+    upoll_t *p = &u->poll[free_slot];
+    memset(p, 0, sizeof *p);
+    p->used = true; p->addr = addr; p->ep = ep; p->in = in;
+    memset(u->poll_buf[free_slot], 0, sizeof u->poll_buf[free_slot]);
+    return free_slot;
+}
+static void upoll_arm(uhci_t *u, int s, int addr, int ep, bool in,
+                      uint16_t maxpkt, uint8_t toggle, const void *obuf, int len)
+{
+    if (maxpkt > 2047) maxpkt = 2047;
+    if (len > 64) len = 64;
+    if (len > maxpkt) len = maxpkt;
+    if (len < 1) len = 1;
+    uint8_t *b = u->poll_buf[s];
+    if (!in && obuf) memcpy(b, obuf, (size_t)len);
+    td_fill(&u->ptd[s], in ? PID_IN : PID_OUT, addr, ep, toggle, len, b);
+    u->ptd[s].link = 1;
+    u->ptd[s].status |= TD_SPD;
+    __asm__ volatile("" ::: "memory");
+    u->pqh[s].element = (uint32_t)(uintptr_t)&u->ptd[s];
+    __asm__ volatile("" ::: "memory");
+    u->poll[s].armed = true;
+    u->poll[s].maxpkt = maxpkt;
+    u->poll[s].armed_len = (uint16_t)len;
+}
 static int uhci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
                          uint16_t maxpkt, uint8_t *toggle, void *buf, int len, int timeout_ms)
 {
     uhci_t *u = h->priv;
+    (void)low;
     if (!len) return 0;
     if (maxpkt > 2047) maxpkt = 2047;
     bool poll = timeout_ms <= 100;                       /* an interrupt endpoint: short poll */
-    int base = TD_CTL_FIRST, cap = TD_CTL_COUNT;
-    if (poll) {                                          /* rotate, so a NAKed descriptor is never reused */
-        if (u->rot < 0 || u->rot > TD_INT_COUNT - 2) u->rot = 0;
-        base = TD_INT_FIRST + u->rot;
-        cap = TD_INT_COUNT - u->rot;
+    if (poll) {
+        int s = upoll_slot(u, addr, ep, in);
+        if (s < 0) return -2;
+        upoll_t *ps = &u->poll[s];
+        if (!ps->armed) {
+            upoll_arm(u, s, addr, ep, in, maxpkt, *toggle, buf, len);
+            return -2;
+        }
+        td_t *td = &u->ptd[s];
+        uint32_t st = td->status;
+        if (st & TD_ACTIVE) return -2;
+        u->pqh[s].element = 1;
+        __asm__ volatile("" ::: "memory");
+        ps->armed = false;
+        if (st & TD_ERRORS) { upoll_idle(u, s); return -1; }
+        int got;
+        uint32_t al = st & TD_ACTLEN;
+        got = al == 0x7FF ? 0 : (int)al + 1;
+        if (got > ps->armed_len) got = ps->armed_len;
+        if (got > len) got = len;
+        if (in && got > 0 && buf) memcpy(buf, u->poll_buf[s], (size_t)got);
+        *toggle ^= 1;
+        upoll_arm(u, s, addr, ep, in, maxpkt, *toggle, buf, len);
+        return got;
     }
+    int base = TD_CTL_FIRST, cap = TD_CTL_COUNT;
     int max = (int)maxpkt * (cap - 1);
     if (len > max) len = max;
     if (len > 4096) len = 4096;
@@ -222,7 +298,6 @@ static int uhci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
     }
     uhci_link(u, base, n);
     int r = uhci_run(u, base, n, timeout_ms);
-    if (poll) u->rot = (u->rot + n) % TD_INT_COUNT;
     if (r == -2) return -2;                              /* nothing this time (NAK) */
     if (r < 0) return -1;
     if (in && r > 0) memcpy(buf, u->bounce, r < len ? r : len);
@@ -295,14 +370,24 @@ static int uhci_init(uhci_t *u, const pci_dev_t *pd)
 
     u->frames = kmalloc_aligned(4096, 4096);
     u->qh = kmalloc_aligned(4096, 16);
+    u->pqh = kmalloc_aligned((size_t)U_POLL_N * sizeof *u->pqh, 16);
     u->tds = kmalloc_aligned(4096, 16);
+    u->ptd = kmalloc_aligned((size_t)U_POLL_N * sizeof *u->ptd, 16);
     u->bounce = kmalloc_aligned(4096, 4096);
-    if (!u->frames || !u->qh || !u->tds || !u->bounce) { klog("usb: no memory for the UHCI queues"); return -1; }
+    if (!u->frames || !u->qh || !u->pqh || !u->tds || !u->ptd || !u->bounce) { klog("usb: no memory for the UHCI queues"); return -1; }
     memset(u->frames, 0, 4096);
     memset(u->tds, 0, 4096);
+    memset(u->ptd, 0, (size_t)U_POLL_N * sizeof *u->ptd);
+    memset(u->poll_buf, 0, sizeof u->poll_buf);
+    memset(u->poll, 0, sizeof u->poll);
     memset(u->bounce, 0, 4096);
     memset(u->qh, 0, sizeof *u->qh);
-    u->qh->link = 1;
+    memset(u->pqh, 0, (size_t)U_POLL_N * sizeof *u->pqh);
+    for (int i = 0; i < U_POLL_N; i++) {
+        u->pqh[i].link = (i + 1 < U_POLL_N) ? ((uint32_t)(uintptr_t)&u->pqh[i + 1] | 2) : 1;
+        u->pqh[i].element = 1;
+    }
+    u->qh->link = (uint32_t)(uintptr_t)&u->pqh[0] | 2;
     u->qh->element = 1;
     for (int i = 0; i < 1024; i++) u->frames[i] = (uint32_t)(uintptr_t)u->qh | 2;
     uwreg32(u, UHCI_FLBASE, (uint32_t)(uintptr_t)u->frames);
@@ -316,6 +401,7 @@ static int uhci_init(uhci_t *u, const pci_dev_t *pd)
     u->hcd.port_reset = uhci_port_reset;
     u->hcd.port_up = uhci_port_up;
     u->hcd.port_speed = uhci_port_speed;
+    u->hcd.del_device = uhci_del_device;
     u->hcd.ports = 2;
     u->hcd.priv = u;
     return 0;

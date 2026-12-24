@@ -7,9 +7,9 @@
  *
  * Transfers are queue heads and queue element transfer descriptors in memory.
  * Control and bulk transfers go through the asynchronous schedule; interrupt
- * endpoints are polled by putting their queue head in the periodic frame list
- * for the duration of one poll, because the kernel has no interrupt handler
- * for USB and a poll is synchronous anyway.
+ * endpoints get one queue head each in the periodic frame list and stay armed,
+ * so the controller retries NAKed IN tokens on its own and the USB task only
+ * checks for completed reports without waiting.
  *
  * Layout follows the EHCI 1.0 specification: the capability registers start at
  * the BAR, the operational registers at CAPLENGTH (normally 0x20), and every
@@ -98,6 +98,14 @@ typedef struct {
     uint32_t pad[7];
 } qh_t;
 
+#define E_POLL_N 6
+typedef struct {
+    bool used, armed;
+    int addr, ep;
+    bool in;
+    uint16_t maxpkt, armed_len;
+} epoll_t;
+
 typedef struct {
     usb_hcd_t hcd;
     volatile uint32_t *mmio;
@@ -106,13 +114,15 @@ typedef struct {
     uint32_t *periodic;
     qh_t *async_head;           /* head of the asynchronous reclamation list */
     qh_t *xfer;                 /* the queue head one transfer is built in */
-    qh_t *intr;                 /* the periodic queue head */
+    qh_t *pqh;                  /* periodic queue heads for interrupt polls */
     qtd_t *qtds;                /* control and bulk */
-    qtd_t *iqtd;                /* interrupt polls */
+    qtd_t *iqtd;                /* interrupt poll qTDs, one per slot */
     uint8_t *bounce;
     int nqtd;
     uint16_t qlen[64];          /* bytes asked of each qTD */
-    uint16_t iqlen;
+    uint8_t poll_buf[E_POLL_N][64];
+    epoll_t ipoll[E_POLL_N];
+    bool pse_on;                /* periodic schedule left running for async polls */
     /* how each device address is reached: speed, the transaction translator
      * (hub address and port) for full- and low-speed devices, endpoint 0's
      * packet size. Entry 0 is the device being enumerated. */
@@ -178,9 +188,21 @@ static bool ehci_new_device(usb_hcd_t *h, int root_port, int route, bool low, in
     else route_set(e, 0, sp, e->rt[hub_addr].tt_hub, e->rt[hub_addr].tt_port);
     return true;
 }
+static void epoll_idle_qh(ehci_t *e, int s)
+{
+    qh_t *q = &e->pqh[s];
+    q->qtd_next = 1;
+    q->alt_next = 1;
+    q->token = 0;
+    __asm__ volatile("" ::: "memory");
+    e->ipoll[s].armed = false;
+    e->ipoll[s].used = false;
+}
 static void ehci_del_device(usb_hcd_t *h, int addr) {
     ehci_t *e = h->priv;
     if (addr >= 0 && addr < 128) route_set(e, addr, QH_HS, 0, 0);
+    for (int i = 0; i < E_POLL_N; i++)
+        if (e->ipoll[i].used && e->ipoll[i].addr == addr) epoll_idle_qh(e, i);
 }
 /* the queue head fields for a full- or low-speed device: its translator, and for
  * a periodic (interrupt) queue head the start-split and complete-split masks */
@@ -188,6 +210,57 @@ static uint32_t tt_info2(ehci_t *e, int addr, bool periodic) {
     uint32_t v = (uint32_t)e->rt[addr].tt_hub << 16 | (uint32_t)e->rt[addr].tt_port << 23;
     if (periodic) v |= 0x01u | (0x1Cu << 8);           /* start in microframe 0, complete in 2, 3, 4 */
     return v;
+}
+
+/* Non-blocking interrupt polls: each endpoint gets its own queue head that
+ * stays in the periodic schedule, so the controller retries the IN token on
+ * its own (answering NAKs in hardware) while the USB task only checks whether
+ * a report has arrived. No software wait loop is involved. */
+static int epoll_slot(ehci_t *e, int addr, int ep, bool in)
+{
+    int free_slot = -1;
+    for (int i = 0; i < E_POLL_N; i++) {
+        epoll_t *p = &e->ipoll[i];
+        if (p->used) {
+            if (p->addr == addr && p->ep == ep && p->in == in) return i;
+        } else if (free_slot < 0) free_slot = i;
+    }
+    if (free_slot < 0) return -1;
+    epoll_t *p = &e->ipoll[free_slot];
+    memset(p, 0, sizeof *p);
+    p->used = true; p->addr = addr; p->ep = ep; p->in = in;
+    memset(e->poll_buf[free_slot], 0, sizeof e->poll_buf[free_slot]);
+    return free_slot;
+}
+static void epoll_arm(ehci_t *e, int s, int addr, int ep, bool in,
+                      uint16_t maxpkt, uint8_t toggle, const void *obuf, int len)
+{
+    if (maxpkt > 1024) maxpkt = 1024;
+    if (len > 64) len = 64;
+    if (len > maxpkt) len = maxpkt;
+    if (len < 1) len = 1;
+    uint8_t *b = e->poll_buf[s];
+    if (!in && obuf) memcpy(b, obuf, (size_t)len);
+    qtd_t *qd = &e->iqtd[s];
+    qtd_fill(qd, in ? PID_IN : PID_OUT, toggle, b, len);
+    qd->next = 1;
+    qh_t *q = &e->pqh[s];
+    uint32_t sp = e->rt[addr].speed;
+    q->info1 = (uint32_t)(addr & 0x7F) | (uint32_t)(ep & 0x0F) << 8 |
+               (sp & 3) << 12 | QH_DTC | (uint32_t)(maxpkt & 0x7FF) << 16 |
+               (4u << 28);
+    q->info2 = sp == QH_HS ? (1u << 30) | (1u << (ep & 7))
+                           : (1u << 30) | tt_info2(e, addr, true);
+    q->current = 0;
+    memset(q->buf, 0, sizeof q->buf);
+    memset(q->buf_hi, 0, sizeof q->buf_hi);
+    q->qtd_next = (uint32_t)phys(qd);
+    q->alt_next = 1;
+    q->token = QTD_ACTIVE;
+    e->ipoll[s].armed = true;
+    e->ipoll[s].maxpkt = maxpkt;
+    e->ipoll[s].armed_len = (uint16_t)len;
+    __asm__ volatile("" ::: "memory");
 }
 
 /* ---------------- asynchronous transfers ---------------- */
@@ -315,42 +388,35 @@ static int ehci_transfer(usb_hcd_t *h, int addr, bool low, int ep, bool in,
     if (maxpkt > 1024) maxpkt = 1024;
     bool poll = timeout_ms <= 100;
     if (poll) {
-        qh_reset(e->intr, addr, ep, sp, maxpkt, 0);
-        e->intr->info2 = sp == QH_HS ? (1u << 30) | (1u << (ep & 7)) : (1u << 30) | tt_info2(e, addr, true);
-        e->iqlen = (uint16_t)(len > maxpkt ? maxpkt : len);
-        qtd_fill(&e->iqtd[0], in ? PID_IN : PID_OUT, *toggle, buf, e->iqlen);
-        e->iqtd[0].next = 1;
-        e->intr->qtd_next = (uint32_t)phys(&e->iqtd[0]);
-        e->intr->alt_next = 1;
-        e->intr->token = QTD_ACTIVE;
-        memset(e->intr->buf, 0, sizeof e->intr->buf);
-        for (int i = 0; i < 1024; i++) e->periodic[i] = (uint32_t)phys(e->intr) | Q_NEXT_QH;
-        uint32_t cmd = eop(e, USBCMD);
-        eopw(e, USBCMD, cmd | CMD_PSE | CMD_RUN);
-        uint32_t t0 = timer_ticks();
-        while (!(eop(e, USBSTS) & STS_PSS) && (int32_t)(timer_ticks() - t0) < 20) task_yield();
-        t0 = timer_ticks();
-        int done = 0;
-        while ((int32_t)(timer_ticks() - t0) < timeout_ms) {
-            uint32_t tok = e->intr->token;
-            if (!(tok & QTD_ACTIVE)) { done = 1; if (!(tok & QTD_ERRORS)) break; }
-            if (tok & QTD_ERRORS) { done = -1; break; }
-            task_yield();
+        if (!e->pse_on) {
+            eopw(e, USBCMD, eop(e, USBCMD) | CMD_PSE | CMD_RUN);
+            e->pse_on = true;
         }
-        eopw(e, USBCMD, eop(e, USBCMD) & ~CMD_PSE);
-        t0 = timer_ticks();
-        while ((eop(e, USBSTS) & STS_PSS) && (int32_t)(timer_ticks() - t0) < 20) task_yield();
-        for (int i = 0; i < 1024; i++) e->periodic[i] = 1;
-        if (!done) {
-            /* a report that arrived while the schedule was stopping was still
-             * answered, so it has to be kept */
-            uint32_t tok = e->intr->token;
-            if (!(tok & QTD_ACTIVE)) done = (tok & QTD_ERRORS) ? -1 : 1;
+        int s = epoll_slot(e, addr, ep, in);
+        if (s < 0) return -2;                         /* more endpoints than slots */
+        epoll_t *ps = &e->ipoll[s];
+        if (!ps->armed) {
+            epoll_arm(e, s, addr, ep, in, maxpkt, *toggle, buf, len);
+            return -2;                                /* armed; collect it next poll */
         }
-        if (done <= 0) return done < 0 ? -1 : -2;
-        int got = qtd_actual(&e->iqtd[0], e->iqlen, e->intr->token);
+        qh_t *qh = &e->pqh[s];
+        qtd_t *qd = &e->iqtd[s];
+        uint32_t qtok = qd->token;
+        uint32_t htok = qh->token;
+        if ((qtok & QTD_ACTIVE) && (htok & QTD_ACTIVE)) return -2;
+        uint32_t ftok = (qtok & QTD_ERRORS) ? qtok : (htok & QTD_ERRORS) ? htok : 0;
+        qh->qtd_next = 1;
+        qh->alt_next = 1;
+        qh->token = 0;
+        __asm__ volatile("" ::: "memory");
+        ps->armed = false;
+        if (ftok) { epoll_idle_qh(e, s); return -1; }
+        int got = qtd_actual(qd, ps->armed_len, htok);
+        if (got < 0) got = 0;
         if (got > len) got = len;
+        if (in && got > 0 && buf) memcpy(buf, e->poll_buf[s], (size_t)got);
         *toggle ^= 1;
+        epoll_arm(e, s, addr, ep, in, maxpkt, *toggle, buf, len);
         return got;
     }
 
@@ -467,17 +533,27 @@ static int ehci_init(ehci_t *e, const pci_dev_t *pd)
     e->periodic = kmalloc_aligned(4096, 4096);
     e->async_head = kmalloc_aligned(sizeof *e->async_head, 64);
     e->xfer = kmalloc_aligned(sizeof *e->xfer, 64);
-    e->intr = kmalloc_aligned(sizeof *e->intr, 64);
+    e->pqh = kmalloc_aligned((size_t)E_POLL_N * sizeof *e->pqh, 64);
     e->nqtd = 64;
     e->qtds = kmalloc_aligned((size_t)e->nqtd * sizeof *e->qtds, 64);
-    e->iqtd = kmalloc_aligned(4 * sizeof *e->iqtd, 64);
+    e->iqtd = kmalloc_aligned((size_t)E_POLL_N * sizeof *e->iqtd, 64);
     e->bounce = kmalloc_aligned(4096, 4096);
-    if (!e->periodic || !e->async_head || !e->xfer || !e->intr || !e->qtds || !e->iqtd || !e->bounce)
+    if (!e->periodic || !e->async_head || !e->xfer || !e->pqh || !e->qtds || !e->iqtd || !e->bounce)
         return -1;
     memset(e->periodic, 0, 4096);
-    for (int i = 0; i < 1024; i++) e->periodic[i] = 1;
     memset(e->qtds, 0, (size_t)e->nqtd * sizeof *e->qtds);
-    memset(e->iqtd, 0, 4 * sizeof *e->iqtd);
+    memset(e->iqtd, 0, (size_t)E_POLL_N * sizeof *e->iqtd);
+    memset(e->pqh, 0, (size_t)E_POLL_N * sizeof *e->pqh);
+    memset(e->poll_buf, 0, sizeof e->poll_buf);
+    memset(e->ipoll, 0, sizeof e->ipoll);
+    for (int i = 0; i < E_POLL_N; i++) {
+        e->pqh[i].next = (i + 1 < E_POLL_N) ? ((uint32_t)phys(&e->pqh[i + 1]) | Q_NEXT_QH) : 1;
+        e->pqh[i].qtd_next = 1;
+        e->pqh[i].alt_next = 1;
+        e->pqh[i].token = 0;
+    }
+    for (int i = 0; i < 1024; i++) e->periodic[i] = (uint32_t)phys(&e->pqh[0]) | Q_NEXT_QH;
+    e->pse_on = false;
     memset(e->bounce, 0, 4096);
 
     memset(e->async_head, 0, sizeof *e->async_head);

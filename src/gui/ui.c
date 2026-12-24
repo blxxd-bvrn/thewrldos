@@ -246,7 +246,7 @@ bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_
     return enter;
 }
 bool ui_textbox(window_t *w, rect_t r, char *buf, int cap) { return ui_textbox_ex(w, r, buf, cap, false, 0, NULL); }
-static void blink_tick(window_t *w) { w->dirty = true; }
+static void blink_tick(window_t *w) { if (w->state != WS_MINIMIZED && !(w->flags & WF_HIDDEN)) w->dirty = true; }
 void ui_blink_request(window_t *w) { if (!w->timer) wm_set_timer(w, 500, blink_tick); }
 bool ui_password(window_t *w, rect_t r, char *buf, int cap) {
     int id = ui_id(w);

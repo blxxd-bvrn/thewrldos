@@ -27,7 +27,7 @@ mod winreg;
 pub mod lx;
 #[cfg(target_arch = "x86")]
 mod lx32;
-use crate::netstack::{Netif, Stack, Tcb, St, DnsState, FwConfig, FwEvent, UdpFn};
+use crate::netstack::{Netif, Stack, Tcb, St, DhcpState, DnsState, FwConfig, FwEvent, UdpFn};
 
 extern "C" {
     fn kmalloc(n: usize) -> *mut c_void;
@@ -576,34 +576,81 @@ unsafe fn configure(st: &mut Stack, io: &mut netstack::Io) {
 }
 
 extern "C" fn net_loop(_arg: *mut c_void) {
+    /* Idle polling only needs to notice a link change; with TCP connections or recent
+     * traffic we poll the NIC faster for latency. Stack timers have millisecond-scale
+     * deadlines (RTO >= 1 s, ARP retry 250 ms, DHCP retry >= 1 s), so running them every
+     * 20 ms is plenty and avoids walking the connection list hundreds of times a second. */
+    const IDLE_MS: u32 = 20;
+    const ACTIVE_MS: u32 = 2;
+    const DHCP_MS: u32 = 2;
+    const TICK_MS: u32 = 20;
+    const BUSY_HOLD_MS: u32 = 250;
+    const DHCP_FAST_MS: u32 = 1500;
     let mut was_up = false;
     let mut last_conns = 0usize;
+    let mut next_tick = 0u32;
+    let mut last_rx = 0u32;
+    let mut last_tx = 0u32;
+    let mut busy_until = 0u32;
+    let mut dhcp_was_pending = false;
+    let mut dhcp_since = 0u32;
     loop {
         let mut changed = false;
+        let pre_rx = nif().rx_packets;
+        let pre_tx = nif().tx_packets;
         unsafe {
-            if let Some(p) = NIC.poll { p(); }
-            let up = !NET_DISABLED && NIC.link_up.is_some_and(|f| f() != 0);
+            let disabled = NET_DISABLED;
+            let up = !disabled && NIC.link_up.is_some_and(|f| f() != 0);
+            /* No receive frames can arrive while the link is down or the adapter is off,
+             * so leave the NIC alone then (link_up above still notices it coming back). */
+            if up {
+                if let Some(p) = NIC.poll { p(); }
+            }
             if up != was_up || core::mem::take(&mut *core::ptr::addr_of_mut!(NET_RECHECK)) {
-                if up != was_up { klog!("net: link {}", if up { "up" } else if NET_DISABLED { "down (disabled)" } else { "down" }); }
+                if up != was_up { klog!("net: link {}", if up { "up" } else if disabled { "down (disabled)" } else { "down" }); }
                 was_up = up;
                 (*core::ptr::addr_of_mut!(netif)).link = up as CBool;
                 if up { with_stack(|st, io| configure(st, io)); }
                 else { with_stack(|st, io| { st.dhcp_stop(); io.nif.configured = 0; io.nif.ip = 0; }); }
                 changed = true;
+                next_tick = now();                   /* run DHCP/stack timers right away */
             }
+            let tnow = now();
+            let tick_due = (tnow.wrapping_sub(next_tick) as i32) >= 0;
+            let (bound, dhcp_pending, conns, ticked) = with_stack(|st, io| {
+                let bound = core::mem::take(&mut st.dhcp_bound_event);
+                let pending = matches!(st.dhcp_state(), DhcpState::Discover | DhcpState::Request);
+                let conns = st.tcp.count();
+                let ticked = tick_due && (up || conns > 0 || pending);
+                if ticked { st.tick(io); }
+                (bound, pending, conns, ticked)
+            });
+            if ticked { next_tick = now().wrapping_add(TICK_MS); }
+            let (rx, tx) = (nif().rx_packets, nif().tx_packets);
+            if rx != pre_rx || tx != pre_tx || rx != last_rx || tx != last_tx {
+                busy_until = now().wrapping_add(BUSY_HOLD_MS);
+            }
+            last_rx = rx; last_tx = tx;
+            if dhcp_pending && !dhcp_was_pending { dhcp_since = tnow; }
+            dhcp_was_pending = dhcp_pending;
+            if bound {
+                NET_UP_SINCE = now();
+                let n = nif();
+                klog!("dhcp: address {}, gateway {}, DNS {}, lease {}s", Ip(n.ip), Ip(n.gw), Ip(n.dns), n.lease_s);
+            }
+            /* Packets wake Linux waiters from net_rx; here only state changes matter,
+             * not every tick while a connection exists. */
+            #[cfg(target_arch = "x86_64")]
+            if changed || bound || conns != last_conns { lx::wake_events(); }
+            last_conns = conns;
+            let busy = (busy_until.wrapping_sub(tnow) as i32) > 0;
+            let dhcp_fast = dhcp_pending && tnow.wrapping_sub(dhcp_since) < DHCP_FAST_MS;
+            let ms = if disabled || !up { IDLE_MS }
+                     else if dhcp_fast { DHCP_MS }
+                     else if conns > 0 || busy { ACTIVE_MS }
+                     else { IDLE_MS };
+            sleep(ms);
         }
-        let (bound, conns) = with_stack(|st, io| { st.tick(io); (core::mem::take(&mut st.dhcp_bound_event), st.tcp.count()) });
-        if bound {
-            unsafe { NET_UP_SINCE = now(); }
-            let n = nif();
-            klog!("dhcp: address {}, gateway {}, DNS {}, lease {}s", Ip(n.ip), Ip(n.gw), Ip(n.dns), n.lease_s);
-        }
-        /* Packets wake Linux waiters from net_rx; here only state changes matter,
-         * not every 1 ms tick while a connection exists. */
-        #[cfg(target_arch = "x86_64")]
-        if changed || bound || conns != last_conns { unsafe { lx::wake_events(); } }
-        last_conns = conns;
-        sleep(if conns > 0 { 1 } else { 3 });
     }
 }
 

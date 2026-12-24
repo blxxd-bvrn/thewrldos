@@ -351,6 +351,8 @@ static side_res_t side_res[SIDE_RESULTS]; static int side_res_n;
 static char side_last_query[48]; static uint32_t side_res_gen;
 static int side_cpu, side_ram;
 static uint32_t side_last_tick, side_last_idle;
+static bool side_media_playing, side_media_seen;
+static char side_media_track[160];
 static char side_memo[192]; static uint32_t side_memo_gen = 0xFFFFFFFF;
 static animation_t side_motion, side_fade[ST_N];
 static int side_progress, side_alpha[ST_N];
@@ -389,6 +391,28 @@ void shell_animate(uint32_t now) {
     if (!wm_animations || startmenu_animation == MENU_ANIM_NONE) animation_set(&sm_motion, startmenu_open ? 255 : 0);
     val = animation_value(&sm_motion, now);
     if (sm_progress != val) { sm_progress = val; wm_need_redraw = true; }
+}
+/* True while a sidebar/Start-menu transition still has frames to produce.
+ * The main loop uses this to avoid polling animations (and waking up) when
+ * the shell is completely settled. */
+bool shell_animating(void) {
+    uint32_t now = timer_ticks();
+    if (side_seen_open != sidebar_open) return true;
+    if (side_progress != side_motion.to || animation_running(&side_motion, now)) return true;
+    for (int t = 0; t < ST_N; t++) {
+        int target = sidebar_open && (sidebar_tiles & TBIT(t)) ? 255 : 0;
+        if (side_fade[t].to != target || side_alpha[t] != side_fade[t].to || animation_running(&side_fade[t], now)) return true;
+    }
+    int sm_target = startmenu_open ? 255 : 0;
+    if (sm_progress != sm_target || sm_motion.to != sm_target || animation_running(&sm_motion, now)) return true;
+    return false;
+}
+/* Frames are paced at 16 ms; waking for an unrelated short timer must not
+ * stretch the next animation frame, so tell the main loop when it is due. */
+uint32_t shell_anim_delay(void) {
+    if (!shell_animating()) return 0;
+    uint32_t elapsed = timer_ticks() - shell_anim_frame;
+    return elapsed >= 16 ? 1 : 16 - elapsed;
 }
 
 static const char *side_tile_name[ST_N] = { "Clock & Date", "Apps", "Search", "Shortcuts", "Quick Launch", "Usage Meter", "Memo", "Media Player" };
@@ -990,14 +1014,31 @@ static int side_hit(int x, int y) {
     return -1;
 }
 static void side_sample(void) {
-    uint32_t now = timer_ticks(), idle = idle_ticks;
+    uint32_t now = timer_ticks();
+    uint32_t idle = idle_ticks;                 /* read clock first; see cpu_usage_percent */
     if (now == side_last_tick) return;
     if (now - side_last_tick < 500) return;
     uint32_t dt = now - side_last_tick, di = idle - side_last_idle;
-    if (side_last_tick) side_cpu = CLAMP(dt ? 100 - (int)(di * 100 / dt) : 0, 0, 100);
+    int old_cpu = side_cpu, old_ram = side_ram;
+    if (side_last_tick) {
+        int pct;
+        if (cpu_usage_percent(di, dt, &pct)) side_cpu = pct;
+    }
     side_last_tick = now; side_last_idle = idle;
-    side_ram = mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0;
-    if (sidebar_open && (sidebar_tiles & (TBIT(ST_USAGE) | TBIT(ST_MEDIA)))) wm_need_redraw = true;
+    int ram = mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0;
+    side_ram = CLAMP(ram, 0, 100);
+    if (sidebar_open && side_progress && side_tile_visible(ST_USAGE) &&
+        (side_cpu != old_cpu || side_ram != old_ram)) wm_need_redraw = true;
+    /* The media tile only changes when playback state or the track name does. */
+    bool playing = mediaplayer_is_playing();
+    const char *tr = mediaplayer_current_track();
+    char cur[sizeof side_media_track];
+    strlcpy(cur, tr ? tr : "", sizeof cur);
+    if (!side_media_seen || playing != side_media_playing || strcmp(cur, side_media_track)) {
+        bool changed = side_media_seen && (playing != side_media_playing || strcmp(cur, side_media_track));
+        side_media_seen = true; side_media_playing = playing; strlcpy(side_media_track, cur, sizeof side_media_track);
+        if (changed && sidebar_open && side_progress && side_tile_visible(ST_MEDIA)) wm_need_redraw = true;
+    }
 }
 
 /* ---------------- desktop icons ---------------- */
@@ -1359,14 +1400,17 @@ rect_t shell_task_button_rect(window_t *w) {
     for (int i = 0; i < n; i++) if (list[i] == w) return task_btn_rect(i, n);
     return R(start_w(), tb_y(), 80, T.taskbar_h);
 }
-static void fmt_clock(char *b, int n) {
-    rtc_time_t t; rtc_now(&t);
-    int h = t.hour;
-    if (clock_24h) { if (show_seconds) snprintf(b, n, "%02d:%02d:%02d", h, t.minute, t.second); else snprintf(b, n, "%02d:%02d", h, t.minute); }
+static void fmt_clock_rtc(const rtc_time_t *t, char *b, int n) {
+    int h = t->hour;
+    if (clock_24h) { if (show_seconds) snprintf(b, n, "%02d:%02d:%02d", h, t->minute, t->second); else snprintf(b, n, "%02d:%02d", h, t->minute); }
     else {
         const char *ap = h >= 12 ? "PM" : "AM"; h %= 12; if (!h) h = 12;
-        if (show_seconds) snprintf(b, n, "%d:%02d:%02d %s", h, t.minute, t.second, ap); else snprintf(b, n, "%d:%02d %s", h, t.minute, ap);
+        if (show_seconds) snprintf(b, n, "%d:%02d:%02d %s", h, t->minute, t->second, ap); else snprintf(b, n, "%d:%02d %s", h, t->minute, ap);
     }
+}
+static void fmt_clock(char *b, int n) {
+    rtc_time_t t; rtc_now(&t);
+    fmt_clock_rtc(&t, b, n);
 }
 /* glossy sphere: the Aero start orb */
 /* Aero: the globe alone, sized to the taskbar; a soft glow behind it on hover / press */
@@ -2645,7 +2689,8 @@ static char last_clock[32];
 void shell_tick(void) {
     shell_shutdown_tick();
     side_sample();
-    char b[32]; fmt_clock(b, sizeof b);
+    rtc_time_t rt; rtc_now(&rt);
+    char b[32]; fmt_clock_rtc(&rt, b, sizeof b);
     { extern uint32_t gui_composes; static uint32_t lastc, lastt;
       uint32_t now = timer_ticks();
       if (!lastt) { lastt = now; lastc = gui_composes; }
@@ -2655,6 +2700,13 @@ void shell_tick(void) {
           lastc = gui_composes; lastt = now;
       } }
     if (strcmp(b, last_clock)) { strcpy(last_clock, b); wm_need_redraw = true; }
+    {   /* the sidebar clock tile also draws a seconds indicator */
+        static int last_side_sec = -1;
+        if (rt.second != last_side_sec) {
+            last_side_sec = rt.second;
+            if (sidebar_open && side_progress && side_tile_visible(ST_CLOCK)) wm_need_redraw = true;
+        }
+    }
     { extern void sched_tick(void); sched_tick(); }          /* the Task Scheduler's due tasks */
     if (balloon_until && (int32_t)(timer_ticks() - balloon_until) > 0) { balloon_until = 0; wm_need_redraw = true; }
 }
@@ -2687,6 +2739,8 @@ void desktop_cache_clear(void) {
     side_drag.pending = side_drag.active = side_drag.settling = false;
     if (sm_under) { canvas_free(sm_under); sm_under = NULL; }
     side_res_n = 0; side_last_query[0] = 0; side_memo_gen = 0xFFFFFFFF;
+    side_media_seen = false; side_media_playing = false; side_media_track[0] = 0;
+    side_last_tick = 0; side_last_idle = 0;
 }
 void shell_cache_clear(void) {
     desktop_cache_clear();

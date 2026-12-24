@@ -265,7 +265,13 @@ void wm_maximize(window_t *w, bool on) {
 void wm_set_title(window_t *w, const char *t) { strlcpy(w->title, t, sizeof w->title); wm_need_redraw = true; }
 void wm_invalidate(window_t *w) { if (w) w->dirty = true; }
 void wm_redraw_all(void) { for (int i = 0; i < nwin; i++) wins[i]->dirty = true; wm_need_redraw = true; }
-void wm_set_timer(window_t *w, uint32_t ms, void (*fn)(window_t *)) { w->timer = fn; w->timer_ms = ms; w->timer_next = timer_ticks() + ms; }
+void wm_set_timer(window_t *w, uint32_t ms, void (*fn)(window_t *)) {
+    if (!w) return;
+    /* ms == 0 or no callback cancels the timer (used by folder-size walks and
+     * transient countdowns) so it cannot keep waking an otherwise idle GUI. */
+    if (!ms || !fn) { w->timer = NULL; w->timer_ms = 0; w->timer_next = 0; return; }
+    w->timer = fn; w->timer_ms = ms; w->timer_next = timer_ticks() + ms;
+}
 void wm_theme_changed(void) {
     wm_effects_changed();
     for (int i = 0; i < nwin; i++) {
@@ -615,6 +621,15 @@ static void effects_tick(uint32_t now) {
         if (!wm_animations || (!e->pending && !animation_running(&e->time, now))) effect_drop(e);
         else wm_need_redraw = true;
     }
+}
+/* ms until the effects' next 16 ms frame, 0 when no effects are active */
+static uint32_t effects_frame_delay(uint32_t now) {
+    for (int i = 0; i < MAX_EFFECTS; i++) {
+        if (!effects[i].used) continue;
+        uint32_t elapsed = now - effect_frame;
+        return elapsed >= 16 ? 1 : 16 - elapsed;
+    }
+    return 0;
 }
 static bool effect_covers(int x, int y) {
     for (int i = 0; i < MAX_EFFECTS; i++) if (effects[i].used && pt_in(effect_rect(&effects[i]), x, y)) return true;
@@ -1215,7 +1230,7 @@ void shellmanager_start(void) {
 
 void wm_run(void) {
     mouse_state_t ms;
-    uint32_t last_tick = 0;
+    uint32_t last_tick = timer_ticks() - 250;      /* first shell tick runs immediately */
     gui_heartbeat = timer_ticks();
     watchdog_hook = watchdog;
     for (;;) {
@@ -1229,23 +1244,21 @@ void wm_run(void) {
             gui_heartbeat = timer_ticks();
             wm_need_redraw = true;
         }
-        bool activity = false;
+        bool input_pending = false;
         key_event_t ke;
         uint32_t key_t0 = timer_ticks();
         int key_count = 0;
         while (keyboard_poll(&ke)) {
             handle_key(&ke);
-            activity = true;
             gui_heartbeat = timer_ticks();
             /* Bound one input batch so held keys / USB repeat cannot livelock the
              * GUI task and starve the usbd task or trigger the watchdog. */
-            if (++key_count >= 8 || (int32_t)(timer_ticks() - key_t0) >= 8) break;
+            if (++key_count >= 8 || (int32_t)(timer_ticks() - key_t0) >= 8) { input_pending = true; break; }
         }
         if (mouse_poll(&ms)) {
             int ob = prev_buttons;
             int ox = wm_mouse_x, oy = wm_mouse_y;
             handle_mouse(&ms);
-            activity = true;
             if (!wm_need_redraw && (ox != wm_mouse_x || oy != wm_mouse_y || ob != ms.buttons)) {
                 bool any_dirty = false;
                 for (int i = 0; i < nwin; i++)
@@ -1257,7 +1270,13 @@ void wm_run(void) {
         uint32_t now = timer_ticks();
         for (int i = 0; i < nwin; i++) {
             window_t *w = wins[i];
-            if (w->timer && (int32_t)(now - w->timer_next) >= 0) { w->timer_next = now + w->timer_ms; w->timer(w); }
+            if (!w->timer) continue;
+            if (!w->timer_ms) { w->timer = NULL; continue; }
+            if ((int32_t)(now - w->timer_next) >= 0) {
+                w->timer_next = now + w->timer_ms;
+                void (*fn)(window_t *) = w->timer;
+                fn(w);
+            }
         }
         for (int i = 0; i < nwin; i++) {
             window_t *w = wins[i];
@@ -1278,7 +1297,7 @@ void wm_run(void) {
         now = timer_ticks();
         effects_tick(now);
         if (flip3d_animating()) wm_need_redraw = true;
-        shell_animate(now);
+        if (shell_animating()) shell_animate(now);
         if (now - last_tick >= 250) { last_tick = now; shell_tick(); }
         bool full_pending = wm_need_redraw;
         int dirty_windows = 0;
@@ -1322,10 +1341,31 @@ void wm_run(void) {
         prof_report();
         if ((int32_t)(timer_ticks() - loop_t0) >= 150)
             usb_diag("gui: %u ms in one frame", timer_ticks() - loop_t0);
-        task_yield();
-        if (!activity && !wm_need_redraw && !wm_any_dirty() && !task_other_ready()) {
-            extern volatile bool cpu_idle_flag;
-            cpu_idle_flag = true; hlt(); cpu_idle_flag = false;
+
+        /* Event/deadline driven sleep. The upper bound keeps polled PS/2 and USB
+         * input responsive (and paces 60 Hz animations); everything else wakes
+         * the shell only when a window timer, shell tick or pending repaint is
+         * actually due. task_sleep() makes this task SLEEPING, so the scheduler
+         * halts the CPU between timer interrupts (and idle_ticks advances). */
+        uint32_t wake = timer_ticks();
+        uint32_t wait = 16;
+        if (wm_need_redraw || dmg_on || input_pending || wm_any_dirty() || ndying || defn || shell_restart_req) wait = 1;
+        for (int i = 0; i < nwin; i++) {
+            window_t *w = wins[i];
+            if (!w->timer || !w->timer_ms) continue;
+            int32_t rem = (int32_t)(w->timer_next - wake);
+            if (rem <= 0) { wait = 1; break; }
+            if ((uint32_t)rem < wait) wait = (uint32_t)rem;
         }
+        if (wait > 1) {
+            int32_t rem = (int32_t)((last_tick + 250) - wake);
+            if (rem <= 0) wait = 1;
+            else if ((uint32_t)rem < wait) wait = (uint32_t)rem;
+            uint32_t fd = effects_frame_delay(wake);
+            if (fd && fd < wait) wait = fd;
+            fd = shell_anim_delay();
+            if (fd && fd < wait) wait = fd;
+        }
+        task_sleep(wait);
     }
 }

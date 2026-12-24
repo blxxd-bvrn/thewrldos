@@ -131,26 +131,36 @@ static void sock_free(wsock_t *k) {
     if (k->q) kfree(k->q);
     memset(k, 0, sizeof *k);
 }
-/* the kernel task behind the event models; it also closes the sockets of processes that ended */
+/* Close the sockets of processes that ended even when no event-model task is running. */
+static void reap_dead(void) {
+    for (int i = 0; i < NSOCK; i++) {
+        if (socks[i].used && !pe_find(socks[i].pid)) sock_free(&socks[i]);
+    }
+}
+/* the kernel task behind the event models; it also closes the sockets of processes that ended.
+ * It only exists while at least one socket has an event model attached, so ordinary sockets
+ * never keep a 10 ms polling task alive. */
 static void poller(void *arg) {
     for (;;) {
-        bool any = false;
+        bool events = false;
         for (int i = 0; i < NSOCK; i++) {
             wsock_t *k = &socks[i];
             if (!k->used) continue;
-            any = true;
+            bool active = (k->ev && k->evmask) || (k->aw && k->amask);
+            if (active) events = true;
             w32_proc_t *p = pe_find(k->pid);
             if (!p) { sock_free(k); continue; }
-            if ((k->ev && k->evmask) || (k->aw && k->amask)) poll_socket(k, p);
+            if (active) poll_socket(k, p);
         }
-        if (!any) { poller_running = false; return; }
+        if (!events) { poller_running = false; return; }
         task_sleep(10);
     }
 }
-static void start_poller(void) { if (!poller_running) { poller_running = true; task_create("winsock", poller, NULL, 16 * 1024); } }
+static void start_poller(void) { if (!poller_running) { poller_running = true; if (!task_create("winsock", poller, NULL, 16 * 1024)) poller_running = false; } }
 
 /* ---------------------------------------------------------------- startup */
 static int WINAPI WSAStartup(WORD ver, void *data) {
+    reap_dead();
     if (data) {
         uint8_t *d = data; memset(d, 0, sizeof(void *) == 8 ? 408 : 400);
         WORD v = 0x0202; memcpy(d, &v, 2); memcpy(d + 2, &v, 2);
@@ -169,11 +179,11 @@ static uintptr_t WINAPI socket_(int af, int type, int proto) {
     if (af != AF_INET && af != 0) { wsa_err(WSAEAFNOSUPPORT); return INVALID_SOCKET; }
     type &= 0xFF;
     if (type != SOCK_STREAM && type != SOCK_DGRAM) { wsa_err(WSAEPROTONOSUPPORT); return INVALID_SOCKET; }
+    reap_dead();
     for (int i = 0; i < NSOCK; i++) if (!socks[i].used) {
         wsock_t *k = &socks[i];
         memset(k, 0, sizeof *k);
         k->used = true; k->pid = P->pid; k->type = type;
-        start_poller();
         return sid(k);
     }
     wsa_err(WSAEMFILE); return INVALID_SOCKET;
@@ -197,6 +207,7 @@ static bool udp_ensure(wsock_t *k) {
     return true;
 }
 static int WINAPI bind_(uintptr_t s, const void *sa, int len) {
+    reap_dead();
     wsock_t *k = sget(s); uint32_t ip; uint16_t port;
     if (!k) { wsa_err(WSAENOTSOCK); return SOCKET_ERROR; }
     if (!read_sa(sa, len, &ip, &port)) { wsa_err(WSAEAFNOSUPPORT); return SOCKET_ERROR; }
@@ -205,6 +216,7 @@ static int WINAPI bind_(uintptr_t s, const void *sa, int len) {
     return 0;
 }
 static int WINAPI listen_(uintptr_t s, int backlog) {
+    reap_dead();
     wsock_t *k = sget(s);
     if (!k || k->type != SOCK_STREAM) { wsa_err(k ? WSAEOPNOTSUPP : WSAENOTSOCK); return SOCKET_ERROR; }
     if (!k->lport) k->lport = net_ephemeral_port();
@@ -234,6 +246,7 @@ static uintptr_t WINAPI accept_(uintptr_t s, void *sa, int *len) {
     return ns;
 }
 static int WINAPI connect_(uintptr_t s, const void *sa, int len) {
+    reap_dead();
     wsock_t *k = sget(s); uint32_t ip; uint16_t port;
     if (!k) { wsa_err(WSAENOTSOCK); return SOCKET_ERROR; }
     if (!read_sa(sa, len, &ip, &port)) { wsa_err(WSAEAFNOSUPPORT); return SOCKET_ERROR; }
@@ -406,7 +419,7 @@ static int WINAPI WSAEventSelect(uintptr_t s, uintptr_t ev, long mask) {
     if (!k) { wsa_err(WSAENOTSOCK); return SOCKET_ERROR; }
     k->ev = ev; k->evmask = mask; k->ev_pending = 0; k->nonblock = true;
     k->aw = 0; k->amask = 0;
-    if (ev && mask) poll_socket(k, P);
+    if (ev && mask) { poll_socket(k, P); start_poller(); }
     return 0;
 }
 static int WINAPI WSAEnumNetworkEvents(uintptr_t s, uintptr_t ev, void *out) {
@@ -425,6 +438,7 @@ static int WINAPI WSAAsyncSelect(uintptr_t s, HWND w, UINT msg, long mask) {
     if (!k) { wsa_err(WSAENOTSOCK); return SOCKET_ERROR; }
     k->aw = w; k->amsg = msg; k->amask = mask; k->asent = 0; k->nonblock = true;
     k->ev = 0; k->evmask = 0;
+    if (w && mask) start_poller();
     return 0;
 }
 

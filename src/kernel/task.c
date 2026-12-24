@@ -98,22 +98,42 @@ static void unlink_task(task_t *t) {
         if (*pp == t) { *pp = t->next; break; }
 }
 
+volatile uint32_t gui_heartbeat;             /* last time the main (GUI) task had the CPU */
+task_t *gui_task;                            /* shellmanager.exe task, once it starts */
+void task_set_gui_task(task_t *t) { gui_task = t; }
+
 static void schedule(void) {
     task_t *start = current, *t = current;
     uint32_t now = timer_ticks();
+    bool start_ready = start->state == TASK_READY;
+    bool idled = false;
+    /* When the main/GUI task yields with nothing else runnable, halt until the
+     * next interrupt instead of spinning. Driver/USB/Linux callers use
+     * task_yield() to poll hardware or wait for a peer; halting there for a full
+     * timer tick would wreck I/O throughput, and boot_io_active polling must
+     * keep running until the boot animator is ready. */
+    bool idle_on_yield = !boot_io_active && (start == &task0 || (gui_task && start == gui_task));
     for (;;) {
         t = t->next ? t->next : tasks;
-        if (t->state == TASK_SLEEPING) {
-            if (t->wait_chan) {
-                if ((int32_t)(now - t->wake_at) >= 0) { t->state = TASK_READY; t->wait_chan = NULL; }
-            } else if ((int32_t)(now - t->wake_at) >= 0) t->state = TASK_READY;
+        if (t->state == TASK_SLEEPING && (int32_t)(now - t->wake_at) >= 0) {
+            t->state = TASK_READY;
+            t->wait_chan = NULL;
         }
-        if (t->state == TASK_READY) break;
+        if (t->state == TASK_READY) {
+            if (t != start) break;
+            /* Only the current task is runnable. If it yielded and has no real
+             * work, halt once; a task that just woke from sleep runs immediately. */
+            if (!start_ready || idled || !idle_on_yield) break;
+            idle_hlt();
+            idled = true;
+            now = timer_ticks();
+            continue;
+        }
         if (t == start) {
-            if (start->state == TASK_READY) break;
-            /* nothing runnable: idle until next interrupt */
-            extern volatile bool cpu_idle_flag;
-            cpu_idle_flag = true; sti(); hlt(); cpu_idle_flag = false;
+            /* Nothing runnable (including task0 while it sleeps): halt with
+             * interrupts enabled until a timer tick or device IRQ wakes a task. */
+            idle_hlt();
+            idled = true;
             now = timer_ticks();
         }
     }
@@ -125,10 +145,6 @@ static void schedule(void) {
     switch_context(&prev->esp, t->esp, t->cr3);
     reap();
 }
-
-volatile uint32_t gui_heartbeat;             /* last time the main (GUI) task had the CPU */
-task_t *gui_task;                            /* shellmanager.exe task, once it starts */
-void task_set_gui_task(task_t *t) { gui_task = t; }
 void task_yield(void) {
     /* task0 only owns the GUI heartbeat before shellmanager.exe exists;
      * otherwise its idle loop would hide a genuinely stalled shell. */
@@ -145,19 +161,19 @@ bool task_other_ready(void) {
     return false;
 }
 void task_sleep(uint32_t ms) {
-    if (current == &task0) {
-        /* task0 stays READY while it idles so it can bounce between other tasks,
-         * but it must only halt when nothing else is runnable: an unconditional
-         * hlt here cost every emulator ~1 ms per 10 ms slice. */
-        uint32_t end = timer_ticks() + ms;
-        while ((int32_t)(end - timer_ticks()) > 0) {
-            task_yield();
-            if (!task_other_ready()) idle_hlt();
-        }
-        return;
-    }
+    if (!ms) { task_yield(); return; }
     uint32_t f = irq_save();
     current->wake_at = timer_ticks() + ms;
+    current->wait_chan = NULL;
+    current->state = TASK_SLEEPING;
+    schedule();
+    irq_restore(f);
+}
+void task_wait_until(uint32_t wake_at) {
+    if ((int32_t)(wake_at - timer_ticks()) <= 0) return;
+    uint32_t f = irq_save();
+    current->wake_at = wake_at;
+    current->wait_chan = NULL;
     current->state = TASK_SLEEPING;
     schedule();
     irq_restore(f);

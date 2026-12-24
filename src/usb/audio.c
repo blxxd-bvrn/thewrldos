@@ -12,6 +12,8 @@
 #include "audio.h"
 #include "uac.h"
 
+extern bool audio_usb_active(void);      /* src/kernel/audio.c: USB output really has sound to play */
+
 #define UA_PKTS    112                    /* packets kept in flight (over the 8 ms the USB task sleeps) */
 #define UA_MAXPKT  1024
 #define UA_MAXFRAMES 200                  /* the most frames in one packet: 96 kHz over 2 ms */
@@ -324,7 +326,7 @@ static bool ua_open(usb_hcd_t *h, usb_dev_t *tmpl, const uint8_t *cfg, int len, 
     klog("usb-audio: %s, %d-bit, alternate setting %d at address %d, %d bytes every %d us", name,
          ua.bits, alt, addr, ua.esit, ua.si * 125);
     audio_usb_ready(rate, name);
-    ua_feed();                                       /* packets queued before the first interval */
+    if (audio_usb_active()) ua_feed();               /* packets queued before the first interval */
     return true;
 }
 
@@ -673,7 +675,10 @@ void usb_audio_poll(void)
 {
     if (want_new) { want_new = false; if (ua.dev) ua_reformat(); }
     if (!ua.started || !ua.dev) return;
-    ua_reap();
+    ua_reap();                                       /* always collect finished packets */
+    /* Nothing is playing (or another card is the output): let the queue drain
+     * and leave the endpoint idle instead of feeding silence forever. */
+    if (!audio_usb_active()) return;
     ua_feed();
     if (!ua.said && ua.played >= 100) {
         ua.said = true;
@@ -686,6 +691,7 @@ void usb_audio_poll(void)
 }
 
 bool usb_audio_present(void) { return ua.started && ua.dev; }
+bool usb_audio_playing(void) { return ua.started && ua.dev && audio_usb_active(); }
 /* A USB audio device was seen at all (playing or just listed), so sndinfo can
  * dump its configuration even when another card is the selected output. */
 bool usb_audio_any(void) { return ua.dev != NULL || ua_cfg != NULL; }
@@ -796,6 +802,7 @@ void usb_audio_diag(char *buf, int cap)
 #include "usb.h"
 void usb_audio_poll(void) {}
 bool usb_audio_present(void) { return false; }
+bool usb_audio_playing(void) { return false; }
 bool usb_audio_any(void) { return false; }
 void usb_audio_detach(usb_dev_t *d) { (void)d; }
 void usb_audio_diag(char *buf, int cap) { if (cap > 0) buf[0] = 0; }

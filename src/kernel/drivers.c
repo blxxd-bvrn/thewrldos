@@ -12,12 +12,15 @@ void (*watchdog_hook)(regs_t *r, uint32_t ticks);
  * time within a tick from it, so its nanoseconds stay in step with the tick */
 volatile uint64_t tick_tsc;
 static void timer_irq(regs_t *r) {
+    /* Sample the idle state before running hooks: this tick's elapsed interval
+     * belonged to whichever task was running at entry, or to the halted CPU. */
+    bool idle = cpu_idle_flag;
     ticks += TIMER_STEP_MS;             /* ticks are milliseconds, at 250 interrupts/s */
     uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); tick_tsc = ((uint64_t)hi << 32) | lo;
     if (timer_tick_hook) timer_tick_hook(ticks);
     if (watchdog_hook && !(ticks & 63)) watchdog_hook(r, ticks);
     { extern void ps2_poll(void); ps2_poll(); }   /* every 4 ms, as the old 1 kHz / 4 counter did */
-    if (cpu_idle_flag) idle_ticks += TIMER_STEP_MS;
+    if (idle) idle_ticks += TIMER_STEP_MS;
     else { task_t *t = task_current(); if (t) t->cpu_ms += TIMER_STEP_MS; }
 }
 void timer_init(void) {

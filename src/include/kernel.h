@@ -30,15 +30,42 @@ static inline uint16_t inw(uint16_t p) { uint16_t v; __asm__ volatile("inw %1,%0
 static inline void outl(uint16_t p, uint32_t v) { __asm__ volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
 static inline uint32_t inl(uint16_t p) { uint32_t v; __asm__ volatile("inl %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline void io_wait(void) { outb(0x80, 0); }
-static inline void cli(void) { __asm__ volatile("cli"); }
-static inline void sti(void) { __asm__ volatile("sti"); }
-static inline void hlt(void) { __asm__ volatile("hlt"); }
-/* wait for the next interrupt, counted as idle time (Task Manager, uptime): every
- * "nothing to do until something happens" wait uses this, not a bare hlt */
-extern volatile bool cpu_idle_flag;
-static inline void idle_hlt(void) { cpu_idle_flag = true; __asm__ volatile("hlt"); cpu_idle_flag = false; }
+static inline void cli(void) { __asm__ volatile("cli" ::: "memory"); }
+static inline void sti(void) { __asm__ volatile("sti" ::: "memory"); }
 static inline uintptr_t irq_save(void) { uintptr_t f; __asm__ volatile("pushf; pop %0; cli":"=r"(f)::"memory"); return f; }
 static inline void irq_restore(uintptr_t f) { __asm__ volatile("push %0; popf"::"r"(f):"memory","cc"); }
+/* Set while the CPU is actually halted waiting for the next interrupt; the timer
+ * counts those ticks as idle time instead of the current task's cpu_ms. */
+extern volatile bool cpu_idle_flag;
+/* Halt until the next interrupt with interrupts enabled, even when called with
+ * IF clear (as the scheduler does), then restore the caller's IF. `sti; hlt` is
+ * atomic with respect to interrupt delivery, so a pending wakeup cannot be lost
+ * between setting cpu_idle_flag and entering hlt. */
+static inline void cpu_idle_halt(void) {
+    uintptr_t f = irq_save();
+    cpu_idle_flag = true;
+    __asm__ volatile("sti; hlt" ::: "memory");
+    cli();
+    cpu_idle_flag = false;
+    irq_restore(f);
+}
+/* Wait for the next interrupt, counted as idle time (Task Manager, uptime): every
+ * "nothing to do until something happens" wait uses this, not a bare hlt. A task
+ * spinning in a yield loop never sets cpu_idle_flag, so its timer ticks go to
+ * cpu_ms rather than idle_ticks. */
+static inline void idle_hlt(void) { cpu_idle_halt(); }
+/* Keep a raw hlt safe and accounted too: with IF set it behaves like idle_hlt;
+ * with IF clear (panic/reboot/early boot) it keeps the old halted-CPU behaviour. */
+static inline void hlt(void) {
+    uintptr_t f = irq_save();
+    cpu_idle_flag = true;
+    if (f & 0x200) __asm__ volatile("sti; hlt" ::: "memory");
+    else __asm__ volatile("hlt" ::: "memory");
+    cli();
+    cpu_idle_flag = false;
+    irq_restore(f);
+}
+
 
 /* ---- interrupts ---- */
 #ifdef __x86_64__
@@ -193,6 +220,8 @@ extern task_t *gui_task;
 void task_set_gui_task(task_t *t);
 extern bool setup_text_active;      /* Setup owns the screen; its long formats are not a GUI hang */
 void task_sleep(uint32_t ms);
+/* Sleep until the absolute millisecond timestamp wake_at (timer_ticks() units). */
+void task_wait_until(uint32_t wake_at);
 /* Wait for a Linux-layer event (or a short safety timeout): the caller loops and
  * rechecks its condition, and task_wake_events() makes it runnable immediately. */
 void task_sleep_event(uint32_t ms);
