@@ -25,14 +25,18 @@ Relevant targets:
 
 ```sh
 make check-intel check-modeset
+make check-nouveau check-gsp
 make check-shaders check-display check-composite check-animations
 make check-hid check-audio check-hda check-acpi check-wmm check-disk
 ```
 
-`make check-intel` builds and runs the Intel/modeset/detect host suites
-(`intelgputest`, `intelgpu_eutest`, `intelgpu_3dtest`, `modesettest`,
-`gpudetecttest`). `make check-modeset` runs the generic modeset suite on its
-own and is also included by `check-intel`.
+`make check-intel` builds and runs the Intel/modeset/detect/Nouveau/GSP host
+suites (`intelgputest`, `intelgpu_eutest`, `intelgpu_3dtest`, `modesettest`,
+`gpudetecttest`, `nouveautest`, `gsptest`). `make check-modeset` runs the
+generic modeset suite on its own, `make check-nouveau` the read-only NVIDIA
+probe, and `make check-gsp` the GSP firmware parser/layout/RPC/stage tests
+with mocked DMA/MMIO and synthetic firmware containers (see
+[GSP.md](GSP.md)). All three are also included by `check-intel`/`check-all`.
 
 If `make` or a host compiler is absent, `tools/validate.py` records the host
 phase as **SKIPPED** rather than failing the whole run.

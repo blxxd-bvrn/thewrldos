@@ -1117,14 +1117,21 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       `make check-intel` runs its matcher/summary tests. See
       [Validation](docs/VALIDATION.md) for the host/QEMU validation runner and the
       `gpuval` boot-time read-only GPU report.
-    - **NVIDIA Nouveau-style read-only probe** (`nouveau`, `src/kernel/nouveau.c`,
-      `src/include/nouveau.h`): identifies NVIDIA PCI display adapters and maps BAR0 to
-      read BOOT0/BOOT1 for diagnostics only. It is **not a gaming, modeset or 3D driver**:
-      it loads no GSP firmware and never initializes or changes the GPU. The default is
-      the read-only probe (`nouveau=probe`); `nouveau=off` declines the adapter, and
-      `nouveau=modeset` is explicitly rejected. No physical NVIDIA validation has been
-      performed. See [NVIDIA/Nouveau bring-up](docs/NOUVEAU.md); `make check-nouveau`
-      runs the mocked host tests (also part of `make check-intel`).
+    - **NVIDIA Nouveau-style probe and GSP firmware foundation** (`nouveau`,
+      `src/kernel/nouveau.c`, `gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`, `src/include/gsp.h`):
+      identifies NVIDIA PCI display adapters and maps BAR0 to read BOOT0/BOOT1 for
+      diagnostics only. It is **not a gaming, modeset or 3D driver** and does not modify
+      the GPU by default. The default `nouveau=probe` is read-only; `nouveau=gspdiag`
+      validates a user-supplied, NVIDIA-signed GSP firmware bundle (Turing/Ampere/Ada
+      `gsp`, `bootloader`, `booter_load`, `booter_unload` files) and prepares the WPR/
+      radix3/LIBOS/shared-queue layout in RAM with no MMIO writes; `nouveau=gsp` runs
+      the same preparation and stops cleanly before hardware boot stages that still
+      need VBIOS/FWSEC and the SEC2 booter. Host tests cover the firmware parser,
+      layout, RPC framing/queues and stage ordering with mocks (`make check-gsp`);
+      `tools/gsp-firmware.py` validates/installs firmware into the image source tree.
+      No GSP blobs are bundled (NVIDIA-proprietary) and no physical NVIDIA validation
+      has been performed. See [NVIDIA/Nouveau bring-up](docs/NOUVEAU.md) and
+      [GSP firmware support](docs/GSP.md).
     - Bochs/BGA "DISPI" driver for QEMU's standard VGA, Bochs and VirtualBox VBoxVGA.
     - VMware SVGA II driver (command FIFO) for VMware and VirtualBox VMSVGA.
       Native paravirtual 3D backends offload eligible D3D10/D3D11 draws and eligible large
@@ -1138,8 +1145,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       write-combining, so a real GPU gets a native-resolution, faster surface; a 24-bit boot mode
       is converted too. The Intel Gen9 bring-up driver above has opt-in GTT, RCS probe,
       same-mode scanout-flip and host-tested full-modeset stages, but physical Intel
-      validation is still pending; NVIDIA and AMD have no driver, WRLD Basic Display remains
-      the universal scanout fallback, and the display-engine half of HDMI audio still needs a
+      validation is still pending; NVIDIA (GSP firmware preparation/diagnostics only) and AMD
+      have no full driver, WRLD Basic Display remains the universal scanout fallback, and
+      the display-engine half of HDMI audio still needs a
       full GPU display driver.
   - **Sound (`audio.c`):**
     - **Intel HD Audio:** CORB/RIRB codec commands, and a search for the output path from the

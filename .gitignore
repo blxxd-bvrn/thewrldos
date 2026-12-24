@@ -13,3 +13,7 @@ build-vm/
 build-vm.log
 .wpe-sdk/
 rust/tests/glsl/
+# User-supplied NVIDIA GSP firmware (proprietary; see docs/GSP.md)
+rootfs/WRLD/firmware/nvidia/
+rootfs64/WRLD/firmware/nvidia/
+firmware/nvidia/

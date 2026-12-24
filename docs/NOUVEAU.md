@@ -18,12 +18,22 @@ What exists today:
   exercises matching, generation classification, command-line handling, BAR0
   mapping and failure paths with mocked PCI/MMIO. It is also included in
   `make check-intel`.
+- **GSP firmware foundation** (`gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`,
+  `tools/gsptest.c`, `tools/gsp-firmware.py`): opt-in firmware bundle parsing
+  (ELF `.fwimage`/signature and BIN/HS/bootloader descriptors), WPR/radix3/
+  LIBOS/shared-queue layout, GSP RPC framing, registry RPC, read-only
+  `nouveau=gspdiag` diagnostics and a staged `nouveau=gsp` path. See
+  [GSP.md](GSP.md). It loads user-supplied NVIDIA-signed blobs only.
 - **Safe fallback.** The firmware framebuffer, WRLD Basic Display and all CPU
   renderers remain in charge on every boot.
 
 What does **not** exist yet:
 
-- No GSP firmware loading; no Falcon/GSP RPC, PMU, or secure-boot handling.
+- **Full hardware GSP boot:** VBIOS/FWSEC-FRTS, SEC2 booter execution, GSP
+  reset sequencing, GSP-RM init RPCs, and the Hopper/Blackwell FSP/FMC flow are
+  not implemented. `nouveau=gsp` prepares the firmware and layout in RAM and
+  stops cleanly before any hardware boot stage; `nouveau=gspdiag` is read-only
+  (no MMIO writes). No physical NVIDIA validation exists.
 - No MODESET: no display mode programming, PLL/clock/link training, plane commit,
   or runtime resolution change.
 - No 3D or gaming driver: no command submission, VRAM/GART/GTT allocation,
@@ -57,7 +67,10 @@ Turing and newer GPUs depend on NVIDIA's signed GSP (GPU System Processor)
 firmware to bring up the GPU. The firmware is proprietary, has distribution and
 redistribution constraints, and is not present in THE WRLD OS. A BOOT0/BOOT1
 read does not require it, but any attempt to initialize engines, load PMU code,
-program display, or submit commands does. Kepler through Pascal use older
+program display, or submit commands does. The GSP foundation in
+[GSP.md](GSP.md) covers the driver-side bundle loading, boot layout and RPC
+framing for Turing/Ampere/Ada; the signed blobs must be supplied by the user,
+and the hardware boot stages (FWSEC/SEC2/VBIOS) are still to be implemented. Kepler through Pascal use older
 firmware/PMU schemes and still require substantial proprietary firmware and
 engine knowledge for a real driver; they are not a shortcut to 3D support.
 
@@ -70,6 +83,8 @@ bring-up drivers.
 | --- | --- |
 | `nouveau=off` | Decline the adapter completely. Firmware scanout, WRLD Basic Display and CPU rendering remain active. |
 | `nouveau=probe` (default) | Read-only PCI match, BAR0 map, and BOOT0/BOOT1 read. No MMIO/config writes. |
+| `nouveau=gspdiag` | Loads/validates a user-supplied GSP firmware bundle and prepares the boot layout in RAM, reporting sizes/WPR layout. No MMIO writes. |
+| `nouveau=gsp` | Prepares the same layout and enters the boot-stage runner; the current real backend stops before hardware stages because VBIOS/FWSEC and SEC2 booter hooks are not implemented, with no GPU MMIO writes. |
 | `nouveau=modeset` | **Rejected.** No modeset implementation exists; the rejection is logged and the read-only/firmware path remains active. |
 
 `video=basic`/`basicdisplay`, safe mode, and the absence of a matching device also

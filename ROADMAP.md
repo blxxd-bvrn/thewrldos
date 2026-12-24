@@ -230,6 +230,19 @@ Already working, and not on the list below:
   states reject per draw to the CPU; RCS MOCS initialization, physical-hardware pixel
   validation, softer/resident 3D resources, full runtime modeset (CDCLK/PLL/DDI/
   transcoder/watermarks/panel power) and AMD/NVIDIA bare-metal drivers remain.
+  - **NVIDIA GSP firmware foundation** (`src/kernel/gsp.c`, `gsp_fw.c`,
+    `gsp_nouveau.c`, `src/include/gsp.h`, `tools/gsptest.c`,
+    `tools/gsp-firmware.py`, [docs/GSP.md](docs/GSP.md)): `nouveau=gspdiag`
+    validates user-supplied NVIDIA-signed Turing/Ampere/Ada firmware
+    (`gsp`, `bootloader`, `booter_load`, `booter_unload`) and builds the
+    WPR/radix3/LIBOS/shared-queue/rmargs/wpr_meta layout in RAM with no MMIO
+    writes; `nouveau=gsp` runs the same preparation and stops cleanly before
+    hardware boot stages. The core implements BIN/HS/bootloader/ELF parsing,
+    vGPU RPC queue framing/checksums/transactions and the registry RPC;
+    `make check-gsp` tests it with mocked DMA/MMIO and synthetic containers.
+    Still missing for a real driver: VBIOS/FWSEC-FRTS, SEC2 booter, Falcon
+    reset, GSP-RM init/post-init RPCs, Hopper/Blackwell FSP/FMC and physical
+    validation. Firmware blobs are proprietary and are not bundled.
   - Verified on Workstation 15.0.0 build-10134415 with 3D enabled, virtual hardware **7**,
     `svga.vgpu10 = "FALSE"`, and its DX11 renderer on an RTX 3050. The modern guest-backed
     interface (tested hardware 16) is **not implemented** and falls back. This is not a
@@ -302,8 +315,9 @@ Already working, and not on the list below:
   non-textured 3D state backend behind `gpu3d_backend_t` (persistent executor, fence
   confirmed readback; unsupported draws use CPU fallback). MOCS-table initialization,
   hardware pixel validation, full runtime modeset (CDCLK/PLL/DDI/transcoder/watermarks/
-  panel power), hotplug and physical validation remain, and NVIDIA/AMD have no bare-metal
-  driver. There is no vsync or display-engine audio; the limited VMware D3D10/D3D11
+  panel power), hotplug and physical validation remain; AMD has no bare-metal driver and
+  NVIDIA has only the read-only probe plus the opt-in GSP firmware preparation/RPC
+  foundation (`docs/GSP.md`), not a working hardware boot. There is no vsync or display-engine audio; the limited VMware D3D10/D3D11
   offload above is separate from the firmware framebuffer path.
 - PNG/JPEG/GIF/BMP, the native SVG subset and MP3/WAV audio are present. WebP, video decoding
   and a complete SVG implementation are still missing.

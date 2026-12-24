@@ -81,7 +81,7 @@ static const nvidia_id_t nvidia_ids[] = {
 };
 
 typedef struct {
-    bool requested, off, probe, validate, modeset;
+    bool requested, off, probe, validate, modeset, gsp, gspdiag;
 } nouveau_opts_t;
 
 static uintptr_t mapped_bar;
@@ -103,7 +103,7 @@ static const nvidia_id_t *lookup(uint16_t device) {
 }
 
 static nouveau_opts_t parse_options(void) {
-    nouveau_opts_t o = { false, false, false, false, false };
+    nouveau_opts_t o = { false, false, false, false, false, false, false };
     const char *p = bootinfo.cmdline;
     while (p && *p) {
         while (*p == ' ' || *p == '\t') p++;
@@ -121,13 +121,17 @@ static nouveau_opts_t parse_options(void) {
                     size_t l = (size_t)(c - v);
                     if (l == 3 && !strncmp(v, "off", 3)) {
                         o.off = true; o.requested = false;
-                        o.probe = o.validate = o.modeset = false;
+                        o.probe = o.validate = o.modeset = o.gsp = o.gspdiag = false;
                     } else if (l == 5 && !strncmp(v, "probe", 5)) {
                         o.requested = true; o.probe = true; o.off = false;
                     } else if (l == 8 && !strncmp(v, "validate", 8)) {
                         o.requested = true; o.probe = true; o.validate = true; o.off = false;
                     } else if (l == 7 && !strncmp(v, "modeset", 7)) {
                         o.requested = true; o.probe = true; o.modeset = true; o.off = false;
+                    } else if (l == 3 && !strncmp(v, "gsp", 3)) {
+                        o.requested = true; o.probe = true; o.gsp = true; o.off = false;
+                    } else if (l == 6 && !strncmp(v, "gspdiag", 6)) {
+                        o.requested = true; o.probe = true; o.gspdiag = true; o.off = false;
                     }
                     v = c < end ? c + 1 : end;
                 }
@@ -154,6 +158,12 @@ bool nouveau_match(const pci_dev_t *p) {
 uint32_t nouveau_mmio_read(uint32_t off) {
     if (!mapped_bar || off > NOUVEAU_BAR0_BYTES - 4u) return 0xFFFFFFFFu;
     return *(volatile uint32_t *)(mapped_bar + off);
+}
+
+/* Used only by the explicit nouveau=gsp path (through gsp_nouveau.c). */
+void nouveau_mmio_write(uint32_t off, uint32_t value) {
+    if (!mapped_bar || off > NOUVEAU_BAR0_BYTES - 4u) return;
+    *(volatile uint32_t *)(mapped_bar + off) = value;
 }
 
 uint64_t nouveau_bar0_physical(void) { return bar_phys; }
@@ -230,6 +240,25 @@ bool nouveau_probe(const pci_dev_t *p) {
 
     ready = true;
     const char *gsp = detected->gsp ? "required" : "not required";
+    if (active_opts.gsp || active_opts.gspdiag) {
+        if (!detected->gsp) {
+            snprintf(summary, sizeof summary, "read-only MMIO probe only; GSP firmware is not required for %s", detected->generation);
+            set_status("%s: %s does not require GSP firmware; read-only MMIO probe only (no driver, no modeset, no 3D)", name, detected->generation);
+            klog("nouveau: %04x:%04x %s: generation=%s, GSP not required, BAR0 %llx mapped %uk (read-only probe)",
+                 p->vendor, p->device, name, detected->generation, (unsigned long long)bar, NOUVEAU_BAR0_BYTES >> 10);
+            return true;
+        }
+#ifdef NOUVEAU_HOST_TEST
+        snprintf(summary, sizeof summary, "GSP firmware option parsed (the GSP firmware core is tested separately)");
+        set_status("%s: GSP option parsed; host probe test does not link the GSP firmware core", name);
+        return true;
+#else
+        bool gsp_ok = gsp_nouveau_run(p->device, active_opts.gspdiag);
+        set_status("%s: %s", name, gsp_nouveau_status());
+        snprintf(summary, sizeof summary, "%s", gsp_nouveau_summary());
+        return gsp_ok;
+#endif
+    }
     if (active_opts.validate) {
         did_validate = true;
         snprintf(summary, sizeof summary, "read-only MMIO probe + read-only validation diagnostics (no writes); firmware display untouched");
@@ -263,6 +292,14 @@ void nouveau_diagnostics(char *out, size_t cap) {
         probed_pci.vendor, probed_pci.device, name, detected->generation, detected->gsp ? "required" : "not required",
         (unsigned long long)bar_phys, (unsigned long long)mapped_bar, probe_boot0, probe_boot1,
         summary);
+#ifndef NOUVEAU_HOST_TEST
+    if ((active_opts.gsp || active_opts.gspdiag) && detected->gsp) {
+        char gspr[640];
+        gsp_nouveau_report(gspr, sizeof gspr);
+        size_t l = strlen(out);
+        if (l + 2 < cap) snprintf(out + l, cap - l, "; %s", gspr);
+    }
+#endif
 }
 
 const driver_t drv_nouveau = {
