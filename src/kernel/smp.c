@@ -138,8 +138,8 @@ extern void smp_wake_isr(void);
 static void ap_park(void) { for (;;) __asm__ volatile("cli; hlt"); }
 
 static void ap_main(int idx) {
-    int me = idx + 1;
-    if (me >= MAX_CPUS) ap_park();
+    int tramp_slot = idx + 1;
+    if (tramp_slot >= MAX_CPUS) ap_park();
     __asm__ volatile("lgdt %0" :: "m"(gdtr));
     __asm__ volatile("lidt %0" :: "m"(idtr));
 #ifdef __x86_64__
@@ -160,10 +160,15 @@ static void ap_main(int idx) {
     wrmsr_(0xC0000084, 0x47700);
 #endif
     uint32_t id = apic_id();
+    /* Assign a dense worker slot (1..online) atomically.  The trampoline's
+     * arrival index is not dense if an AP never reaches this loop; smp_run
+     * waits for max_workers-1 completions and would spin forever on a gap. */
+    int me = __sync_add_and_fetch(&online, 1);
+    if (me >= MAX_CPUS) { __sync_sub_and_fetch(&online, 1); ap_park(); }
     fill_cpu_info(me, id);
+    __sync_synchronize();
     cpu_slot_valid[me] = 1;
     __sync_synchronize();
-    __sync_fetch_and_add(&online, 1);
     uint32_t seen = 0;
     for (;;) {
         /* sleep until a job with a new number; sti;hlt cannot miss the interrupt */

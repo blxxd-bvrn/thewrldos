@@ -151,12 +151,19 @@ static uint32_t r32(xhci_t *x, int off) { return x->mmio[off / 4]; }
 static void w32(xhci_t *x, int off, uint32_t v) { x->mmio[off / 4] = v; }
 static uint64_t r64(xhci_t *x, int off) { return (uint64_t)r32(x, off) | ((uint64_t)r32(x, off + 4) << 32); }
 static void w64(xhci_t *x, int off, uint64_t v) { w32(x, off, (uint32_t)v); w32(x, off + 4, (uint32_t)(v >> 32)); }
-static void ring_doorbell(xhci_t *x, int slot, int target) { w32(x, x->dboff + slot * 4, (uint32_t)target); }
+static void ring_doorbell(xhci_t *x, int slot, int target) {
+    __asm__ volatile("" ::: "memory");                      /* TRB/context writes visible before the doorbell */
+    w32(x, x->dboff + slot * 4, (uint32_t)target);
+}
 static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1); }
-/* Poll briefly for hardware that answers within a frame; after that sleep
- * whole ticks so a stalled device/controller wait does not spin the CPU. */
-static void wait_step(uint32_t t0) {
-    if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+/* A hardware wait polls for a tiny slice (about a fraction of a millisecond)
+ * and then sleeps whole timer ticks. timer_ticks() only advances every 4 ms,
+ * so using it for a "2 ms" spin actually kept task_yield() hot for a full
+ * tick on every wait, even for transfers that were going to time out. */
+#define WAIT_SPIN_CYCLES 1000000ull
+static void wait_step(void) { task_sleep(1); }
+static void wait_spin(uint64_t *spin_end) {
+    if (rdtsc() < *spin_end) __asm__ volatile("pause" ::: "memory");
     else task_sleep(1);
 }
 
@@ -209,6 +216,7 @@ static bool evt_pop(xhci_t *x, uint64_t *param, uint32_t *status, uint32_t *cont
     *control = c;
     r->idx++;
     if (r->idx >= r->n) { r->idx = 0; r->ccs ^= 1; }
+    __asm__ volatile("" ::: "memory");
     w64(x, x->rtsoff + 0x38, (r->phys + (uint64_t)r->idx * sizeof(trb_t)) | 8);   /* ERDP + EHB */
     return true;
 }
@@ -217,10 +225,11 @@ static bool evt_pop(xhci_t *x, uint64_t *param, uint32_t *status, uint32_t *cont
  * event ring is shared by every device on the controller. */
 static void pend_drop(xhci_t *x, int i)
 {
-    for (int j = i; j + 1 < x->npend; j++) {
-        x->pendp[j] = x->pendp[j + 1];
-        x->pends[j] = x->pends[j + 1];
-        x->pendc[j] = x->pendc[j + 1];
+    int n = x->npend - i - 1;
+    if (n > 0) {
+        memmove(&x->pendp[i], &x->pendp[i + 1], (size_t)n * sizeof x->pendp[0]);
+        memmove(&x->pends[i], &x->pends[i + 1], (size_t)n * sizeof x->pends[0]);
+        memmove(&x->pendc[i], &x->pendc[i + 1], (size_t)n * sizeof x->pendc[0]);
     }
     x->npend--;
 }
@@ -269,7 +278,11 @@ static bool take_event(xhci_t *x, uint32_t type, uint64_t match, uint32_t *statu
 {
     if (pend_take(x, type, match, status, control)) return true;
     uint64_t param; uint32_t s, c;
-    while (evt_pop(x, &param, &s, &c)) {
+    /* Never drain more than one full ring per call: a controller that keeps
+     * producing events cannot trap the caller in this loop. Leftover events
+     * stay in the ring for the next poll. */
+    int guard = x->evt.n > 0 ? x->evt.n : 256;
+    while (guard-- > 0 && evt_pop(x, &param, &s, &c)) {
         uint32_t t = (c >> 10) & 0x3F;
         if (t == type && (match == 0 || param == match)) {
             *status = s;
@@ -288,6 +301,7 @@ static bool evt_wait(xhci_t *x, uint32_t type, uint64_t match, int timeout_ms,
                      uint32_t *code, int *slot, uint32_t *left)
 {
     uint32_t t0 = timer_ticks();
+    uint64_t spin_end = rdtsc() + WAIT_SPIN_CYCLES;
     for (;;) {
         uint32_t status, control;
         if (take_event(x, type, match, &status, &control)) {
@@ -297,10 +311,9 @@ static bool evt_wait(xhci_t *x, uint32_t type, uint64_t match, int timeout_ms,
             return true;
         }
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) return false;
-        /* The controller answers out of its own memory; waiting for that is not
-         * work, so let the other tasks (and the idle loop) have the CPU. A
-         * register that is polled in a tight loop burns it for nothing. */
-        wait_step(t0);
+        /* Poll briefly for an answer that is already in flight, then sleep
+         * whole ticks so a stalled controller or device does not spin the CPU. */
+        wait_spin(&spin_end);
     }
 }
 
@@ -382,6 +395,13 @@ static int xhci_address(xhci_t *x, xdev_t *d, int addr, bool bsr, int maxpkt)
 static int xhci_configure(xhci_t *x, xdev_t *d, int epnum, bool in, int maxpkt, int eptype)
 {
     int dci = epnum * 2 + (in ? 1 : 0);
+    /* A previous configure attempt may have failed after allocating the ring;
+     * do not leak one aligned ring on every poll retry. */
+    if (d->ep[dci].ring.trb) {
+        kfree_aligned(d->ep[dci].ring.trb);
+        d->ep[dci].ring.trb = NULL;
+        d->ep[dci].ring.n = 0;
+    }
     ring_init(&d->ep[dci].ring, 32, true);
     if (!d->ep[dci].ring.n) return -1;
     /* the input control context, the slot context, and one per endpoint up to
@@ -397,7 +417,14 @@ static int xhci_configure(xhci_t *x, xdev_t *d, int epnum, bool in, int maxpkt, 
     uint32_t code = 0;
     int r = xhci_cmd(x, d->slot, (uint64_t)(uintptr_t)inctx, 0, TRB_CONFIGURE, 0, &code, NULL);
     kfree_aligned(inctx);
-    if (r < 0) { klog("xhci: configure endpoint %d failed (code %u)", epnum, code); usb_diag("xHCI cfg ep %d code %u", epnum, code); return -1; }
+    if (r < 0) {
+        klog("xhci: configure endpoint %d failed (code %u)", epnum, code);
+        usb_diag("xHCI cfg ep %d code %u", epnum, code);
+        kfree_aligned(d->ep[dci].ring.trb);
+        d->ep[dci].ring.trb = NULL;
+        d->ep[dci].ring.n = 0;
+        return -1;
+    }
     d->max_dci = entries;
     if (!d->ep[dci].ibuf) {
         int sz = maxpkt > 0 ? maxpkt : 8;
@@ -611,12 +638,13 @@ static int xhci_control(usb_hcd_t *h, int addr, bool low, uint8_t type, uint8_t 
     uint32_t code = 0, left = 0, s, c;
     bool done = false;
     uint32_t t0 = timer_ticks();
+    uint64_t spin_end = rdtsc() + WAIT_SPIN_CYCLES;
     int wait_ms = h->ctl_timeout > 0 ? h->ctl_timeout : 2000;
     while ((int32_t)(timer_ticks() - t0) < wait_ms) {
         if (take_event(x, TRB_TRANSFER, last, &s, &c)) { code = TRB_CODE(s); done = true; break; }
         /* an error ends the transfer at the stage it happened in */
         if (pend_take_error(x, first, mid, &code)) { done = true; break; }
-        wait_step(t0);                      /* waiting is not work */
+        wait_spin(&spin_end);
     }
     if (!done || (code != CC_SUCCESS && code != CC_SHORT)) {
         if (done) {
@@ -658,8 +686,12 @@ static int xhci_poll_in(xhci_t *x, xdev_t *d, int epnum, void *buf, int len)
                 usb_diag("xHCI int dev %d ep %d code %u", d->addr, epnum, code);
             }
             xhci_ep_restart(x, d, dci, &d->ep[dci].ring, true);
-            if (code == CC_STALL)                            /* CLEAR_FEATURE(ENDPOINT_HALT) */
+            if (code == CC_STALL) {                          /* CLEAR_FEATURE(ENDPOINT_HALT) */
+                int saved_to = x->hcd.ctl_timeout;
+                x->hcd.ctl_timeout = 100;                    /* never stall HID polling for 2 s */
                 xhci_control(&x->hcd, d->addr, false, 0x02, 1, 0, (uint16_t)(0x80 | epnum), NULL, 0);
+                x->hcd.ctl_timeout = saved_to;
+            }
             return -1;
         }
         d->ep[dci].errors = 0;
@@ -744,14 +776,14 @@ static bool xhci_port_reset(usb_hcd_t *h, int port, bool *low_speed)
     }
     w32(x, x->op + PORTSC(port), (v & ~(PORT_PED | PORT_CHANGE)) | PORT_PR);
     uint32_t t0 = timer_ticks();
-    while (!(r32(x, x->op + PORTSC(port)) & PORT_PRC) && (int32_t)(timer_ticks() - t0) < 200) wait_step(t0);
+    while (!(r32(x, x->op + PORTSC(port)) & PORT_PRC) && (int32_t)(timer_ticks() - t0) < 200) wait_step();
     v = r32(x, x->op + PORTSC(port));
     if (!(v & PORT_PRC)) { klog("xhci: port %d reset did not finish", port + 1); usb_diag("xHCI p%d no PRC", port + 1); return false; }
     w32(x, x->op + PORTSC(port), v & ~(PORT_PED | PORT_PR)); /* clear change bits, PED and reset */
     v = r32(x, x->op + PORTSC(port));
     if (!(v & PORT_CCS)) return false;
     t0 = timer_ticks();
-    while (!(v & PORT_PED) && (int32_t)(timer_ticks() - t0) < 100) { wait_step(t0); v = r32(x, x->op + PORTSC(port)); }
+    while (!(v & PORT_PED) && (int32_t)(timer_ticks() - t0) < 100) { wait_step(); v = r32(x, x->op + PORTSC(port)); }
     if (!(v & PORT_PED)) { klog("xhci: port %d did not enable", port + 1); usb_diag("xHCI p%d no PED", port + 1); return false; }
     x->port_speed[port] = (uint8_t)((v >> 10) & 0xF);
     w32(x, x->op + PORTSC(port), v & ~(PORT_PED | PORT_PR)); /* clear CSC/PEC/PRC */

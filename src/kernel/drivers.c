@@ -51,49 +51,143 @@ void sleep_ms(uint32_t ms) {
  * The APIC timer needs no IOAPIC routing, so it works on any x86 with one. */
 static bool lapic_on;
 /* A delay that does not need interrupts: PIT channel 2 in one-shot mode,
- * gated through port 0x61. Returns false if the counter never reaches zero. */
+ * gated through port 0x61. Returns false if the OUT2 pin does not follow the
+ * expected low->high transition (some boards do not wire the speaker status
+ * bit).  Waiting for OUT2 to be low *before* the count is loaded prevents a
+ * stale high level from returning true immediately and making the APIC timer
+ * calibration measure a near-zero interval. */
 bool timer_pit_wait_us(uint32_t us) {
+    if (!us) return true;
+    if (us > 50000u) us = 50000u;
     uint32_t div = (uint32_t)(((uint64_t)1193182u * us + 999999u) / 1000000u);
     if (!div) div = 1;
     if (div > 0xFFFF) div = 0xFFFF;
     uint8_t ctl = inb(0x61);
-    outb(0x61, ctl & ~3);                       /* gate low, speaker off */
-    outb(0x43, 0xB0);                           /* channel 2, mode 0, binary */
+    outb(0x61, (uint8_t)((ctl & ~0x02) | 0x01));     /* gate high, speaker off */
+    outb(0x43, 0xB0);                                /* channel 2, mode 0, binary */
+    bool low = false;
+    for (uint32_t i = 0; i < 10000u; i++)
+        if (!(inb(0x61) & 0x20)) { low = true; break; }
+    if (!low) { outb(0x61, ctl); return false; }     /* pin stuck high: untrustworthy */
     outb(0x42, div & 0xFF); outb(0x42, div >> 8);
-    outb(0x61, (ctl & ~3) | 1);                 /* gate high: start counting */
     bool ok = false;
-    for (uint32_t i = 0; i < 2000000u; i++)
-        if (inb(0x61) & 0x20) { ok = true; break; }   /* OUT2 went high */
+    for (uint32_t i = 0; i < 4000000u; i++)
+        if (inb(0x61) & 0x20) { ok = true; break; }   /* OUT2 went high at terminal count */
     outb(0x61, ctl);
     return ok;
+}
+/* Interrupt-free reference that does not depend on port 0x61 or the PIC:
+ * use PIT channel 0 in one-shot mode and watch its counter wrap past zero.
+ * Only used while the 8259 IRQ0 is already masked for the APIC timer. */
+static bool pit0_wait_us(uint32_t us) {
+    if (!us) return true;
+    if (us > 50000u) us = 50000u;
+    uint32_t div = (uint32_t)(((uint64_t)1193182u * us + 999999u) / 1000000u);
+    if (div < 2) div = 2;
+    if (div > 0xFFFE) div = 0xFFFE;
+    outb(0x43, 0x30);                                /* channel 0, mode 0, binary */
+    outb(0x40, div & 0xFF); outb(0x40, div >> 8);
+    for (int i = 0; i < 32; i++) (void)inb(0x80);   /* let the count load (>= 1 PIT clock) */
+    bool loaded = false, ok = false;
+    for (uint32_t i = 0; i < 3000000u; i++) {
+        outb(0x43, 0x00);                            /* latch channel 0 count */
+        uint8_t lo = inb(0x40), hi = inb(0x40);
+        uint32_t c = ((uint32_t)hi << 8) | lo;
+        if (!loaded) {
+            if (c <= div) loaded = true;
+            continue;
+        }
+        if (c == 0 || c > div) { ok = true; break; } /* terminal count reached/wrapped */
+    }
+    return ok;
+}
+static void pit0_restore(void) {
+    uint32_t div = 1193182 / TIMER_HZ;
+    outb(0x43, 0x36);                               /* channel 0, mode 3, 250 Hz as timer_init */
+    outb(0x40, div & 0xFF); outb(0x40, div >> 8);
+}
+static bool apic_ref_wait_us(uint32_t us, bool *used_pit0) {
+    if (timer_pit_wait_us(us)) return true;
+    if (used_pit0) *used_pit0 = true;
+    return pit0_wait_us(us);
 }
 static void lapic_start(void) {
     if (!apic_init_bsp()) { klog("timer: this CPU has no local APIC; IRQ0 is the only timer"); return; }
     outb(0x21, inb(0x21) | 1);                   /* the 8259 must not also claim IRQ0 */
-    apic_reg_write(0xF0, 0x1FF);                 /* spurious vector 0xFF, enabled */
     apic_reg_write(0x80, 0);                     /* task priority 0 */
     apic_timer_divide(0x3);                      /* divide by 16 */
-    apic_timer_set_oneshot_masked(32);           /* one-shot on vector 32, masked */
-    apic_timer_initial(0xFFFFFFFFu);
-    uint32_t per_ms = 100000;                    /* 100 MHz bus / 16, if the PIT cannot tell us */
-    if (timer_pit_wait_us(10000)) {
-        uint32_t delta = 0xFFFFFFFFu - apic_timer_current();
-        if (delta > 100000) per_ms = delta / 10;
+    apic_timer_lvt((1u << 16) | 32);             /* one-shot on vector 32, masked */
+    apic_timer_initial(0);
+    bool used_pit0 = false, ref_ok = false;
+    uint32_t per_ms = 0;
+    for (int attempt = 0; attempt < 3 && !per_ms; attempt++) {
+        apic_timer_initial(0xFFFFFFFFu);
+        if (!apic_ref_wait_us(10000, &used_pit0)) break;
+        ref_ok = true;
+        uint32_t cur = apic_timer_current();
+        uint32_t delta = 0xFFFFFFFFu - cur;
+        /* The old "> 100000" cutoff threw away valid slow readings (a 24-25 MHz
+         * crystal / 16 is ~1500 counts/ms).  Reject only genuinely unusable
+         * samples (stopped counter or wrapped initial count). */
+        if (cur != 0 && cur != 0xFFFFFFFFu && delta >= 1000u) {
+            uint64_t cand = ((uint64_t)delta + 5u) / 10u;
+            if (cand >= 50u && cand <= 0x3FFFFFFFull) { per_ms = (uint32_t)cand; break; }
+        }
     }
-    apic_timer_set_periodic(32, per_ms * TIMER_STEP_MS);         /* periodic, vector 32 */
+    if (!per_ms) per_ms = 100000;                /* conservative slow fallback if no reference */
+    uint64_t period64 = (uint64_t)per_ms * TIMER_STEP_MS;
+    if (period64 < 100u) period64 = 100u;
+    if (period64 > 0xFFFFFFFFull) period64 = 0xFFFFFFFFull;
+    uint32_t period = (uint32_t)period64;
+    /* Must acknowledge APIC timer interrupts before unmasking the periodic
+     * source, or a very short first period could leave LAPIC ISR bit 32 set. */
     lapic_on = true;
-    klog("timer: 8259 timer silent, using the local APIC timer%s (%u counts/ms)",
-         apic_x2apic() ? " (x2APIC)" : "", per_ms);
+    apic_timer_lvt((1u << 17) | 32);             /* periodic, vector 32 */
+    apic_timer_initial(period);
+    /* Self-check the real interrupt rate against the reference clock.  This
+     * turns any unknown APIC bus frequency, wrong divide assumption or
+     * early/failed reference wait into a corrected 250 Hz period instead of
+     * a tick storm or a dead-slow clock. */
+    if (ref_ok) {
+        for (int iter = 0; iter < 10; iter++) {
+            uint32_t t0 = ticks;
+            if (!apic_ref_wait_us(40000, &used_pit0)) break;
+            uint32_t dt = ticks - t0;            /* ms of ticks in 40 ms */
+            if (dt >= 36u && dt <= 44u) break;
+            if (dt == 0) {
+                if (period <= 1000u) break;
+                period /= 8u;
+                if (period < 1000u) period = 1000u;
+            } else {
+                uint64_t np = (uint64_t)period * dt / 40u;
+                if (np < 1000u) np = 1000u;
+                if (np > 0xFFFFFFFFull) np = 0xFFFFFFFFull;
+                if ((uint32_t)np == period) break;
+                period = (uint32_t)np;
+            }
+            apic_timer_initial(period);
+        }
+    }
+    if (used_pit0) pit0_restore();
+    per_ms = (uint32_t)(((uint64_t)period + TIMER_STEP_MS - 1u) / TIMER_STEP_MS);
+    klog("timer: 8259 timer silent, using the local APIC timer%s (%u counts/ms, period %u)",
+         apic_x2apic() ? " (x2APIC)" : "", per_ms, period);
 }
 bool timer_using_lapic(void) { return lapic_on; }
 void timer_check(void) {
     if (boot_force_lapic) { klog("timer: the local APIC timer was requested on the command line"); lapic_start(); return; }
     uint32_t t0 = ticks;
     bool timed = timer_pit_wait_us(30000);
-    /* A working timer advances the millisecond tick by at least 10 in that 30 ms
-     * window; a stray edge or two is not enough to run the scheduler on. */
-    if (timed ? ticks - t0 >= 10 : ticks != t0) return;
-    if (!timed) klog("timer: PIT channel 2 did not finish its delay");
+    if (!timed) {
+        if (ticks != t0) return;                 /* IRQ0 works even if OUT2 is unreadable */
+        klog("timer: PIT channel 2 did not finish its delay");
+        lapic_start();
+        return;
+    }
+    uint32_t dt = ticks - t0;                    /* ~30 ms of ticks at 250 Hz */
+    if (dt >= 24u && dt <= 36u) return;
+    if (dt > 36u)
+        klog("timer: IRQ0 tick rate too fast (%u ms of ticks in 30 ms); using the local APIC timer", dt);
     lapic_start();
 }
 void timer_eoi(void) { if (lapic_on) apic_eoi(); }
@@ -263,7 +357,7 @@ void keyboard_init(void) {
     }
     kb_mods = 0; kb_caps = false; kb_e0 = false; kb_e1 = 0;
     kq_head = kq_tail = 0;
-    irq_install(1, kb_irq);
+    if (ps2_ctl_seen) irq_install(1, kb_irq);       /* no controller: do not unmask a floating IRQ */
 }
 bool keyboard_poll(key_event_t *ev) {
     uint32_t f = irq_save();
@@ -365,11 +459,14 @@ void keyboard_scancode_ext(uint8_t prefix, uint8_t code) {
 static void ps2_service(void) {
     /* Keyboard and mouse share one output buffer. Drain it with interrupts
      * off so a byte cannot be taken by the other IRQ between the status read
-     * and the data read when both devices report at the same time. */
+     * and the data read when both devices report at the same time. Cap the
+     * work per call: on a machine with no 8042 (status 0xFF, a floating bus)
+     * the old 256-iteration loop did ~512 port reads inside every timer tick. */
+    if (!ps2_ctl_seen || inb(0x64) == 0xFF) return;
     uintptr_t f = irq_save();
-    for (int i = 0; i < 256; i++) {
+    for (int i = 0; i < 32; i++) {
         uint8_t st = inb(0x64);
-        if (!(st & 1)) break;
+        if (st == 0xFF || !(st & 1)) break;
         if ((st & 0x20) && !ps2_ready) break;   /* mouse_init is reading its replies */
         uint8_t b = inb(0x60);
         if (st & 0x20) mouse_byte(b); else kb_byte(b);
@@ -377,10 +474,15 @@ static void ps2_service(void) {
     irq_restore(f);
 }
 static void mouse_irq(regs_t *r) { (void)r; ps2_service(); }
-void ps2_poll(void) { if (ps2_ready) ps2_service(); }
+void ps2_poll(void) { if (ps2_ready && ps2_ctl_seen) ps2_service(); }
 void mouse_set_bounds(int w, int h) { ms_w = w; ms_h = h; if (ms_x >= w) ms_x = w - 1; if (ms_y >= h) ms_y = h - 1; }
 void mouse_init(int w, int h) {
     ms_w = w; ms_h = h; ms_x = w / 2; ms_y = h / 2;
+    if (!ps2_ctl_seen) {                           /* no i8042: PS/2 absent; USB HID still works */
+        ps2_ctl_present = false; ps2_mouse_ack = false; ps2_ready = false;
+        klog("PS/2 controller not present; skipping mouse init");
+        return;
+    }
     ps2_wr(0x64, 0xA8);                            /* enable the auxiliary (mouse) port */
     uint32_t cf = irq_save();
     ps2_drain();                                   /* do not mistake a pending scancode for the config byte */
@@ -401,8 +503,8 @@ void mouse_init(int w, int h) {
     if (id == 3) ms_pkt_size = 4;
     mouse_write(0xF4);
     ps2_mouse_ack = mouse_read() == 0xFA;          /* a mouse acknowledged "enable reporting" */
+    ps2_ready = true;                              /* set before IRQ12 can call ps2_service */
     irq_install(12, mouse_irq);
-    ps2_ready = true;
     klog("PS/2 mouse initialised (id=%d, %s)", id, ms_pkt_size == 4 ? "wheel" : "3-button");
 }
 int ps2_detected(void) { ps2_ctl_present = ps2_ctl_seen; return (ps2_ctl_present ? 1 : 0) | (ps2_ctl_present && ps2_mouse_ack ? 2 : 0) | (ms_pkt_size == 4 ? 4 : 0); }

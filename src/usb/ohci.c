@@ -115,10 +115,12 @@ typedef struct {
 
 static uint32_t or32(ohci_t *o, int off) { return o->mmio[off / 4]; }
 static void ow32(ohci_t *o, int off, uint32_t v) { o->mmio[off / 4] = v; }
-static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_yield(); }
 static void udelay_ms(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1); }
-static void wait_step(uint32_t t0) {
-    if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+/* Poll for a tiny slice, then sleep timer ticks (a tick is 4 ms, so a tick-
+ * based brief spin busied the CPU for a whole tick per wait). */
+#define WAIT_SPIN_CYCLES 1000000ull
+static void wait_spin(uint64_t *spin_end) {
+    if (rdtsc() < *spin_end) __asm__ volatile("pause" ::: "memory");
     else task_sleep(1);
 }
 static uint32_t phys(const void *p) { return (uint32_t)(uintptr_t)p; }
@@ -180,7 +182,8 @@ static void ohci_unlink(ohci_t *o, ed_t *ed, int list) {
     }
     ed->head = ed->tail = 0;
     ed->next = 0;
-    uwait(1);                                            /* let the controller let go */
+    __asm__ volatile("" ::: "memory");
+    udelay_ms(1);                                        /* let the controller let go */
 }
 
 static int td_error(uint32_t cc) {
@@ -191,6 +194,7 @@ static int td_error(uint32_t cc) {
  * -1 (the controller reported an error). */
 static int ohci_wait(ohci_t *o, int first, int n, int timeout_ms) {
     uint32_t t0 = timer_ticks();
+    uint64_t spin_end = rdtsc() + WAIT_SPIN_CYCLES;
     for (;;) {
         for (int i = 0; i < n; i++) {
             uint32_t cc = TD_CC_GET(o->td[first + i].info);
@@ -198,7 +202,7 @@ static int ohci_wait(ohci_t *o, int first, int n, int timeout_ms) {
             if (i == n - 1 && cc != 0xF) return 0;
         }
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) return -2;
-        wait_step(t0);
+        wait_spin(&spin_end);
     }
 }
 
@@ -410,7 +414,8 @@ static bool ohci_port_reset(usb_hcd_t *h, int port, bool *low_speed)
     if (!(v & RH_PS_PRS)) {
         ow32(o, p, RH_PS_PRS);
         uint32_t t0 = timer_ticks();
-        while ((or32(o, p) & RH_PS_PRS) && (int32_t)(timer_ticks() - t0) < 200) wait_step(t0);
+        task_sleep(1);
+        while ((or32(o, p) & RH_PS_PRS) && (int32_t)(timer_ticks() - t0) < 200) task_sleep(1);
     }
     v = or32(o, p);
     ow32(o, p, RH_CHANGES);                              /* write one to clear */

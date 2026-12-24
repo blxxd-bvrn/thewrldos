@@ -134,10 +134,11 @@ static void ew32(ehci_t *e, int off, uint32_t v) { e->mmio[off / 4] = v; }
 static uint32_t eop(ehci_t *e, int off) { return er32(e, e->op + off); }
 static void eopw(ehci_t *e, int off, uint32_t v) { ew32(e, e->op + off, v); }
 static void uwait(uint32_t ms) { uint32_t t0 = timer_ticks(); while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1); }
-/* Spin-yield only for the first couple of milliseconds of a hardware wait;
- * after that sleep ticks so a stalled transfer does not burn CPU. */
-static void wait_step(uint32_t t0) {
-    if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+/* Poll for a tiny slice, then sleep timer ticks. A timer tick is 4 ms, so a
+ * tick-based "brief spin" actually busied the task for a whole tick per wait. */
+#define WAIT_SPIN_CYCLES 1000000ull
+static void wait_spin(uint64_t *spin_end) {
+    if (rdtsc() < *spin_end) __asm__ volatile("pause" ::: "memory");
     else task_sleep(1);
 }
 
@@ -272,11 +273,12 @@ static void epoll_arm(ehci_t *e, int s, int addr, int ep, bool in,
 /* ---------------- asynchronous transfers ---------------- */
 static int ehci_wait_async(ehci_t *e, int timeout_ms) {
     uint32_t t0 = timer_ticks();
+    uint64_t spin_end = rdtsc() + WAIT_SPIN_CYCLES;
     for (;;) {
         uint32_t token = e->xfer->token;
         if (!(token & QTD_ACTIVE) || (token & QTD_ERRORS)) return 0;
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) return -2;
-        wait_step(t0);
+        wait_spin(&spin_end);
     }
 }
 
@@ -294,7 +296,8 @@ static int ehci_run_async(ehci_t *e, int first, int n, int timeout_ms) {
     uint32_t cmd = eop(e, USBCMD);
     eopw(e, USBCMD, cmd | CMD_ASE | CMD_RUN);
     uint32_t t0 = timer_ticks();
-    while (!(eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) wait_step(t0);
+    uint64_t spin_end = rdtsc() + WAIT_SPIN_CYCLES;
+    while (!(eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) wait_spin(&spin_end);
     int r = ehci_wait_async(e, timeout_ms);
     if (r < 0)
         klog("ehci: async timeout cmd %08x sts %08x qh %08x tok %08x qtd %08x tok %08x",
@@ -306,13 +309,16 @@ static int ehci_run_async(ehci_t *e, int first, int n, int timeout_ms) {
      * transfer can reuse it. Rung with the schedule off, the doorbell stays
      * pending and goes off in the middle of the next transfer instead. */
     e->async_head->next = (uint32_t)phys(e->async_head) | Q_NEXT_QH;
+    __asm__ volatile("" ::: "memory");
     eopw(e, USBCMD, eop(e, USBCMD) | CMD_IAAD);
     t0 = timer_ticks();
-    while (!(eop(e, USBSTS) & STS_IAA) && (int32_t)(timer_ticks() - t0) < 20) wait_step(t0);
+    spin_end = rdtsc() + WAIT_SPIN_CYCLES;
+    while (!(eop(e, USBSTS) & STS_IAA) && (int32_t)(timer_ticks() - t0) < 20) wait_spin(&spin_end);
     eopw(e, USBSTS, STS_IAA);
     eopw(e, USBCMD, eop(e, USBCMD) & ~(CMD_ASE | CMD_IAAD));
     t0 = timer_ticks();
-    while ((eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) wait_step(t0);
+    spin_end = rdtsc() + WAIT_SPIN_CYCLES;
+    while ((eop(e, USBSTS) & STS_ASS) && (int32_t)(timer_ticks() - t0) < 20) wait_spin(&spin_end);
     e->xfer->next = 1;
     e->async_head->next = (uint32_t)phys(e->xfer) | Q_NEXT_QH;
     if (r) return r;

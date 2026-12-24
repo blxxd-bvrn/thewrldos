@@ -679,6 +679,9 @@ void usb_audio_poll(void)
      * and leave the endpoint idle instead of feeding silence forever. */
     if (ua.queued) ua_reap();                        /* collect finished packets */
     if (!audio_usb_active()) return;
+    /* Do not try to refill a stream whose packets are never coming back: the
+     * controller has stopped playing it, so feeding more only churns memory. */
+    if (ua.queued >= UA_PKTS - 8) return;
     ua_feed();
     if (!ua.said && ua.played >= 100) {
         ua.said = true;

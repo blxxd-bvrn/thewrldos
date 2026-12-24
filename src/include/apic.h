@@ -8,6 +8,7 @@
 
 bool apic_init_bsp(void);              /* idempotent; returns true when a local APIC is usable */
 void apic_init_ap(void);               /* same mode as the BSP, for one application processor */
+void apic_mask_ioapics(void);          /* mask all IOAPIC redirection entries (kernel uses the 8259) */
 bool apic_available(void);
 bool apic_x2apic(void);
 uint32_t apic_id(void);                /* this processor's hardware APIC ID */

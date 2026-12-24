@@ -1,14 +1,18 @@
 /* Local APIC driver: xAPIC MMIO and x2APIC MSRs.  See apic.h. */
 #include "kernel.h"
 #include "apic.h"
+#include "acpi_tables.h"
 
 #define APIC_REG_ID          0x20
 #define APIC_REG_TPR         0x80
 #define APIC_REG_EOI         0xB0
 #define APIC_REG_SVR         0xF0
+#define APIC_REG_ESR         0x280
 #define APIC_REG_ICR_LOW     0x300
 #define APIC_REG_ICR_HIGH    0x310
 #define APIC_REG_LVT_TIMER   0x320
+#define APIC_REG_LVT_THERMAL 0x330
+#define APIC_REG_LVT_PERF    0x340
 #define APIC_REG_LVT_LINT0   0x350
 #define APIC_REG_LVT_LINT1   0x360
 #define APIC_REG_LVT_ERROR   0x370
@@ -121,9 +125,20 @@ bool apic_init_bsp(void) {
         apic_x2apic_flag = 0;
     }
     apic_present = true;
+    /* Firmware can leave the local APIC timer, thermal/perf monitors or error
+     * interrupt running.  Mask and stop every LVT source before enabling the
+     * APIC, otherwise a physical machine may keep taking interrupts on vectors
+     * the kernel mistakes for IRQ0..15 (a tick storm that QEMU never shows). */
+    apic_reg_write(APIC_REG_LVT_TIMER, 1u << 16);
+    apic_reg_write(APIC_REG_TIMER_INIT, 0);
+    apic_reg_write(APIC_REG_LVT_THERMAL, 1u << 16);
+    apic_reg_write(APIC_REG_LVT_PERF, 1u << 16);
+    apic_reg_write(APIC_REG_LVT_LINT1, 1u << 16);
+    apic_reg_write(APIC_REG_LVT_ERROR, 1u << 16);
+    apic_reg_write(APIC_REG_ESR, 0);
+    apic_reg_write(APIC_REG_EOI, 0);
     apic_reg_write(APIC_REG_SVR, 0x1FF);               /* spurious vector 0xFF, software enable */
     apic_reg_write(APIC_REG_TPR, 0);                   /* accept all priorities */
-    apic_reg_write(APIC_REG_LVT_ERROR, 1u << 16);      /* masked: no APIC error interrupt */
     /* Route the legacy 8259 PIC through LINT0 (ExtINT) and leave it unmasked:
      * IRQ1 (keyboard), IRQ12 (mouse) and IRQ0 depend on it even when firmware
      * left the pin masked or configured for something else. */
@@ -142,14 +157,19 @@ void apic_init_ap(void) {
         if (!base || base > 0xFFFFFFFFull) base = 0xFEE00000ull;
         wrmsr_(0x1B, (v & ~0xFFFFF000ull & ~(1ull << 10)) | base | (1ull << 11));
     }
-    apic_reg_write(APIC_REG_SVR, 0x1FF);
-    apic_reg_write(APIC_REG_TPR, 0);
-    /* Application processors only take our IPIs: mask the external LINTs and
-     * the APIC error interrupt (the PIC delivers external IRQs to the BSP). */
+    /* Explicitly mask every LVT source and stop the timer on the AP too: an
+     * AP must only wake for SMP_WAKE from the BSP. */
+    apic_reg_write(APIC_REG_LVT_TIMER, 1u << 16);
+    apic_reg_write(APIC_REG_TIMER_INIT, 0);
     apic_reg_write(APIC_REG_LVT_LINT0, 1u << 16);
     apic_reg_write(APIC_REG_LVT_LINT1, 1u << 16);
+    apic_reg_write(APIC_REG_LVT_THERMAL, 1u << 16);
+    apic_reg_write(APIC_REG_LVT_PERF, 1u << 16);
     apic_reg_write(APIC_REG_LVT_ERROR, 1u << 16);
-    apic_reg_write(APIC_REG_LVT_TIMER, 1u << 16);
+    apic_reg_write(APIC_REG_ESR, 0);
+    apic_reg_write(APIC_REG_EOI, 0);
+    apic_reg_write(APIC_REG_SVR, 0x1FF);
+    apic_reg_write(APIC_REG_TPR, 0);
 }
 
 void apic_eoi(void) {
@@ -206,4 +226,28 @@ void apic_timer_set_oneshot_masked(uint32_t vector) {
 void apic_timer_set_periodic(uint32_t vector, uint32_t counts) {
     apic_timer_lvt((1u << 17) | (vector & 0xFFu));
     apic_timer_initial(counts);
+}
+
+/* Mask every IOAPIC redirection entry.  This kernel uses the 8259 PIC through
+ * LINT0 (ExtINT) only; firmware may leave IOAPIC pins unmasked, and a physical
+ * machine can then deliver extra fixed interrupts (for example an old timer
+ * source on vector 0x20) that the kernel would treat as another IRQ0 tick. */
+void apic_mask_ioapics(void) {
+    const acpi_topology_t *topo = acpi_topology();
+    if (!topo) return;
+    for (int i = 0; i < topo->ioapic_count; i++) {
+        uint32_t addr = topo->ioapics[i].addr;
+        if (!addr || addr > 0xFFFFFFFFu - 0x20u) continue;
+        paging_set_uncached((uintptr_t)addr);
+        volatile uint32_t *io = (volatile uint32_t *)(uintptr_t)addr;
+        io[0] = 0x01;                               /* IOREGSEL: IOAPICVER */
+        uint32_t ver = io[4];                       /* IOWIN at +0x10 */
+        uint32_t maxredir = (ver >> 16) & 0xFFu;
+        if (maxredir > 239) maxredir = 239;         /* 24-bit GSI space guard */
+        for (uint32_t pin = 0; pin <= maxredir; pin++) {
+            io[0] = 0x10u + 2u * pin;               /* redirection table low dword */
+            uint32_t lo = io[4];
+            io[4] = lo | (1u << 16);                /* masked */
+        }
+    }
 }

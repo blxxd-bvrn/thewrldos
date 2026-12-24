@@ -482,6 +482,7 @@ static void paint_menubar(canvas_t *c, window_t *w, int dx, int dy) {
     }
 }
 static void paint_window_at(canvas_t *c, window_t *w, int x, int y) {
+    if (!c || !rect_intersect(R(x, y, w->w, w->h), c->clip).w) return;
     if (framed(w)) {
         int hot = cap_hot.w == w ? cap_hot.btn : -1;
         int pressed = (drag.mode == DRAG_CAPBTN && drag.w == w && hot == drag.btn) ? drag.btn : -1;
@@ -675,17 +676,60 @@ bool flip3d_animating(void);
 void flip3d_key(key_event_t *e);
 void flip3d_mouse(int x, int y, int pressed, int wheel);
 bool flip3d_paint(canvas_t *screen);
-/* a repaint of part of the screen: composed with the screen clipped to it (desktop, windows and
- * taskbar each draw only what falls inside), then presented as usual */
-static rect_t dmg;
+/* A repaint of part of the screen: composed with the screen clipped to it (desktop, windows and
+ * taskbar each draw only what falls inside), then presented as usual.  Keep a short list of
+ * disjoint rectangles instead of one bounding box: a taskbar-strip update and a sidebar/clock
+ * update in the same loop used to union into a near-full-screen recomposition. */
+#define MAX_DAMAGE 8
+static rect_t dmg_list[MAX_DAMAGE];
+static int ndamage;
 static bool dmg_on;
+/* Only rectangles with overlapping interiors are merged: edge-adjacent ones
+ * (a full-width taskbar strip above a full-height sidebar column) must stay
+ * separate or their bounding box would be the whole screen. */
+static bool rects_touch(rect_t a, rect_t b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+static rect_t rect_union(rect_t a, rect_t b) {
+    int x0 = MIN(a.x, b.x), y0 = MIN(a.y, b.y);
+    int x1 = MAX(a.x + a.w, b.x + b.w), y1 = MAX(a.y + a.h, b.y + b.h);
+    return R(x0, y0, x1 - x0, y1 - y0);
+}
 void wm_redraw_rect(rect_t r) {
+    r = rect_intersect(r, R(0, 0, SCREEN_W, SCREEN_H));
     if (r.w <= 0 || r.h <= 0) return;
-    if (dmg_on) {
-        int x0 = MIN(dmg.x, r.x), y0 = MIN(dmg.y, r.y);
-        int x1 = MAX(dmg.x + dmg.w, r.x + r.w), y1 = MAX(dmg.y + dmg.h, r.y + r.h);
-        dmg = R(x0, y0, x1 - x0, y1 - y0);
-    } else dmg = r;
+    /* Merge every rectangle this one touches, restarting because the union may
+     * grow into another pending rectangle. */
+    for (int i = 0; i < ndamage; ) {
+        if (!rects_touch(dmg_list[i], r)) { i++; continue; }
+        r = rect_union(dmg_list[i], r);
+        dmg_list[i] = dmg_list[--ndamage];
+        i = 0;
+    }
+    if (ndamage < MAX_DAMAGE) {
+        dmg_list[ndamage++] = r;
+    } else {
+        /* List full (many disjoint updates in one frame): fold into the
+         * rectangle with the smallest area increase, then merge any overlap. */
+        int best = 0; uint64_t best_area = ~0ull;
+        for (int i = 0; i < ndamage; i++) {
+            rect_t u = rect_union(dmg_list[i], r);
+            uint64_t area = (uint64_t)u.w * (uint64_t)u.h;
+            if (area < best_area) { best_area = area; best = i; }
+        }
+        dmg_list[best] = rect_union(dmg_list[best], r);
+        for (;;) {
+            bool merged = false;
+            for (int i = 0; i < ndamage && !merged; i++)
+                for (int j = i + 1; j < ndamage; j++)
+                    if (rects_touch(dmg_list[i], dmg_list[j])) {
+                        dmg_list[i] = rect_union(dmg_list[i], dmg_list[j]);
+                        dmg_list[j] = dmg_list[--ndamage];
+                        merged = true; break;
+                    }
+            if (!merged) break;
+        }
+    }
     dmg_on = true;
 }
 static void compose_clipped(const rect_t *clip);
@@ -1342,10 +1386,16 @@ void wm_run(void) {
         }
         if (wm_need_redraw || dmg_on) {
             uint64_t t0 = gui_profile ? rdtsc() : 0;
-            bool part = !wm_need_redraw;
-            rect_t r = dmg;
-            dmg_on = false;
-            compose_clipped(part ? &r : NULL);
+            if (wm_need_redraw) {
+                ndamage = 0; dmg_on = false;
+                compose_clipped(NULL);
+            } else {
+                rect_t list[MAX_DAMAGE];
+                int n = ndamage;
+                memcpy(list, dmg_list, (size_t)n * sizeof(rect_t));
+                ndamage = 0; dmg_on = false;
+                for (int i = 0; i < n; i++) compose_clipped(&list[i]);
+            }
             if (gui_profile) { prof_compose_t += rdtsc() - t0; prof_compose_n++; }
         }
         prof_report();

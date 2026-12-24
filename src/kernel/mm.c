@@ -27,7 +27,17 @@ typedef struct block {
 #define MAGIC_FREE 0xF2EEF2EE
 #define MAGIC_USED 0xA110CA7E
 static block_t *heap_first;
-static block_t *heap_rover;
+static block_t *heap_rover;       /* next-fit cursor over the whole heap */
+static block_t *heap_low_rover;   /* next-fit cursor restricted to RAM below 4 GiB */
+#define HEAP_LOW_LIMIT 0x100000000ull
+
+/* Keep every cursor pointing at a live block when blocks are coalesced: if
+ * `old` disappears into `rep`, a cursor aimed at it moves to `rep`. */
+static void rovers_replace(block_t *old, block_t *rep) {
+    if (heap_rover == old) heap_rover = rep;
+    if (heap_low_rover == old) heap_low_rover = rep;
+}
+static void rovers_reset(void) { heap_rover = heap_low_rover = heap_first; }
 
 static void heap_init(uintptr_t start, uintptr_t end) {
     start = (start + 15) & ~(uintptr_t)15;
@@ -36,7 +46,7 @@ static void heap_init(uintptr_t start, uintptr_t end) {
     heap_first->size = end - start;
     heap_first->magic = MAGIC_FREE;
     heap_first->next = heap_first->prev = NULL;
-    heap_rover = heap_first;
+    rovers_reset();
 }
 
 /* Marks [p, p + n) of the heap as one allocated block (memory already in use
@@ -72,47 +82,89 @@ static void *heap_reserve(uintptr_t p, uint64_t n) {
             used->next = t;
         }
         heap_used += need;
-        heap_rover = heap_first;
+        rovers_reset();
         return (void *)(s + HDR);
     }
     return NULL;
 }
 
+/* Next-fit search restricted to blocks whose allocation fits below 4 GiB.
+ * DMA buffers (USB, network, GPU) need 32-bit physical addresses, so low
+ * memory is always tried before high RAM; using a low rover keeps this O(1)
+ * even when the heap spans 127 GiB. */
+static block_t *heap_find_low(uint32_t need) {
+    if (!heap_first) return NULL;
+    block_t *start = heap_low_rover ? heap_low_rover : heap_first;
+    if ((uintptr_t)start >= HEAP_LOW_LIMIT) start = heap_first;
+    if ((uintptr_t)start >= HEAP_LOW_LIMIT) return NULL;
+    block_t *b = start;
+    bool wrapped = false;
+    for (;;) {
+        if (!b || (uintptr_t)b >= HEAP_LOW_LIMIT) {
+            if (wrapped) return NULL;
+            wrapped = true;
+            b = heap_first;
+            if (!b || (uintptr_t)b >= HEAP_LOW_LIMIT || b == start) return NULL;
+            continue;
+        }
+        if (b->magic == MAGIC_FREE && b->size >= need && (uint64_t)(uintptr_t)b + need <= HEAP_LOW_LIMIT) return b;
+        block_t *nx = b->next;
+        if (!nx || (uintptr_t)nx >= HEAP_LOW_LIMIT) {
+            if (wrapped) return NULL;
+            wrapped = true;
+            b = heap_first;
+            if (!b || (uintptr_t)b >= HEAP_LOW_LIMIT || b == start) return NULL;
+            continue;
+        }
+        b = nx;
+        if (wrapped && b == start) return NULL;
+    }
+}
+/* Fallback next-fit over the whole address-ordered list (high RAM, or a large
+ * allocation that has to cross the 4 GiB boundary). */
+static block_t *heap_find_any(uint32_t need) {
+    if (!heap_first) return NULL;
+    block_t *start = heap_rover ? heap_rover : heap_first;
+    block_t *b = start;
+    do {
+        if (b->magic == MAGIC_FREE && b->size >= need) return b;
+        b = b->next ? b->next : heap_first;
+    } while (b != start);
+    return NULL;
+}
+static void *heap_take(block_t *b, uint32_t need) {
+    if (b->size - need >= HDR + 64) {
+        block_t *nb = (block_t *)((uint8_t *)b + need);
+        nb->size = b->size - need; nb->magic = MAGIC_FREE;
+        nb->next = b->next; nb->prev = b;
+        if (b->next) b->next->prev = nb;
+        b->next = nb; b->size = need;
+    }
+    b->magic = MAGIC_USED;
+    heap_used += b->size;
+    block_t *next = b->next ? b->next : heap_first;
+    heap_rover = next;
+    if ((uintptr_t)b < HEAP_LOW_LIMIT) {
+        heap_low_rover = ((uintptr_t)next < HEAP_LOW_LIMIT) ? next : NULL;
+    }
+    task_t *t = task_current(); if (t) t->mem_bytes += b->size;
+    return (uint8_t *)b + HDR;
+}
 void *kmalloc(size_t n) {
     if (!n) n = 1;
     if (n > 0x7FFF0000u) { klog("kmalloc: refusing %u MB", (uint32_t)(n >> 20)); return NULL; }
     uint32_t need = (n + HDR + 15) & ~15u;
     uintptr_t f = irq_save();
-    /* First-fit from the LOW end: DMA buffers (USB, network, GPU) must stay below
-     * 4 GiB for 32-bit-DMA devices, so low memory is used before high RAM. */
-    if (!heap_first) { irq_restore(f); return NULL; }
-    /* On machines whose heap is entirely below 4 GiB, start at the next-fit
-     * rover so large block lists do not rescan from the beginning every time.
-     * When high RAM is part of the heap, keep the low-first scan so 32-bit DMA
-     * buffers still land below 4 GiB. */
-    block_t *start = (heap_end <= 0x100000000ull && heap_rover) ? heap_rover : heap_first;
-    block_t *b = start;
-    do {
-        if (b->magic == MAGIC_FREE && b->size >= need) {
-            if (b->size - need >= HDR + 64) {
-                block_t *nb = (block_t *)((uint8_t *)b + need);
-                nb->size = b->size - need; nb->magic = MAGIC_FREE;
-                nb->next = b->next; nb->prev = b;
-                if (b->next) b->next->prev = nb;
-                b->next = nb; b->size = need;
-            }
-            b->magic = MAGIC_USED;
-            heap_used += b->size;
-            heap_rover = b->next ? b->next : heap_first;
-            task_t *t = task_current(); if (t) t->mem_bytes += b->size;
-            irq_restore(f);
-            return (uint8_t *)b + HDR;
-        }
-        b = b->next ? b->next : heap_first;
-    } while (b != start);
+    block_t *b = heap_find_low(need);
+    if (!b) b = heap_find_any(need);
+    if (!b) {
+        irq_restore(f);
+        klog("kmalloc: out of memory (%u bytes, from %p)", (uint32_t)n, __builtin_return_address(0));
+        return NULL;
+    }
+    void *p = heap_take(b, need);
     irq_restore(f);
-    klog("kmalloc: out of memory (%u bytes, from %p)", (uint32_t)n, __builtin_return_address(0));
-    return NULL;
+    return p;
 }
 void kfree(void *p) {
     if (!p) return;
@@ -124,12 +176,12 @@ void kfree(void *p) {
     task_t *t = task_current(); if (t && t->mem_bytes >= b->size) t->mem_bytes -= b->size;
     if (b->next && b->next->magic == MAGIC_FREE && (uint8_t *)b + b->size == (uint8_t *)b->next) {
         block_t *n = b->next;
-        if (heap_rover == n) heap_rover = b;
+        rovers_replace(n, b);
         b->size += n->size; b->next = n->next; if (n->next) n->next->prev = b;
     }
     if (b->prev && b->prev->magic == MAGIC_FREE && (uint8_t *)b->prev + b->prev->size == (uint8_t *)b) {
         block_t *pv = b->prev;
-        if (heap_rover == b) heap_rover = pv;
+        rovers_replace(b, pv);
         pv->size += b->size; pv->next = b->next; if (b->next) b->next->prev = pv;
     }
     irq_restore(f);
@@ -143,24 +195,11 @@ void *kmalloc_low(size_t n) {
     if (n > 0x7FFF0000u) return NULL;
     uint32_t need = (n + HDR + 15) & ~15u;
     uintptr_t f = irq_save();
-    for (block_t *b = heap_first; b; b = b->next) {
-        if (b->magic != MAGIC_FREE || b->size < need) continue;
-        if ((uintptr_t)b + need > 0x100000000ull) continue;
-        if (b->size - need >= HDR + 64) {
-            block_t *nb = (block_t *)((uint8_t *)b + need);
-            nb->size = b->size - need; nb->magic = MAGIC_FREE;
-            nb->next = b->next; nb->prev = b;
-            if (b->next) b->next->prev = nb;
-            b->next = nb; b->size = need;
-        }
-        b->magic = MAGIC_USED;
-        heap_used += b->size;
-        task_t *t = task_current(); if (t) t->mem_bytes += b->size;
-        irq_restore(f);
-        return (uint8_t *)b + HDR;
-    }
+    block_t *b = heap_find_low(need);
+    if (!b) { irq_restore(f); return NULL; }
+    void *p = heap_take(b, need);
     irq_restore(f);
-    return NULL;
+    return p;
 }
 void *krealloc(void *p, size_t n) {
     if (!p) return kmalloc(n);
@@ -448,7 +487,7 @@ void mm_initrd_consumed(const uint8_t *upto) {
     heap_used -= k;
     if (b->prev && b->prev->magic == MAGIC_FREE && (uint8_t *)b->prev + b->prev->size == (uint8_t *)b) {
         block_t *pv = b->prev;
-        if (heap_rover == b) heap_rover = pv;
+        rovers_replace(b, pv);
         pv->size += b->size; pv->next = nb; nb->prev = pv;
     }
     initrd_data += k; initrd_size -= k;
@@ -537,7 +576,7 @@ static void heap_init_regions(uintptr_t lowest, uint64_t top, uintptr_t mod_star
         } else { rs[merged] = rs[i]; re[merged] = re[i]; merged++; }
     }
     heap_start = lowest; heap_end = top; heap_total = 0;
-    heap_first = heap_rover = NULL;
+    heap_first = heap_rover = heap_low_rover = NULL;
     block_t *last = NULL;
     for (int i = 0; i < merged; i++) {
         uint64_t s = rs[i], en = re[i];
@@ -551,7 +590,7 @@ static void heap_init_regions(uintptr_t lowest, uint64_t top, uintptr_t mod_star
         }
         if (s < en) heap_emit_region(&last, s, en, mod_start, mod_end);
     }
-    heap_rover = heap_first;
+    rovers_reset();
     if (!heap_first) heap_start = heap_end = lowest;
 }
 
@@ -577,7 +616,7 @@ static void heap_reinsert_source(uintptr_t start, uintptr_t end, uintptr_t lowes
     if (next && (uintptr_t)b + b->size == (uintptr_t)next) {
         b->size += next->size; b->next = next->next; if (b->next) b->next->prev = b;
     }
-    heap_rover = heap_first;
+    rovers_reset();
 }
 
 void mm_init(void) {

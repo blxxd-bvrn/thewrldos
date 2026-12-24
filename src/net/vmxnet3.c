@@ -112,7 +112,7 @@ static bool vx_send(const void *frame, uint32_t len) {
     if (len > BUFSZ) return false;
     tx_reap();
     uint32_t t0 = timer_ticks();
-    while (tx_inflight >= NTX - 1) { tx_reap(); if (timer_ticks() - t0 > 50) return false; }
+    while (tx_inflight >= NTX - 1) { tx_reap(); if (timer_ticks() - t0 > 10) return false; }
     vdesc_t *d = &txr[tx_next];
     memcpy(txbuf + tx_next * BUFSZ, frame, len);
     if (len < 60) { memset(txbuf + tx_next * BUFSZ + len, 0, 60 - len); len = 60; }

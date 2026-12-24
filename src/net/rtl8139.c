@@ -30,7 +30,7 @@ static bool rt_send(const void *frame, uint32_t len) {
     if (len > TXBUF) return false;
     uint16_t tsd = TSD0 + tx_cur * 4;
     uint32_t t0 = timer_ticks();
-    while (!(inl(io + tsd) & (1u << 13)) && timer_ticks() - t0 < 50) {}      /* OWN: the chip is done with this slot */
+    while (!(inl(io + tsd) & (1u << 13)) && timer_ticks() - t0 < 10) {}      /* OWN: the chip is done with this slot */
     memcpy(txbuf + tx_cur * TXBUF, frame, len);
     if (len < 60) { memset(txbuf + tx_cur * TXBUF + len, 0, 60 - len); len = 60; }
     outl(io + TSAD0 + tx_cur * 4, (uint32_t)dma_addr(txbuf + tx_cur * TXBUF));

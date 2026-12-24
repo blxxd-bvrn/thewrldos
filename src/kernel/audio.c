@@ -102,7 +102,10 @@ static uint32_t corb_cmd(uint32_t c, bool *ok) {
             rirb_rp = (rirb_rp + 1) & 0xFF;
             uint64_t e = rirb[rirb_rp];
             R8(0x5D) = 0x05;                                   /* ack RIRB status so the controller keeps going */
-            if ((e >> 32) & 0x10) { i = 0; continue; }         /* unsolicited response: not ours */
+            /* Unsolicited response: not ours. Keep draining, but do not reset
+             * the timeout: a codec flooding unsolicited responses (real
+             * hardware jack/HDMI events) must not spin hda_init forever. */
+            if ((e >> 32) & 0x10) continue;
             *ok = true;
             return (uint32_t)e;
         }
@@ -512,6 +515,9 @@ static bool hda_init(pci_dev_t *p) {
     hda = (volatile uint8_t *)(uintptr_t)bar;
     hda_diag[0] = 0; hda_dead = false; use_immediate = false; hda_npins = 0; hda_digital = false; hda_probe_digital = false;
     diag("controller %04x:%04x\n", p->vendor, p->device);
+    /* Make sure the controller cannot raise an interrupt while we probe it
+     * (firmware may have left INTCTL enabled; INTx is disabled by pci_enable). */
+    R32(0x20) = 0; R8(0x5D) = 0x05;
     /* controller reset */
     R8(0x4C) = 0; R8(0x5C) = 0;                              /* stop the rings before resetting */
     R32(0x08) &= ~1u;
@@ -639,6 +645,7 @@ static bool hda_init(pci_dev_t *p) {
 static int pos_src = -1;                  /* 0 LPIB, 1 position buffer, -1 none (timer estimate) */
 static uint32_t last_lp = ~0u, last_pb = ~0u, lp_tick, pb_tick;
 static int hda_position(void) {
+    if (!hda || !sd) return -1;
     uint32_t cbl = NBUF * HBUF, now = timer_ticks();
     uint32_t lp = R32(sd + 0x04), pb = posbuf ? posbuf[sd_index * 2] : ~0u;
     if (lp != last_lp) { last_lp = lp; lp_tick = now; }
@@ -1154,7 +1161,9 @@ static bool vsnd_init(pci_dev_t *p) {
 }
 /* hand back played periods, and keep LEAD periods queued */
 static void vsnd_refill(void) {
-    while (*(volatile uint16_t *)(vs_tx.used + 2) != vs_tx.last_used) {
+    /* The used index is 16-bit and device-controlled: bound the drain so a
+     * bogus/jumping used index cannot stall the timer IRQ for 65k steps. */
+    for (int n = 0; n < VS_SLOTS * 2 && *(volatile uint16_t *)(vs_tx.used + 2) != vs_tx.last_used; n++) {
         uint32_t id = *(volatile uint32_t *)(vs_tx.used + 4 + 8 * (vs_tx.last_used % vs_tx.size));
         vs_tx.last_used++; vs_done++;
         int b = (int)((id / 3) % VS_SLOTS);
@@ -1317,6 +1326,7 @@ static void fill_buf(int b) {
 static void refill(void) {
     if (dev == DEV_VIRTIO) { audio_refill_wake = false; vsnd_refill(); return; }   /* paced by the device handing periods back */
     int cur = cur_position();
+    if (cur >= NBUF) cur = -1;                        /* out-of-range reading: use the time estimate */
     uint32_t now = timer_ticks();
     if (dev == DEV_ES1370 || dev == DEV_ES1371) {
         es_service();                                         /* acknowledge DAC2's end of count */
@@ -1370,7 +1380,10 @@ static void refill(void) {
  * rather than letting it starve the desktop, keyboard and mouse. */
 static uint64_t tsc_per_ms, budget_used, budget_start;
 static void audio_tick(uint32_t t) {
-    if ((t & 3) != 0 || !dev || dev == DEV_USB) return;
+    /* timer_ticks() advances by TIMER_STEP_MS (4 ms at 250 Hz), so every
+     * interrupt is a multiple of 4: (t & 3) was always 0 and ran this at
+     * 250 Hz instead of every fourth tick (62.5 Hz). */
+    if (((t / TIMER_STEP_MS) & 3) != 0 || !dev || dev == DEV_USB || off_reason[0]) return;
     /* Keep refilling long enough to flush the queued sound out of the ring,
      * then leave the card looping over silence until a stream or voice starts.
      * VirtIO sound works the same way: its used ring is drained and refilled
@@ -1827,7 +1840,17 @@ void audio_init(void) {
     eps_build();
     klog("audio: selected output %s (%d Hz)", devname, (int)out_rate);
     next_fill = 0;
-    { uint64_t a = rdtsc(); sleep_ms(20); tsc_per_ms = (rdtsc() - a) / 20; budget_start = rdtsc(); }
+    {   /* Measure TSC per millisecond over the timer's own elapsed time: the
+         * 20 ms sleep can overshoot while boot_io_active (slow framebuffer /
+         * boot animator), which would overestimate tsc_per_ms and make the
+         * IRQ CPU budget check above far too lax. */
+        uint32_t t0 = timer_ticks();
+        uint64_t a = rdtsc();
+        sleep_ms(20);
+        uint32_t dt = timer_ticks() - t0;
+        tsc_per_ms = (rdtsc() - a) / (dt ? dt : 20);
+        budget_start = rdtsc();
+    }
     if (dev != DEV_USB) {
         uint32_t f = irq_save(); refill(); irq_restore(f);
     }

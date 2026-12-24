@@ -83,6 +83,50 @@ Intel HDA attached, idle Task Manager shows **~2%** (previously 2–3% with
 35 s idle run). Remaining idle wake sources are the 250 Hz timer, GUI's 16 ms
 input-poll ceiling, usbd's 16 ms idle HID poll, and netd's 20 ms idle poll.
 
+## Bare-metal CPU fixes (not visible in QEMU)
+
+A physical 128 GB x86-64 machine still showed 59–92% idle CPU while QEMU idled at
+0–2%. The audits identified bare-metal-only paths that QEMU did not exercise:
+
+- **USB wait loops and HID fallback.** Hardware waits used `task_yield()` for the
+  first "2 ms" while `timer_ticks()` advances only every 4 ms; when `usbd` was the
+  only runnable task that spun a whole tick. An idle HID device with no interrupt
+  reports ran `GET_REPORT` with a 50 ms timeout every 128 ms, so one stalled device
+  could busy-spin ~40% of the CPU (two devices ~80%). Waits now pause-poll briefly
+  by TSC and then sleep; `GET_REPORT` timeout is 25 ms, only one device may run it
+  per poll, stale reports no longer wake the GUI, and failed xHCI port/hub retries
+  back off instead of retrying every port every second.
+- **Audio tick ran at 250 Hz.** `(t & 3) != 0` was always false because ticks
+  advance by 4 ms, so HDA refilled every timer interrupt instead of every fourth.
+  It now checks `((t / TIMER_STEP_MS) & 3)`, stops after silence, masks HDA
+  interrupts before probe, bounds CORB/RIRB and VirtIO-sound drains, and measures
+  its TSC CPU budget against real timer ticks.
+- **PS/2 floating bus.** On a board with no i8042 (port 0x64 reads 0xFF),
+  `mouse_init` still marked PS/2 ready and `ps2_service()` looped 256 times in
+  every timer tick (~512 port reads/tick). PS/2 init and polling are now skipped
+  when no controller is present and the service loop is capped.
+- **APIC/IOAPIC firmware leftovers.** Firmware can leave local APIC timer/thermal/
+  performance LVT sources or IOAPIC redirection entries unmasked, injecting extra
+  vectors the kernel mistook for PIC IRQ0–15. All are masked/stopped at boot.
+  The APIC timer fallback now calibrates against PIT channel 2/channel 0, validates
+  the observed IRQ0 rate, and closed-loop checks 250 Hz; SMP APs get dense worker
+  slots so a missing AP cannot leave `smp_run` spinning forever. Spurious
+  IRQ7/IRQ15 EOI ordering is fixed.
+- **Real NIC paths.** e1000 now disables legacy INTx through `pci_enable`, reads
+  ICR to clear latched causes, and uses full DMA addresses (the old 32-bit casts
+  broke on >4 GiB RAM). `netd` fast-polls only after TX (not real-LAN RX
+  broadcasts), `net_rx` drops non-ARP/IPv4 frames before stack work, and event
+  wakeups happen only when a handler actually ran.
+- **High-RAM heap and high-resolution GUI.** `kmalloc` scanned from `heap_first`
+  whenever the heap crossed 4 GiB; it now uses a low-memory next-fit cursor for
+  DMA and a whole-heap rover fallback. GUI damage is a list of disjoint rectangles
+  instead of one bounding box, sidebar/taskbar/desktop painting is clipped, and
+  blur uses fixed-point reciprocal math.
+- **Win32/Linux layers ruled out.** An idle desktop has 7 baseline tasks (no Win32
+  `.exe`, Winsock poller, DirectSound mixer or Linux thread); neither subsystem
+  registers a timer hook or background task, so they cannot explain the 59–92%
+  idle reading.
+
 ## Swap and page reclaim (64-bit Linux layer)
 
 The Linux address-space layer (`rust/src/kernel/lx/mem.rs`) now reclaims private pages under

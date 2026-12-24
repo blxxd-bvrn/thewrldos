@@ -559,6 +559,13 @@ pub unsafe extern "C" fn ip_to_str(ip: u32, buf: *mut c_char) { put_fmt(buf, 16,
 #[no_mangle]
 pub unsafe extern "C" fn net_rx(frame: *const u8, len: u32) {
     let f = in_slice(frame, len);
+    /* The stack only handles ARP and IPv4. Real LANs carry IPv6, VLAN, LLDP
+     * and other multicast traffic continuously; ignore those before touching
+     * the stack or waking waiters so background broadcast traffic does not
+     * turn into per-packet work. */
+    if f.len() < 14 { return; }
+    let ethertype = u16::from_be_bytes([f[12], f[13]]);
+    if ethertype != 0x0800 && ethertype != 0x0806 { return; }
     let fw = FwConfig { enabled: fw_enabled != 0, block_tcp: fw_block_tcp != 0, block_udp: fw_block_udp != 0 };
     let r = with_stack(|st, io| st.rx(io, f, fw));
     fw_blocked = fw_blocked.wrapping_add(r.blocked);
@@ -567,7 +574,7 @@ pub unsafe extern "C" fn net_rx(frame: *const u8, len: u32) {
         (d.f)(d.src, d.sport, f.as_ptr().add(d.off), d.len as u32, d.ctx as *mut c_void);
     }
     #[cfg(target_arch = "x86_64")]
-    lx::wake_events();
+    if r.touched || r.delivery.is_some() || r.blocked != 0 { lx::wake_events(); }
 }
 
 /// Network Connections: the adapter switched off by the user, a fixed address in place of DHCP
@@ -606,14 +613,12 @@ extern "C" fn net_loop(_arg: *mut c_void) {
     let mut was_up = false;
     let mut last_conns = 0usize;
     let mut next_tick = 0u32;
-    let mut last_rx = 0u32;
     let mut last_tx = 0u32;
     let mut busy_until = 0u32;
     let mut dhcp_was_pending = false;
     let mut dhcp_since = 0u32;
     loop {
         let mut changed = false;
-        let pre_rx = nif().rx_packets;
         let pre_tx = nif().tx_packets;
         unsafe {
             let disabled = NET_DISABLED;
@@ -643,11 +648,15 @@ extern "C" fn net_loop(_arg: *mut c_void) {
                 (bound, pending, conns, ticked)
             });
             if ticked { next_tick = now().wrapping_add(TICK_MS); }
-            let (rx, tx) = (nif().rx_packets, nif().tx_packets);
-            if rx != pre_rx || tx != pre_tx || rx != last_rx || tx != last_tx {
+            /* Only our own transmissions (replies, ACKs, requests) mean a real
+             * conversation is in progress. Incoming LAN broadcast/multicast
+             * traffic is not traffic for us: letting it hold the 2 ms cadence
+             * kept netd at 500 Hz forever on a real network. */
+            let tx = nif().tx_packets;
+            if tx != pre_tx || tx != last_tx {
                 busy_until = now().wrapping_add(BUSY_HOLD_MS);
             }
-            last_rx = rx; last_tx = tx;
+            last_tx = tx;
             if dhcp_pending && !dhcp_was_pending { dhcp_since = tnow; }
             dhcp_was_pending = dhcp_pending;
             if bound {

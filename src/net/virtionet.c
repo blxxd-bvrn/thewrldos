@@ -30,14 +30,18 @@ static void post_rx(uint16_t slot) {
 
 /* reclaim transmit chains the device has finished with */
 static void tx_reap(void) {
-    while (*(volatile uint16_t *)(txq.used + 2) != txq.last_used) { txq.last_used++; if (tx_inflight) tx_inflight--; }
+    /* Bound by the ring size: a corrupt/jumping used index must not stall us. */
+    for (int n = 0; n < txq.size && *(volatile uint16_t *)(txq.used + 2) != txq.last_used; n++) {
+        txq.last_used++;
+        if (tx_inflight) tx_inflight--;
+    }
 }
 
 static bool vn_send(const void *frame, uint32_t len) {
     if (len > BUFSZ) return false;
     tx_reap();
     uint32_t t0 = timer_ticks();
-    while (tx_inflight >= NTX) { tx_reap(); if (timer_ticks() - t0 > 50) return false; }
+    while (tx_inflight >= NTX) { tx_reap(); if (timer_ticks() - t0 > 10) return false; }
     uint16_t slot = tx_next; tx_next = (tx_next + 1) % NTX;
     memset(txhdr + slot * 16, 0, 16);
     memcpy(txbuf + slot * BUFSZ, frame, len);

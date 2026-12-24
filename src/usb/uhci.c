@@ -124,22 +124,24 @@ static bool uhci_chain_done(uhci_t *u, int base, int ntds)
 static int uhci_run(uhci_t *u, int base, int ntds, int timeout_ms)
 {
     u->qh->element = (uint32_t)(uintptr_t)&u->tds[base];
+    __asm__ volatile("" ::: "memory");                  /* TD chain visible before the QH element */
     uint32_t t0 = timer_ticks();
+    uint64_t spin_end = rdtsc() + 1000000ull;
     bool done = false;
     for (;;) {
         if (uhci_chain_done(u, base, ntds)) { done = true; break; }
         if ((int32_t)(timer_ticks() - t0) >= timeout_ms) break;
         /* the frame list does the work, not us */
-        if ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+        if (rdtsc() < spin_end) __asm__ volatile("pause" ::: "memory");
         else task_sleep(1);
     }
     u->qh->element = 1;
+    __asm__ volatile("" ::: "memory");
     if (!done) {
         /* The controller may have been in the middle of the transfer when it
          * was taken away: the device was answered, so the answer must not be
          * thrown away. Give that frame time to finish and look once more. */
-        t0 = timer_ticks();
-        while ((int32_t)(timer_ticks() - t0) < 2) task_yield();
+        task_sleep(1);
         done = uhci_chain_done(u, base, ntds);
     }
     uwreg16(u, UHCI_STS, STS_MASK);

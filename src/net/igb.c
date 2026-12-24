@@ -69,7 +69,7 @@ static bool igb_send(const void *frame, uint32_t len) {
     if (len > BUFSZ) return false;
     txd_t *d = &tx[tx_cur];
     uint32_t t0 = timer_ticks();
-    while (d->cmd_type_len && !(*(volatile uint32_t *)&d->olinfo & 1) && timer_ticks() - t0 < 50) {}
+    while (d->cmd_type_len && !(*(volatile uint32_t *)&d->olinfo & 1) && timer_ticks() - t0 < 10) {}
     memcpy(txbuf + tx_cur * BUFSZ, frame, len);
     if (len < 60) { memset(txbuf + tx_cur * BUFSZ + len, 0, 60 - len); len = 60; }
     d->addr = dma_addr(txbuf + tx_cur * BUFSZ);
@@ -94,6 +94,7 @@ static void igb_poll(void) {
         wr(RDT0, rx_cur);
         rx_cur = (rx_cur + 1) % NRX;
     }
+    (void)rd(ICR);                                        /* clear any latched interrupt cause */
 }
 
 static bool igb_link(void) { return (rd(STATUS) & 2) != 0; }

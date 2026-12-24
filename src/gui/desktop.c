@@ -471,6 +471,7 @@ static uint32_t side_bg_at(int y, int h) {
 /* the welcome picture: full-bleed photo fading into the panel, not cut to the
  * account-picture rounded box used elsewhere */
 static void draw_avatar_banner(canvas_t *c, int id, int x, int y, int w, int h, uint32_t fade) {
+    if (!rect_intersect(R(x, y, w, h), c->clip).w) return;
     canvas_t *a = avatar_thumb(id);
     if (!a) { fill_rect(c, x, y, w, h, fade); return; }
     int side = AVATAR_CACHE;
@@ -691,6 +692,26 @@ static int side_x(void);
 static int tb_y(void);
 /* during a drag only the sidebar column changes: repaint just that */
 static void side_redraw(void) { wm_redraw_rect(R(side_x(), 0, SIDE_W, tb_y())); }
+static void side_order_load(void);
+static int side_body_h(int t);
+/* A single tile's clock/usage/media change needs only that strip, not the
+ * whole sidebar column (whose glass blur is expensive at high resolutions). */
+static rect_t side_tile_rect(int want) {
+    int by = 6 + SIDE_HDR + 8;
+    side_order_load();
+    for (int k = 0; k < ST_N; k++) {
+        int t = side_order[k];
+        if (!side_tile_visible(t)) continue;
+        int th = SIDE_TILE_HEAD + side_body_h(t) + 2;
+        if (t == want) return R(side_x(), by - 2, SIDE_W, th + SIDE_TILE_GAP + 4);
+        by += th + SIDE_TILE_GAP;
+    }
+    return R(side_x(), 0, SIDE_W, tb_y());
+}
+static void side_redraw_tile(int t) {
+    if (!side_progress) return;
+    wm_redraw_rect(side_tile_rect(t));
+}
 static void side_order_load(void) {
     static bool done;
     if (done) return;
@@ -932,6 +953,7 @@ static void side_paint_tiles(canvas_t *c, int ix, int iw, int by, int h, uint32_
         if (side_ty[t] < 0 || !side_drag.settling) side_ty[t] = by;
         else if (side_ty[t] != by) { int d = by - side_ty[t]; side_ty[t] += d / 3 ? d / 3 : d; side_redraw(); }
         int ty = side_ty[t];
+        if (!rect_intersect(R(ix, ty, iw, tileh), c->clip).w) { by += tileh + SIDE_TILE_GAP; continue; }
         if (!side_under) side_under = canvas_new(iw + 2, SIDE_TILE_HEAD + side_body_h(ST_SEARCH) + 5);
         if (side_alpha[t] < 255) blit(side_under, 0, 0, c, ix, ty, iw + 2, tileh + 2);
         if (side_alpha[t] < 255) side_paint_tile(c, t, ix, ty, iw);
@@ -972,11 +994,19 @@ static void side_paint_tiles(canvas_t *c, int ix, int iw, int by, int h, uint32_
 static void paint_sidebar(canvas_t *c) {
     if (!side_progress) return;
     int h = tb_y(), x = side_x();
+    /* A partial repaint of a window elsewhere on the desktop must not rebuild
+     * the whole sidebar (and its glass blur) only to discard it. */
+    rect_t vis = rect_intersect(R(x, 0, SIDE_W, h), c->clip);
+    if (!vis.w || !vis.h) return;
     if (!side_canvas) side_canvas = canvas_new(SIDE_W, h);
     else canvas_resize(side_canvas, SIDE_W, h);
-    gfx_clear(side_canvas, T.face);
+    /* The full backdrop is needed around `vis` for the glass blur, but only
+     * the damaged strip has to be painted and copied back. */
     blit(side_canvas, 0, 0, c, x, 0, SIDE_W, h);
+    rect_t old = side_canvas->clip;
+    canvas_set_clip(side_canvas, R(vis.x - x, vis.y, vis.w, vis.h));
     paint_sidebar_panel(side_canvas);
+    side_canvas->clip = old;
     blit(c, x, 0, side_canvas, 0, 0, SIDE_W, h);
 }
 static int side_hit(int x, int y) {
@@ -1031,7 +1061,7 @@ static void side_sample(void) {
     int ram = mm_total() ? (int)((uint64_t)mm_used() * 100 / mm_total()) : 0;
     side_ram = CLAMP(ram, 0, 100);
     if (sidebar_open && side_progress && side_tile_visible(ST_USAGE) &&
-        (side_cpu != old_cpu || side_ram != old_ram)) side_redraw();
+        (side_cpu != old_cpu || side_ram != old_ram)) side_redraw_tile(ST_USAGE);
     /* The media tile only changes when playback state or the track name does. */
     bool playing = mediaplayer_is_playing();
     const char *tr = mediaplayer_current_track();
@@ -1040,7 +1070,7 @@ static void side_sample(void) {
     if (!side_media_seen || playing != side_media_playing || strcmp(cur, side_media_track)) {
         bool changed = side_media_seen && (playing != side_media_playing || strcmp(cur, side_media_track));
         side_media_seen = true; side_media_playing = playing; strlcpy(side_media_track, cur, sizeof side_media_track);
-        if (changed && sidebar_open && side_progress && side_tile_visible(ST_MEDIA)) side_redraw();
+        if (changed && sidebar_open && side_progress && side_tile_visible(ST_MEDIA)) side_redraw_tile(ST_MEDIA);
     }
 }
 
@@ -1146,6 +1176,7 @@ static bool dpos_place(int x, int y, const char *paths) {
 static void paint_dicons(canvas_t *c) {
     for (int i = 0; i < ndicons; i++) {
         rect_t r = dicon_rect(i);
+        if (!rect_intersect(r, c->clip).w) continue;
         dicon_t *d = &dicons[i];
         bool sel = i == dsel;
         int ix = r.x + (r.w - 32) / 2, iy = r.y + 2;
@@ -1509,6 +1540,9 @@ static void paint_start_button(canvas_t *c, bool hot, bool down) {
 }
 void taskbar_paint(canvas_t *c) {
     int y = tb_y(), h = T.taskbar_h;
+    /* Partial window repaints do not touch the taskbar: skip its gradients,
+     * glass blur and RTC clock read entirely. */
+    if (!rect_intersect(R(0, y, SCREEN_W, h), c->clip).w) return;
     bool aero = T.renderer == RENDER_AERO, plex = T.renderer == RENDER_PLEX, metro = T.renderer == RENDER_METRO;
     bool silverx = T.renderer == RENDER_SILVERX;
     if (metro) {
@@ -1705,6 +1739,7 @@ static rect_t balloon_rect(void) {
 static void paint_balloon(canvas_t *c) {
     if (!balloon_until || (int32_t)(timer_ticks() - balloon_until) > 0) return;
     rect_t r = balloon_rect();
+    if (!rect_intersect(R(r.x, r.y, r.w + 4, r.h + 16), c->clip).w) return;
     uint32_t bg = dark_mode ? T.face : HEX(0xFFFFE1), fg = dark_mode ? T.text : BLACK, bd = dark_mode ? T.menu_border : BLACK;
     blend_rect(c, r.x + 3, r.y + 3, r.w, r.h, BLACK, 40);
     fill_round_rect(c, r.x, r.y, r.w, r.h, 8, bd);
@@ -2263,6 +2298,7 @@ static void paint_startmenu(canvas_t *c) {
     rect_t old = canvas_push_clip(c, R(0, 0, SCREEN_W, tb_y()));
     rect_t m = sm_rect();
     rect_t visible = rect_intersect(R(m.x, m.y, m.w + 3, m.h), c->clip);
+    if (visible.w <= 0 || visible.h <= 0) { c->clip = old; return; }
     bool fade = wm_animations && startmenu_animation == MENU_ANIM_FADE && sm_progress < 255 && visible.w > 0 && visible.h > 0;
     if (fade) {
         if (!sm_under) sm_under = canvas_new(visible.w, visible.h);
@@ -2709,7 +2745,7 @@ void shell_tick(void) {
         static int last_side_sec = -1;
         if (rt.second != last_side_sec) {
             last_side_sec = rt.second;
-            if (sidebar_open && side_progress && side_tile_visible(ST_CLOCK)) side_redraw();
+            if (sidebar_open && side_progress && side_tile_visible(ST_CLOCK)) side_redraw_tile(ST_CLOCK);
         }
     }
     { extern void sched_tick(void); sched_tick(); }          /* the Task Scheduler's due tasks */

@@ -56,10 +56,10 @@ static uint16_t eeprom_read(uint8_t a) {
 static bool e1000_send(const void *frame, uint32_t len) {
     if (len > BUFSZ) return false;
     txd_t *d = &tx[tx_cur];
-    { uint32_t t0 = timer_ticks(); while (d->cmd && !(*(volatile uint8_t *)&d->status & 1) && timer_ticks() - t0 < 50) {} }   /* wait for this slot to be free */
+    { uint32_t t0 = timer_ticks(); while (d->cmd && !(*(volatile uint8_t *)&d->status & 1) && timer_ticks() - t0 < 10) {} }   /* wait briefly for this slot to be free */
     memcpy(txbuf + tx_cur * BUFSZ, frame, len);
     if (len < 60) { memset(txbuf + tx_cur * BUFSZ + len, 0, 60 - len); len = 60; }
-    d->addr = (uint32_t)(uintptr_t)(txbuf + tx_cur * BUFSZ);
+    d->addr = dma_addr(txbuf + tx_cur * BUFSZ);
     d->len = len; d->cso = 0; d->css = 0; d->special = 0;
     d->status = 0;
     d->cmd = 0x0B;                         /* EOP | IFCS | RS */
@@ -70,13 +70,19 @@ static bool e1000_send(const void *frame, uint32_t len) {
 static void e1000_poll(void) {
     for (int n = 0; n < NRX; n++) {
         rxd_t *d = &rx[rx_cur];
-        if (!(d->status & 1)) break;
-        if ((d->status & 2) && !d->errors && d->len) net_rx(rxbuf + rx_cur * BUFSZ, d->len);
+        uint8_t st = *(volatile uint8_t *)&d->status;
+        if (!(st & 1)) break;
+        if ((st & 2) && !d->errors && d->len && d->len <= BUFSZ) net_rx(rxbuf + rx_cur * BUFSZ, d->len);
         else netif.rx_dropped++;
-        d->status = 0;
+        *(volatile uint8_t *)&d->status = 0;
+        __asm__ volatile("" ::: "memory");
         wr(REG_RDT, rx_cur);
         rx_cur = (rx_cur + 1) % NRX;
     }
+    /* Reading ICR acknowledges/clears any latched cause (link change, RX/TX
+     * events left over from before IMC was masked) so real hardware cannot
+     * keep an interrupt line pending even if firmware enabled MSI/INTx. */
+    (void)rd(REG_ICR);
 }
 static bool e1000_link(void) { return (rd(REG_STATUS) & 2) != 0; }
 
@@ -112,8 +118,7 @@ bool e1000_probe(nic_ops_t *ops) {
         pci_dev_t *p = &devs[i];
         uint32_t bar0 = pci_cfg_read(p->bus, p->dev, p->fn, 0x10);
         if (bar0 & 1) { klog("e1000: BAR0 is I/O space, unsupported"); continue; }
-        uint32_t cmd = pci_cfg_read(p->bus, p->dev, p->fn, 0x04);
-        pci_cfg_write(p->bus, p->dev, p->fn, 0x04, (cmd & 0xFFFF) | 0x06);     /* memory space + bus master */
+        pci_enable(p, false, true);      /* memory space + bus master, legacy INTx off (polled) */
         uint32_t base = bar0 & ~0xFu;
         paging_set_uncached(base);
         mmio = (volatile uint8_t *)(uintptr_t)base;
@@ -139,14 +144,16 @@ bool e1000_probe(nic_ops_t *ops) {
         /* receive ring */
         rx = kmalloc_aligned(sizeof(rxd_t) * NRX, 128); memset(rx, 0, sizeof(rxd_t) * NRX);
         rxbuf = kmalloc_aligned(NRX * BUFSZ, 16);
-        for (int k = 0; k < NRX; k++) rx[k].addr = (uint32_t)(uintptr_t)(rxbuf + k * BUFSZ);
-        wr(REG_RDBAL, (uint32_t)(uintptr_t)rx); wr(REG_RDBAH, 0); wr(REG_RDLEN, sizeof(rxd_t) * NRX);
+        if (!rx || !rxbuf) { klog("e1000: out of memory for RX ring"); return false; }
+        for (int k = 0; k < NRX; k++) rx[k].addr = dma_addr(rxbuf + k * BUFSZ);
+        wr(REG_RDBAL, (uint32_t)dma_addr(rx)); wr(REG_RDBAH, (uint32_t)(dma_addr(rx) >> 32)); wr(REG_RDLEN, sizeof(rxd_t) * NRX);
         wr(REG_RDH, 0); wr(REG_RDT, NRX - 1); rx_cur = 0;
         wr(REG_RCTL, (1 << 1) | (1 << 15) | (1 << 26));        /* EN, BAM (broadcast), SECRC; 2048-byte buffers */
         /* transmit ring */
         tx = kmalloc_aligned(sizeof(txd_t) * NTX, 128); memset(tx, 0, sizeof(txd_t) * NTX);
         txbuf = kmalloc_aligned(NTX * BUFSZ, 16);
-        wr(REG_TDBAL, (uint32_t)(uintptr_t)tx); wr(REG_TDBAH, 0); wr(REG_TDLEN, sizeof(txd_t) * NTX);
+        if (!tx || !txbuf) { klog("e1000: out of memory for TX ring"); return false; }
+        wr(REG_TDBAL, (uint32_t)dma_addr(tx)); wr(REG_TDBAH, (uint32_t)(dma_addr(tx) >> 32)); wr(REG_TDLEN, sizeof(txd_t) * NTX);
         wr(REG_TDH, 0); wr(REG_TDT, 0); tx_cur = 0;
         wr(REG_TCTL, (1 << 1) | (1 << 3) | (0x0F << 4) | (0x40 << 12));   /* EN, PSP, CT, COLD */
         wr(REG_TIPG, 0x0060200A);

@@ -135,6 +135,8 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     task_init();
     timer_init();
     apic_init_bsp();                                 /* select xAPIC/x2APIC before interrupts and timer_check */
+    acpi_init();                                     /* parse MADT/SRAT early; no interrupts needed */
+    apic_mask_ioapics();                             /* firmware may leave IOAPIC routes unmasked */
     sti();
     timer_check();
     klog("%s %s %s (build %s) starting", OS_NAME, OS_EDITION, OS_VERSION, OS_BUILD);
@@ -165,7 +167,6 @@ void kmain(uint32_t magic, uint32_t mbaddr) {
     usb_init();
     char vendor[16], brand[52]; cpu_get_info(vendor, brand);
     klog("cpu: %s (%s)", brand, vendor);
-    acpi_init();
     { extern void smp_init(void); smp_init(); }     /* the other processors, as 3D workers */
     video_init();
     if (gpuval_requested()) gpuval_log_report();

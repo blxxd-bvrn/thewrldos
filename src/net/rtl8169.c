@@ -59,7 +59,7 @@ static bool re_send(const void *frame, uint32_t len) {
     if (len > BUFSZ) return false;
     rdesc_t *d = &tx[tx_cur];
     uint32_t t0 = timer_ticks();
-    while ((*(volatile uint32_t *)&d->opts1 & OWN) && timer_ticks() - t0 < 50) {}
+    while ((*(volatile uint32_t *)&d->opts1 & OWN) && timer_ticks() - t0 < 10) {}
     if (*(volatile uint32_t *)&d->opts1 & OWN) return false;
     memcpy(txbuf + tx_cur * BUFSZ, frame, len);
     if (len < 60) { memset(txbuf + tx_cur * BUFSZ + len, 0, 60 - len); len = 60; }

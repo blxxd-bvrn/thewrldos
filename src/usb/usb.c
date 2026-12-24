@@ -480,19 +480,27 @@ static void hid_report(usb_dev_t *d, const uint8_t *rep, int n, bool stale)
     }
     if (!mouse) return;
     if (stale) dx = dy = wheel = 0;
-    if ((btn & 7) && !(d->last_btn & 7)) d->btn_presses++;
-    d->last_btn = (uint8_t)(btn & 7);
-    if (dx || dy || (btn & 7) || wheel) {
+    btn &= 7;
+    int prev_btn = d->last_btn & 7;
+    if (btn && !prev_btn) d->btn_presses++;
+    d->last_btn = (uint8_t)btn;
+    /* A GET_REPORT fallback can answer with the same idle report over and
+     * over. Do not push a no-op into the PS/2 mouse queue: mouse_inject()
+     * marks the pointer changed unconditionally, which woke the GUI task on
+     * every stale report for a machine with a mouse sitting still. */
+    bool changed = dx || dy || wheel || btn != prev_btn;
+    if (changed) {
         hid_touch();
         char ev[52];
         snprintf(ev, sizeof ev, "%us mouse@%d.%d b%x %d,%d%s", (unsigned)(timer_ticks() / 1000),
-                 d->addr, d->iface, btn & 7, dx, dy, wheel ? " w" : "");
+                 d->addr, d->iface, btn, dx, dy, wheel ? " w" : "");
         note_event(ev);
         d->acted = true;
     }
+    if (!changed) return;
     /* HID counts Y downwards and the wheel away from the user; the mouse code
      * takes PS/2 packets, which count both the other way. */
-    mouse_inject(dx, -dy, btn & 7, -CLAMP(wheel, -8, 8));
+    mouse_inject(dx, -dy, btn, -CLAMP(wheel, -8, 8));
 }
 
 /* One report from an endpoint that more than one interface named. Every such
@@ -1231,13 +1239,17 @@ static void usb_rescan(void)
         if (!live) continue;
         if ((int32_t)(now - hub->hub_next) < 0) continue;
         hub->hub_next = now + 1000;
+        bool hub_ok = true;
         for (int p = 1; p <= hub->ports && p <= 8; p++) {
             uint8_t st[4];
             if (usb_control_t(hub, 0xA3, 0, 0, (uint16_t)p, st, 4, 200) < 4) {
-                if (++hub->hub_fail >= 2) { hub->hub_next = now + 5000; break; }
-                continue;
+                /* One failed port status read is enough to know the hub is
+                 * not answering now; do not spend 200 ms per remaining port
+                 * (and do not let a later success reset the backoff count). */
+                hub_ok = false;
+                if (++hub->hub_fail >= 2) hub->hub_next = now + 5000;
+                break;
             }
-            hub->hub_fail = 0;
             bool conn = (st[0] & 1) != 0;
             bool used = hub_port_in_use(hub, p);
             if (!conn) hub->port_tries[p - 1] = 0;
@@ -1252,6 +1264,7 @@ static void usb_rescan(void)
                 else hub->port_tries[p - 1]++;            /* no driver, or it did not answer */
             }
         }
+        if (hub_ok) hub->hub_fail = 0;
     }
 }
 
@@ -1269,6 +1282,7 @@ static void usb_rescan(void)
  * flight continuously on an idle device, so keep it at a handful per second. */
 #define HID_KBD_CTL_MS     128
 #define HID_MOUSE_CTL_MS   128
+#define HID_CTL_TIMEOUT_MS  25                  /* short: never hold up other HID devices */
 #define HID_CTL_RETRY_MS   500                  /* after a failure */
 #define HID_CTL_GIVE_UP      8
 
@@ -1295,9 +1309,9 @@ static void hid_control_poll(usb_dev_t *d)
     int id = d->boot ? 0 : d->kind == USB_KIND_MOUSE ? d->fmt.mouse.id : d->fmt.keys.id;
     int want = hid_report_len(d);
     d->ctl_polls++;
-    /* Keep the fallback short: it runs in the same cooperative task as HID
-     * interrupt polling, so a device that never answers must not stall typing. */
-    int c = usb_control_t(d, 0xA1, 1, (uint16_t)(0x0100 | id), (uint16_t)d->iface, rep, want, 50);
+    /* Keep the fallback short: it runs in the same task as HID interrupt
+     * polling, so a device that never answers must not stall typing. */
+    int c = usb_control_t(d, 0xA1, 1, (uint16_t)(0x0100 | id), (uint16_t)d->iface, rep, want, HID_CTL_TIMEOUT_MS);
     if (c <= 0) {
         if (++d->ctl_fail <= 2)
             usb_diag("%s@%d GET_REPORT failed (%d)", d->kind == USB_KIND_KEYBOARD ? "kbd" : "mouse", d->addr, c);
@@ -1325,6 +1339,7 @@ static void hid_control_poll(usb_dev_t *d)
 
 void usb_poll(void)
 {
+    int ctl_budget = 1;                     /* at most one blocking GET_REPORT per poll */
     for (usb_dev_t *d = devices; d; d = d->next) {
         if (d->kind != USB_KIND_KEYBOARD && d->kind != USB_KIND_MOUSE) continue;
         if (d->rep_usage) {
@@ -1371,8 +1386,10 @@ void usb_poll(void)
          * real reports, so only a single-interface device is polled this way. */
         if (d->irq_seen || d->use_control < 0 || d->nhid > 1) continue;
         uint32_t now = timer_ticks();
-        if (!d->ctl_next) d->ctl_next = now + HID_SILENT_MS;
+        if (!d->ctl_next) d->ctl_next = now + HID_SILENT_MS + (uint32_t)((unsigned)d->id * 37u % 128u);
         if ((int32_t)(now - d->ctl_next) < 0) continue;
+        if (ctl_budget <= 0) continue;      /* leave it due for the next poll */
+        ctl_budget--;
         d->ctl_next = now + (d->kind == USB_KIND_MOUSE ? HID_MOUSE_CTL_MS : HID_KBD_CTL_MS);
         hid_control_poll(d);
     }

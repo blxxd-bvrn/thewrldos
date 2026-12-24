@@ -1488,24 +1488,28 @@ void blur_rect(canvas_t *c, int x, int y, int w, int h, int rad) { if (!c) retur
     int ey0 = MAX(0, y0 - rad), ey1 = MIN(c->h, y1 + rad), eh = ey1 - ey0;
     uint32_t *tmp = blur_tmp; int cap = blur_cap;
     if (w * eh > cap) { kfree(tmp); cap = w * eh; tmp = kmalloc(cap * 4); blur_tmp = tmp; blur_cap = cap; }
+    /* Box-average without an integer divide per channel and pixel: the window
+     * width is fixed (2*rad+1), so one fixed-point reciprocal covers both
+     * passes. 255*(2^20) keeps the 32-bit product bounded. */
+    uint32_t avg_mul = (1u << 20) / (uint32_t)(2 * rad + 1);
     /* horizontal pass into tmp (rows ey0..ey1, columns x0..x1) */
     for (int yy = ey0; yy < ey1; yy++) {
         const uint32_t *row = c->px + yy * c->stride;
-        uint32_t r = 0, g = 0, b = 0; int n = 0;
-        for (int k = x0 - rad; k <= x0 + rad; k++) { int kk = CLAMP(k, 0, c->w - 1); uint32_t p = row[kk]; r += C_R(p); g += C_G(p); b += C_B(p); n++; }
+        uint32_t r = 0, g = 0, b = 0;
+        for (int k = x0 - rad; k <= x0 + rad; k++) { int kk = CLAMP(k, 0, c->w - 1); uint32_t p = row[kk]; r += C_R(p); g += C_G(p); b += C_B(p); }
         uint32_t *out = tmp + (yy - ey0) * w;
         for (int xx = x0; xx < x1; xx++) {
-            out[xx - x0] = RGB(r / n, g / n, b / n);
+            out[xx - x0] = RGB((r * avg_mul) >> 20, (g * avg_mul) >> 20, (b * avg_mul) >> 20);
             uint32_t pa = row[CLAMP(xx - rad, 0, c->w - 1)], pb = row[CLAMP(xx + rad + 1, 0, c->w - 1)];
             r += C_R(pb) - C_R(pa); g += C_G(pb) - C_G(pa); b += C_B(pb) - C_B(pa);
         }
     }
     /* vertical pass from tmp back into the canvas */
     for (int xx = 0; xx < w; xx++) {
-        uint32_t r = 0, g = 0, b = 0; int n = 0;
-        for (int k = y0 - rad; k <= y0 + rad; k++) { int kk = CLAMP(k, ey0, ey1 - 1) - ey0; uint32_t p = tmp[kk * w + xx]; r += C_R(p); g += C_G(p); b += C_B(p); n++; }
+        uint32_t r = 0, g = 0, b = 0;
+        for (int k = y0 - rad; k <= y0 + rad; k++) { int kk = CLAMP(k, ey0, ey1 - 1) - ey0; uint32_t p = tmp[kk * w + xx]; r += C_R(p); g += C_G(p); b += C_B(p); }
         for (int yy = y0; yy < y1; yy++) {
-            c->px[yy * c->stride + x0 + xx] = RGB(r / n, g / n, b / n);
+            c->px[yy * c->stride + x0 + xx] = RGB((r * avg_mul) >> 20, (g * avg_mul) >> 20, (b * avg_mul) >> 20);
             uint32_t pa = tmp[(CLAMP(yy - rad, ey0, ey1 - 1) - ey0) * w + xx], pb = tmp[(CLAMP(yy + rad + 1, ey0, ey1 - 1) - ey0) * w + xx];
             r += C_R(pb) - C_R(pa); g += C_G(pb) - C_G(pa); b += C_B(pb) - C_B(pa);
         }

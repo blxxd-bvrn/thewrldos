@@ -177,8 +177,16 @@ void isr_handler(regs_t *r) {
     if (r->int_no >= 32 && r->int_no < 48) {
         int irq = r->int_no - 32;
         if (irq == 7 || irq == 15) { /* spurious? */
-            if (irq == 15) outb(0x20, 0x20);
-            if (!(irq == 7 ? (outb(0x20, 0x0B), inb(0x20) & 0x80) : (outb(0xA0, 0x0B), inb(0xA0) & 0x80))) return;
+            /* Read the in-service register before acknowledging anything: a
+             * spurious IRQ15 still needs the master cascade EOI, while a real
+             * IRQ15 must be EOI'd on the slave first and then the master. */
+            bool in_service;
+            if (irq == 7) { outb(0x20, 0x0B); in_service = (inb(0x20) & 0x80) != 0; }
+            else { outb(0xA0, 0x0B); in_service = (inb(0xA0) & 0x80) != 0; }
+            if (!in_service) {
+                if (irq == 15) outb(0x20, 0x20);     /* master saw the cascade line */
+                return;
+            }
         }
         if (irq_handlers[irq]) irq_handlers[irq](r);
         if (irq == 0) {
@@ -326,8 +334,11 @@ void cpu_enable_avx(void) {
     uint64_t cr4; __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 | (1ull << 18)));
     __asm__ volatile("xsetbv" :: "c"(0), "a"(7), "d"(0));
-    cpuid(0xD, &a, &b, &c, &d);                                    /* the save area for that state */
-    if (b > 1024) { __asm__ volatile("xsetbv" :: "c"(0), "a"(3), "d"(0)); __asm__ volatile("mov %0, %%cr4" :: "r"(cr4)); return; }
+    /* CPUID.0D:0 EBX is the area for *all* supported state (AVX-512/AMX make
+     * it >1024 even though XCR0 only enables x87/SSE/AVX); ECX is the area
+     * for the state actually enabled in XCR0, which is what XSAVE/XRSTOR use. */
+    cpuid(0xD, &a, &b, &c, &d);
+    if (c == 0 || c > 1024) { __asm__ volatile("xsetbv" :: "c"(0), "a"(3), "d"(0)); __asm__ volatile("mov %0, %%cr4" :: "r"(cr4)); return; }
     fpu_xsave = 1;
 #endif
 }

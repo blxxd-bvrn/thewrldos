@@ -96,7 +96,13 @@ pub struct Delivery { pub f: UdpFn, pub ctx: usize, pub src: u32, pub sport: u16
 
 /// What a received frame led to.
 #[derive(Default)]
-pub struct RxResult { pub delivery: Option<Delivery>, pub blocked: u32 }
+pub struct RxResult {
+    pub delivery: Option<Delivery>,
+    pub blocked: u32,
+    /// A protocol handler ran for this frame (not just an ignored broadcast /
+    /// multicast / unknown packet), so event waiters really may need waking.
+    pub touched: bool,
+}
 
 pub const IPPROTO_ICMP: u8 = 1;
 pub const IPPROTO_TCP: u8 = 6;
@@ -376,6 +382,7 @@ impl Stack {
         match u16::from_be_bytes([f[12], f[13]]) {
             0x0806 => {
                 if let Some(a) = net::arp(&f[14..]) {
+                    res.touched = true;
                     self.core.arp_store(io, a.spa, a.sha);
                     if a.op == 1 && io.nif.ip != 0 && a.tpa == io.nif.ip { self.core.arp_send(io, 2, &a.sha, a.spa); }
                 }
@@ -421,11 +428,12 @@ impl Stack {
             }
         }
         match ip.proto {
-            IPPROTO_ICMP => self.icmp_input(io, ip.src, pl),
+            IPPROTO_ICMP => { res.touched = true; self.icmp_input(io, ip.src, pl); }
             IPPROTO_UDP => {
                 let Some(u) = net::udp(pl) else { return };
                 let data = &pl[u.off..u.off + u.len];
                 let Some(sock) = self.udp.iter().flatten().find(|s| s.port == u.dport).copied() else { return };
+                res.touched = true;
                 match sock.h {
                     UdpHandler::C(func, ctx) => {
                         res.delivery = Some(Delivery { f: func, ctx, src: ip.src, sport: u.sport, off: at + ip.off + u.off, len: u.len });
@@ -434,7 +442,7 @@ impl Stack {
                     UdpHandler::Dns(slot) => self.dns_input(slot, data),
                 }
             }
-            IPPROTO_TCP => self.tcp.input(&mut self.core, io, ip.src, pl),
+            IPPROTO_TCP => { res.touched = true; self.tcp.input(&mut self.core, io, ip.src, pl); }
             _ => {}
         }
     }
@@ -1026,6 +1034,7 @@ impl Tcp {
 
     /// Retransmission, give-up and clean-up timers.
     pub fn timers(&mut self, core: &mut Core, io: &mut Io) {
+        if self.conns.is_empty() { return; }
         let now = io.link.now();
         let all = core::mem::take(&mut self.conns);
         let mut kept = Vec::new();
