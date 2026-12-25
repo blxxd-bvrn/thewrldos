@@ -167,14 +167,19 @@ probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
   (RGBA8 format 199 / BGRA8 format 192, `SurfaceArray=1`, MOCS WB index 2),
   8-entry PS binding table (BTI 0 render target, BTI 1..8 textures), up to 8
   16-byte SAMPLER_STATEs (nearest or bilinear filtering; D3D WRAP/MIRROR/CLAMP/
-  MIRROR_ONCE mapped to Gen9 TCM; border colour rejected to CPU fallback),
+  BORDER/MIRROR_ONCE mapped to Gen9 TCM with BORDER -> TCM_CLAMP_BORDER), 8
+  64-byte-aligned SAMPLER_BORDER_COLOR_STATE slots appended at state offset
+  1152 (state layout total 1664 bytes) holding the packed D3D ARGB border as
+  four OGL-mode 32-bit RGBA floats, and each border-using sampler's Border
+  Color Pointer programmed as that slot's DynamicStateOffset (64B units),
   blend/CC/viewport/scissor memory states, and Gen9 `PIPE_CONTROL`,
   `PIPELINE_SELECT`, `STATE_BASE_ADDRESS`, URB/VF/vertex/index/VS/PS/WM/SF/CLIP/
   SBE/SBE_SWIZ/RASTER/MULTISAMPLE/depth/stencil/drawing-rectangle/pointer/
   constant/`3DPRIMITIVE` packets. `3DSTATE_PS` carries binding-table and sampler
   counts. Draw validation enforces dimensions, pitches, input slots, triangle
-  list/strip, uint16 indices, 2D RGBA8/BGRA8 texture dimensions/pitch/addressing,
-  BGRA8/RGBA8 linear target, optional D32 depth, cull/color-mask/blend mappings.
+  list/strip, uint16 indices, 2D RGBA8/BGRA8 texture dimensions/pitch/addressing
+  (D3D modes 1..5 including BORDER on either or both axes), BGRA8/RGBA8 linear
+  target, optional D32 depth, cull/color-mask/blend mappings.
 - **Self-test**: the first successful backend init runs a deterministic
   `16x16` full-target triangle with a constant SM3 colour and then a second
   draw with a D32 depth write. Both colour and depth readbacks must match the
@@ -190,15 +195,14 @@ probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
   buffers stay untouched; on an unconfirmed submit the whole resident set is
   pinned and the backend faults until re-init, so the GPU can never see freed
   pages.
-- **Known limitations**: mipmaps/cube/3D textures, border-colour samplers,
-  SM3 flow control, multiple render targets, stencil, MSAA, scissored/
-  sub-viewport optimisations and any real-hardware pixel validation remain;
-  per-draw upload/readback is still synchronous. Unsupported draws keep the
-  existing CPU fallback.
+- **Known limitations**: mipmaps/cube/3D textures, SM3 flow control, multiple
+  render targets, stencil, MSAA, scissored/sub-viewport optimisations and any
+  real-hardware pixel validation remain; per-draw upload/readback is still
+  synchronous. Unsupported draws keep the existing CPU fallback.
 
 ## Validation
 
-- `make check-intel`: **119 host checks** against the real driver sources with
+- `make check-intel`: **140 host checks** against the real driver sources with
   mocked PCI/MMIO/GGTT/GMADR/time/allocators, including:
   - 93-ID matching/family names, 64-bit BARs, forcewake timeouts, dead MMIO,
     `intelgpu=off`, safe fallback;
@@ -220,13 +224,15 @@ probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
   payloads, ALU/DP3/DP4/MAD lowering, PLN varying prolog, TEX/TEXL sampler SEND
   lowering and payload order, sampler metadata, unsupported flow-control/TEX control
   rejection and capacity/malformed-input failures), and `tools/intelgpu_3dtest.c`:
-  **278 checks** for the 3D state/backend encoder (command headers/lengths, state-base
+  **290 checks** for the 3D state/backend encoder (command headers/lengths, state-base
   addresses, render-target and texture surface/sampler/binding state, 3DSTATE_PS
   sampler counts, blend/depth/viewport/scissor/packet layouts, shader alignment,
-  staged draw validation, textured draw upload/state/batch/cache paths, unsupported
-  border-texture rejection with untouched caller buffers, capacity/failure paths).
+  staged draw validation, textured draw upload/state/batch/cache paths, border
+  addressing TCM/sampler pointer/OGL float border-colour state and backend border
+  draw path, invalid-texture rejection with untouched caller buffers, capacity/failure
+  paths).
   The driver suite also covers the persistent executor's batch fence, incrementing
-  markers, reset/retry and wedged paths (119 checks).
+  markers, reset/retry and wedged paths (140 checks).
 - `build64/svgatest` (in `make check-shaders`): **45 checks** including the
   `video.c` claim/fallback/safe-mode/`video=basic` integration.
 - All changed kernel files compile warning-free with kernel flags for x86_64
@@ -244,8 +250,8 @@ dmesg), then one opt-in stage at a time.
 
 1. **3D hardware validation and expansion** - validate the MOCS/L3CC context,
    deterministic colour+depth self-test, resident staging cache and textured
-   TEX/TEXL draws on Gen9 hardware; add mipmaps, border-colour samplers, SM3
-   flow control, scissor/sub-viewport GPU draws and broader state coverage.
+   TEX/TEXL and border-colour sampler draws on Gen9 hardware; add mipmaps,
+   SM3 flow control, scissor/sub-viewport GPU draws and broader state coverage.
    Unsupported draws stay on the CPU.
 2. **Runtime modeset** — CDCLK/PLL/DDI/transcoder/plane/watermark programming,
    sink/EDID/VBT handling and panel power, with firmware rollback.

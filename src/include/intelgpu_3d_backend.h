@@ -1,6 +1,7 @@
 /* Intel Gen9 (Skylake/Kaby/Coffee/Comet Lake) RCS 3D state encoder and minimal
  * gpu3d_backend_t front end for WRLD fixed-function / SM3 draws, including
- * 2D RGBA8/BGRA8 textures with nearest/linear filtering and SM3 TEX/TEXL.
+ * 2D RGBA8/BGRA8 textures with nearest/linear filtering, D3D addressing
+ * (including OGL-mode border-colour samplers) and SM3 TEX/TEXL.
  *
  * The packet and memory-structure layouts below follow the public Gen9
  * (Skylake) command reference / Mesa gen9.xml layouts:
@@ -140,7 +141,8 @@
 #define INTELGPU_3D_SCISSOR_OFFSET         512u  /* 64B SCISSOR_RECT */
 #define INTELGPU_3D_CC_VIEWPORT_OFFSET     576u  /* 64B CC_VIEWPORT */
 #define INTELGPU_3D_TEX_SURFACE_OFFSET     640u  /* 8 * 64B texture RENDER_SURFACE_STATE */
-#define INTELGPU_3D_STATE_TOTAL_BYTES      1152u
+#define INTELGPU_3D_BORDER_COLOR_OFFSET    1152u /* 8 * 64B SAMPLER_BORDER_COLOR_STATE slots */
+#define INTELGPU_3D_STATE_TOTAL_BYTES      1664u
 
 /* ---- PIPE_CONTROL flag words (second dword; packet bits 32..63) --------- */
 #define INTELGPU_3D_PIPE_DEPTH_FLUSH       (1u << 0)
@@ -196,8 +198,8 @@ typedef struct {
     uint32_t width, height;
     uint32_t pitch;                /* staging linear pitch, padded to 64B */
     uint32_t format;               /* Gen9 surface format (BGRA8/RGBA8) */
-    uint32_t address_u, address_v; /* D3D texture addressing 1..5; border (4) rejected */
-    uint32_t border;               /* packed RGBA border colour */
+    uint32_t address_u, address_v; /* D3D texture addressing 1..5 (4 = BORDER) */
+    uint32_t border;               /* packed ARGB border colour (A<<24|R<<16|G<<8|B) */
     bool linear;                   /* true = bilinear, false = nearest */
     bool bgra;
 } intelgpu_3d_texture_desc_t;
@@ -250,6 +252,7 @@ bool intelgpu_3d_writer_ok(const intelgpu_3d_writer_t *w);
 typedef struct { uint32_t dw[16]; } intelgpu_3d_render_surface_state_t; /* 64B */
 typedef struct { uint32_t dw[1]; }  intelgpu_3d_binding_table_state_t;  /* 4B */
 typedef struct { uint32_t dw[4]; }  intelgpu_3d_sampler_state_t;        /* 16B */
+typedef struct { uint32_t dw[4]; }  intelgpu_3d_border_color_state_t;   /* 16B, 64B-aligned */
 typedef struct { uint32_t dw[3]; }  intelgpu_3d_blend_state_t;          /* 1 + 2 dwords */
 typedef struct { uint32_t dw[6]; }  intelgpu_3d_color_calc_state_t;     /* 24B */
 typedef struct { uint32_t dw[16]; } intelgpu_3d_sf_clip_viewport_t;     /* 64B */
@@ -268,6 +271,14 @@ void intelgpu_3d_build_binding_table_entry(intelgpu_3d_binding_table_state_t *e,
                                            uint32_t surface_state_offset);
 void intelgpu_3d_build_sampler_state(intelgpu_3d_sampler_state_t *s, bool linear,
                                      uint32_t address_u, uint32_t address_v);
+/* Border-aware variant: border_color_offset is a 64B-aligned byte offset from
+ * DynamicStateBaseAddress to a SAMPLER_BORDER_COLOR_STATE, or 0 when neither
+ * axis uses D3D BORDER addressing. */
+void intelgpu_3d_build_sampler_state_border(intelgpu_3d_sampler_state_t *s, bool linear,
+                                            uint32_t address_u, uint32_t address_v,
+                                            uint32_t border_color_offset);
+void intelgpu_3d_build_border_color_state(intelgpu_3d_border_color_state_t *s,
+                                          uint32_t packed_argb);
 void intelgpu_3d_build_sampler_state_disabled(intelgpu_3d_sampler_state_t *s);
 void intelgpu_3d_build_blend_state(intelgpu_3d_blend_state_t *s, bool blend,
                                    uint32_t src_factor, uint32_t dst_factor,

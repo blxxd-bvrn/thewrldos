@@ -481,6 +481,29 @@ static void test_maps_and_memory(void) {
     check("bilinear clamp sampler", samp.dw[3] == 0x0007E092u);
     intelgpu_3d_build_sampler_state(&samp, false, 2, 5);
     check("mirror / mirror-once sampler", samp.dw[3] == 0x0000006Au);
+    intelgpu_3d_build_sampler_state_border(&samp, true, 4, 4,
+                                           INTELGPU_3D_BORDER_COLOR_OFFSET);
+    check("border sampler clamp-border TCMs + colour pointer",
+          samp.dw[0] == 0x10024000u &&
+          samp.dw[2] == INTELGPU_3D_BORDER_COLOR_OFFSET &&
+          samp.dw[3] == 0x0007E122u);
+    intelgpu_3d_build_sampler_state_border(&samp, false, 4, 3, 0u);
+    check("mixed border/clamp sampler no pointer", samp.dw[2] == 0u &&
+          samp.dw[3] == 0x00000112u);
+    intelgpu_3d_border_color_state_t bcol;
+    intelgpu_3d_build_border_color_state(&bcol, 0x80C04020u);
+    check("border colour OGL float RGBA state",
+          bcol.dw[0] == f2u(192.0f / 255.0f) &&
+          bcol.dw[1] == f2u(64.0f / 255.0f) &&
+          bcol.dw[2] == f2u(32.0f / 255.0f) &&
+          bcol.dw[3] == f2u(128.0f / 255.0f));
+    intelgpu_3d_build_border_color_state(&bcol, 0xFFFFFFFFu);
+    check("border colour white state", bcol.dw[0] == f2u(1.0f) &&
+          bcol.dw[1] == f2u(1.0f) && bcol.dw[2] == f2u(1.0f) &&
+          bcol.dw[3] == f2u(1.0f));
+    intelgpu_3d_build_border_color_state(&bcol, 0x00000000u);
+    check("border colour zero state", bcol.dw[0] == 0u && bcol.dw[1] == 0u &&
+          bcol.dw[2] == 0u && bcol.dw[3] == 0u);
 
     intelgpu_3d_render_surface_state_t tss;
     intelgpu_3d_build_texture_surface_state(&tss, 0x00300000u, 64, 32, 256, 199, 2);
@@ -861,9 +884,11 @@ static void test_state_and_batch(void) {
     memset(state, 0xCC, INTELGPU_3D_STATE_TOTAL_BYTES + 16);
     check("fill_state_memory succeeds",
           intelgpu_3d_fill_state_memory(&desc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
-    check("state total fits 1152 bytes", INTELGPU_3D_STATE_TOTAL_BYTES == 1152u &&
+    check("state total fits 1664 bytes", INTELGPU_3D_STATE_TOTAL_BYTES == 1664u &&
           INTELGPU_3D_CC_VIEWPORT_OFFSET + 64u == INTELGPU_3D_TEX_SURFACE_OFFSET &&
           INTELGPU_3D_TEX_SURFACE_OFFSET + GPU3D_MAX_TEXTURES * 64u ==
+              INTELGPU_3D_BORDER_COLOR_OFFSET &&
+          INTELGPU_3D_BORDER_COLOR_OFFSET + GPU3D_MAX_TEXTURES * 64u ==
               INTELGPU_3D_STATE_TOTAL_BYTES);
     const uint8_t *st = state;
     const intelgpu_3d_render_surface_state_t *rss =
@@ -1186,13 +1211,40 @@ static void test_texture_state_and_batch(void) {
           !intelgpu_3d_fill_state_memory(&desc, &badgpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
     intelgpu_3d_state_desc_t baddesc = desc;
     baddesc.texture[0].address_u = 4;
-    check("state memory rejects border sampler",
+    baddesc.texture[0].address_v = 4;
+    baddesc.texture[0].border = 0x80C04020u;
+    memset(state, 0xCC, INTELGPU_3D_STATE_TOTAL_BYTES + 16);
+    check("border sampler state memory fills",
+          intelgpu_3d_fill_state_memory(&baddesc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
+    const intelgpu_3d_sampler_state_t *bsamp =
+        (const intelgpu_3d_sampler_state_t *)(const void *)(state + INTELGPU_3D_SAMPLER_OFFSET);
+    const intelgpu_3d_border_color_state_t *bcol =
+        (const intelgpu_3d_border_color_state_t *)(const void *)(state + INTELGPU_3D_BORDER_COLOR_OFFSET);
+    check("border sampler state pointer/TCMs/border colour",
+          bsamp[0].dw[0] == 0x10024000u &&
+          bsamp[0].dw[2] == INTELGPU_3D_BORDER_COLOR_OFFSET &&
+          bsamp[0].dw[3] == 0x0007E122u &&
+          bcol[0].dw[0] == f2u(192.0f / 255.0f) &&
+          bcol[0].dw[1] == f2u(64.0f / 255.0f) &&
+          bcol[0].dw[2] == f2u(32.0f / 255.0f) &&
+          bcol[0].dw[3] == f2u(128.0f / 255.0f));
+    check("unused border colour slots zeroed",
+          bcol[1].dw[0] == 0u && bcol[7].dw[3] == 0u);
+    static uint32_t batch[INTELGPU_3D_MAX_BATCH_WORDS] __attribute__((aligned(64)));
+    uint32_t border_words = 0;
+    bool border_batch_ok = intelgpu_3d_build_draw_batch(&baddesc, &gpu, batch,
+                                                        ARRAY_LEN(batch), &border_words,
+                                                        why, sizeof why);
+    check("border-texture batch builds", border_batch_ok && border_words > 100 &&
+          why[0] == 0);
+    baddesc = desc;
+    baddesc.texture[0].address_u = 0;
+    check("state memory rejects zero address mode",
           !intelgpu_3d_fill_state_memory(&baddesc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
     baddesc = desc; baddesc.texture[0].pitch = 0x40001u;
     check("state memory rejects oversized texture pitch",
           !intelgpu_3d_fill_state_memory(&baddesc, &gpu, state, INTELGPU_3D_STATE_TOTAL_BYTES));
 
-    static uint32_t batch[INTELGPU_3D_MAX_BATCH_WORDS] __attribute__((aligned(64)));
     uint32_t nwords = 0;
     ok = intelgpu_3d_build_draw_batch(&desc, &gpu, batch, ARRAY_LEN(batch),
                                       &nwords, why, sizeof why);
@@ -1313,9 +1365,11 @@ static void test_validation_rejections(void) {
     d.texture[0].bgra = true;
     check("accept 2D BGRA8 texture", intelgpu_3d_validate_draw(&d, why, sizeof why));
     d.texture[0].address_u = 4;
-    check("reject border address U", !intelgpu_3d_validate_draw(&d, why, sizeof why) && why[0]);
+    check("accept border address U", intelgpu_3d_validate_draw(&d, why, sizeof why));
+    d.texture[0].address_v = 4; d.texture[0].border = 0xFF336699u;
+    check("accept border address V with colour", intelgpu_3d_validate_draw(&d, why, sizeof why));
     d.texture[0] = make_texture(); d.texture[0].address_v = 4;
-    check("reject border address V", !intelgpu_3d_validate_draw(&d, why, sizeof why));
+    check("accept border address V mixed", intelgpu_3d_validate_draw(&d, why, sizeof why));
     d.texture[0] = make_texture(); d.texture[0].address_u = 0;
     check("reject zero address mode", !intelgpu_3d_validate_draw(&d, why, sizeof why));
     d.texture[0] = make_texture(); d.texture[0].address_u = 6;
@@ -1645,25 +1699,64 @@ static void test_backend_frontend(void) {
     check("small draw after growth readback", small_color_ok && small_depth_ok);
     mock_fill_on_submit = false;
 
-    /* Unsupported texture draw (border addressing not implemented): caller
-     * buffers untouched, no alloc/submit. */
+    /* Unsupported texture draw (invalid address mode): caller buffers
+     * untouched, no alloc/submit. */
     gpu3d_draw_t bad = make_draw(true);
     bad.ntextures = 1;
     bad.texture[0] = make_texture();
-    bad.texture[0].address_u = 4; /* D3D BORDER */
+    bad.texture[0].address_u = 6; /* out of range */
     bad.ps = make_ps_tex(&g_psb, 4, 0);
     memcpy(color_before, g_color, sizeof g_color);
     memcpy(depth_before, g_depth, sizeof g_depth);
     int allocs_before = mock_alloc_calls;
     submits_before = mock_submit_calls;
     uint32_t done_before = gpu3d_intel_backend.completed_draws();
-    check("border texture draw rejected", !gpu3d_intel_backend.draw(&bad));
+    check("invalid texture address draw rejected", !gpu3d_intel_backend.draw(&bad));
     check("rejected texture draw leaves buffers untouched",
           memcmp(color_before, g_color, sizeof g_color) == 0 &&
           memcmp(depth_before, g_depth, sizeof g_depth) == 0);
     check("rejected texture draw touches no GTT/submit",
           mock_alloc_calls == allocs_before && mock_submit_calls == submits_before &&
           gpu3d_intel_backend.completed_draws() == done_before);
+
+    /* Border-addressed texture now runs on the GPU and programs the Gen9
+     * CLAMP_BORDER TCM plus the 64B-aligned OGL border colour state. */
+    gpu3d_draw_t bd = make_draw(true);
+    bd.ntextures = 1;
+    bd.texture[0] = make_texture();
+    bd.texture[0].address_u = 4;
+    bd.texture[0].address_v = 4;
+    bd.texture[0].border = 0x80C04020u;
+    bd.ps = make_ps_tex(&g_psb, 4, 0);
+    int base_border = mock_alloc_count;
+    int pre_submits_border = mock_submit_calls;
+    uint32_t done_border = gpu3d_intel_backend.completed_draws();
+    mock_fill_on_submit = true;
+    mock_fill_color_idx = 0;
+    mock_fill_depth_idx = 6;
+    mock_fill_color_word = 0x0BADF00Du;
+    mock_fill_depth_word = f2u(0.5f);
+    bool border_ok = gpu3d_intel_backend.draw(&bd);
+    mock_fill_on_submit = false;
+    check("border texture draw succeeds reusing resident slots",
+          border_ok && mock_alloc_count == base_border &&
+          mock_submit_calls == pre_submits_border + 1 &&
+          gpu3d_intel_backend.completed_draws() == done_border + 1);
+    if (border_ok) {
+        const uint8_t *bst = mock_allocs[4].backing;
+        const intelgpu_3d_sampler_state_t *bsamp =
+            (const intelgpu_3d_sampler_state_t *)(const void *)(bst + INTELGPU_3D_SAMPLER_OFFSET);
+        const intelgpu_3d_border_color_state_t *bcol =
+            (const intelgpu_3d_border_color_state_t *)(const void *)(bst + INTELGPU_3D_BORDER_COLOR_OFFSET);
+        check("border texture draw programs sampler + border colour state",
+              bsamp[0].dw[0] == 0x10024000u &&
+              bsamp[0].dw[2] == INTELGPU_3D_BORDER_COLOR_OFFSET &&
+              bsamp[0].dw[3] == 0x0007E122u &&
+              bcol[0].dw[0] == f2u(192.0f / 255.0f) &&
+              bcol[0].dw[1] == f2u(64.0f / 255.0f) &&
+              bcol[0].dw[2] == f2u(32.0f / 255.0f) &&
+              bcol[0].dw[3] == f2u(128.0f / 255.0f));
+    }
 
     /* Unsupported shader rejected before any GPU allocation. */
     bad = make_draw(true);

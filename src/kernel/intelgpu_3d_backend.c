@@ -211,9 +211,9 @@ bool intelgpu_3d_validate_draw(const gpu3d_draw_t *d, char *why, size_t why_cap)
         if (!t->data || !t->width || !t->height || t->width > 2048u || t->height > 2048u ||
             t->pitch < t->width * 4u)
             return set_why(why, why_cap, "invalid texture dimensions/pitch");
-        if (t->address_u < 1u || t->address_u > 5u || t->address_u == 4u ||
-            t->address_v < 1u || t->address_v > 5u || t->address_v == 4u)
-            return set_why(why, why_cap, "unsupported texture address mode (border not implemented)");
+        if (t->address_u < 1u || t->address_u > 5u ||
+            t->address_v < 1u || t->address_v > 5u)
+            return set_why(why, why_cap, "unsupported texture address mode");
     }
     if (!d->color || !d->vertices || !d->indices) return set_why(why, why_cap, "missing buffer");
     if (!d->width || !d->height || d->width > INTELGPU_3D_MAX_DIM || d->height > INTELGPU_3D_MAX_DIM)
@@ -478,23 +478,42 @@ static uint32_t sampler_tcm(uint32_t d3d_address) {
     case 1u: return 0u;   /* D3D WRAP -> TCM WRAP */
     case 2u: return 1u;   /* D3D MIRROR -> TCM MIRROR */
     case 3u: return 2u;   /* D3D CLAMP -> TCM CLAMP */
+    case 4u: return 4u;   /* D3D BORDER -> TCM CLAMP_BORDER */
     case 5u: return 5u;   /* D3D MIRROR_ONCE -> TCM MIRROR_ONCE */
-    default: return 2u;   /* border is rejected in validation; fall back to clamp */
+    default: return 2u;   /* rejected in validation; fall back to clamp */
     }
 }
-void intelgpu_3d_build_sampler_state(intelgpu_3d_sampler_state_t *s, bool linear,
-                                     uint32_t address_u, uint32_t address_v) {
+void intelgpu_3d_build_sampler_state_border(intelgpu_3d_sampler_state_t *s, bool linear,
+                                            uint32_t address_u, uint32_t address_v,
+                                            uint32_t border_color_offset) {
     if (!s) return;
     memset(s, 0, sizeof *s);
     uint32_t filter = linear ? ((1u << 14) | (1u << 17)) : 0u;
     uint32_t rounding = linear ? (0x3Fu << 13) : 0u;
-    s->dw[0] = (2u << 27) | filter;   /* LOD pre-clamp OGL; Min/Mag nearest/linear */
+    s->dw[0] = (2u << 27) | filter;   /* LOD pre-clamp OGL, border mode OGL; filters */
     s->dw[1] = 0;                     /* Min/Max LOD = 0 (single level) */
-    s->dw[2] = 0;                     /* no border colour state */
+    /* Border Color Pointer is DynamicStateOffset[23:6] stored in bits 23:6. */
+    s->dw[2] = border_color_offset
+                   ? (((border_color_offset >> 6) & 0x3FFFFu) << 6)
+                   : 0u;
     s->dw[3] = 2u |                   /* TCZ = CLAMP */
                (sampler_tcm(address_v) << 3) |
                (sampler_tcm(address_u) << 6) |
                rounding;
+}
+void intelgpu_3d_build_sampler_state(intelgpu_3d_sampler_state_t *s, bool linear,
+                                     uint32_t address_u, uint32_t address_v) {
+    intelgpu_3d_build_sampler_state_border(s, linear, address_u, address_v, 0u);
+}
+void intelgpu_3d_build_border_color_state(intelgpu_3d_border_color_state_t *s,
+                                          uint32_t packed_argb) {
+    if (!s) return;
+    /* Gen9 OGL border mode uses four 32-bit floats (RGBA order) for UNORM
+     * sampled formats; packed_argb is A<<24|R<<16|G<<8|B (D3DCOLOR order). */
+    s->dw[0] = fbits((float)((packed_argb >> 16) & 0xFFu) / 255.0f);
+    s->dw[1] = fbits((float)((packed_argb >> 8) & 0xFFu) / 255.0f);
+    s->dw[2] = fbits((float)(packed_argb & 0xFFu) / 255.0f);
+    s->dw[3] = fbits((float)((packed_argb >> 24) & 0xFFu) / 255.0f);
 }
 void intelgpu_3d_build_sampler_state_disabled(intelgpu_3d_sampler_state_t *s) {
     if (!s) return;
@@ -934,8 +953,8 @@ bool intelgpu_3d_fill_state_memory(const intelgpu_3d_state_desc_t *desc,
         if (td->format != INTELGPU_3D_FMT_R8G8B8A8_UNORM &&
             td->format != INTELGPU_3D_FMT_B8G8R8A8_UNORM) return false;
         if (!gpu->texture_va[i] || (gpu->texture_va[i] & 63u)) return false;
-        if (td->address_u < 1u || td->address_u > 5u || td->address_u == 4u ||
-            td->address_v < 1u || td->address_v > 5u || td->address_v == 4u) return false;
+        if (td->address_u < 1u || td->address_u > 5u ||
+            td->address_v < 1u || td->address_v > 5u) return false;
     }
     blend_vals_t bv;
     if (!resolve_blend(desc, &bv)) return false;
@@ -959,12 +978,17 @@ bool intelgpu_3d_fill_state_memory(const intelgpu_3d_state_desc_t *desc,
 
     for (uint32_t i = 0; i < GPU3D_MAX_TEXTURES; i++) {
         intelgpu_3d_sampler_state_t sampler;
-        if (i < desc->ntextures)
-            intelgpu_3d_build_sampler_state(&sampler, desc->texture[i].linear,
-                                            desc->texture[i].address_u,
-                                            desc->texture[i].address_v);
-        else
+        if (i < desc->ntextures) {
+            const intelgpu_3d_texture_desc_t *td = &desc->texture[i];
+            bool needs_border = (td->address_u == 4u || td->address_v == 4u);
+            uint32_t border_offset = needs_border
+                ? (INTELGPU_3D_BORDER_COLOR_OFFSET + i * 64u) : 0u;
+            intelgpu_3d_build_sampler_state_border(&sampler, td->linear,
+                                                   td->address_u, td->address_v,
+                                                   border_offset);
+        } else {
             intelgpu_3d_build_sampler_state_disabled(&sampler);
+        }
         memcpy(base + INTELGPU_3D_SAMPLER_OFFSET + i * 16u, &sampler, sizeof sampler);
     }
 
@@ -975,6 +999,9 @@ bool intelgpu_3d_fill_state_memory(const intelgpu_3d_state_desc_t *desc,
                                                 desc->texture[i].pitch, desc->texture[i].format,
                                                 INTELGPU_3D_MOCS_WB_INDEX);
         memcpy(base + INTELGPU_3D_TEX_SURFACE_OFFSET + i * 64u, &ts, sizeof ts);
+        intelgpu_3d_border_color_state_t bc;
+        intelgpu_3d_build_border_color_state(&bc, desc->texture[i].border);
+        memcpy(base + INTELGPU_3D_BORDER_COLOR_OFFSET + i * 64u, &bc, sizeof bc);
     }
 
     intelgpu_3d_blend_state_t blend;
@@ -1070,8 +1097,8 @@ bool intelgpu_3d_build_draw_batch(const intelgpu_3d_state_desc_t *desc,
         if (td->format != INTELGPU_3D_FMT_R8G8B8A8_UNORM &&
             td->format != INTELGPU_3D_FMT_B8G8R8A8_UNORM)
             return set_why(why, why_cap, "unsupported texture format");
-        if (td->address_u < 1u || td->address_u > 5u || td->address_u == 4u ||
-            td->address_v < 1u || td->address_v > 5u || td->address_v == 4u)
+        if (td->address_u < 1u || td->address_u > 5u ||
+            td->address_v < 1u || td->address_v > 5u)
             return set_why(why, why_cap, "unsupported texture addressing");
         if (!gpu->texture_va[i] || (gpu->texture_va[i] & 0x3Fu))
             return set_why(why, why_cap, "invalid texture GPU address");
