@@ -339,7 +339,8 @@ void video_init(void) {
             break;
         }
     }
-    if ((drv == DRV_SVGA || drv == DRV_VGPU || intelgpu_available()) && !boot_safe_mode) gpu3d_init();
+    if ((drv == DRV_SVGA || drv == DRV_VGPU || intelgpu_available() ||
+         (amdgpu_available() && amdgpu_3d_stage_requested())) && !boot_safe_mode) gpu3d_init();
 }
 bool video_svga_start(void) {
     if (drv != DRV_SVGA) return false;

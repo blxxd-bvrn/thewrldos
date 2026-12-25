@@ -86,12 +86,15 @@ None of it has been verified on a physical machine by this project yet: a report
   the CPU). Real hardware pixel validation is still pending, full runtime
   modeset is not implemented, and any failed stage leaves the firmware framebuffer and
   WRLD Basic Display in charge. Safe mode, `video=basic` and `intelgpu=off` skip it.
-  Unsupported Intel generations, newer AMD/NVIDIA GPUs and all non-Intel 3D rendering keep
-the CPU-rendered Basic Display path; AMD GCN1-4 has separate opt-in probe/DCE/VRAM/GART/PM4
-bring-up stages described in `docs/AMD_GCN.md`.
+  Unsupported Intel generations, newer AMD/NVIDIA GPUs and all other 3D rendering keep
+  the CPU-rendered Basic Display path; AMD GCN1-4 has separate opt-in
+  probe/DCE/VRAM/GART/PM4 stages plus an experimental `amdgpu=3d` SM3-subset compiler and
+  minimal 2D-texture 3D backend (colour+depth self-test required, fail-closed CPU
+  fallback) described in `docs/AMD_GCN.md`.
   `make check-intel` runs the driver-mock, EU/SM3 compiler and Gen9 3D state/backend
-  checks; **physical Intel hardware validation is still required** before relying on any
-  opt-in stage.
+  checks; `make check-amd` additionally covers the AMD GCN1-4 shader/3D encoders and
+  mocked backend. **Physical Intel/AMD hardware validation is still required** before
+  relying on any opt-in stage.
 - **Sound:** Intel HD Audio, AC'97, C-Media CMI8738, Ensoniq AudioPCI, Sound Blaster 16, USB audio
   (class 1 and 2, stereo or a wider stream with the stereo mix in the first two channels). The
   class is detected from the streaming interface's protocol and cross-checked with the control

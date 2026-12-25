@@ -4,6 +4,7 @@
  * 3D fallback while native PM4 submission is exposed through gpu_submit(). */
 #include "gpu.h"
 #include "amdgpu_internal.h"
+#include "amdgpu_3d_backend.h"
 
 static bool amd_bound;
 
@@ -36,6 +37,7 @@ static bool amd_init(gpu_device_t *dev) {
         dev->info.capabilities |= GPU_CAP_DMA;
     if (amdgpu_dce_active()) dev->info.capabilities |= GPU_CAP_2D_SCANOUT | GPU_CAP_MODESET;
     if (amdgpu_cmd_ready()) dev->info.capabilities |= GPU_CAP_FENCE;
+    if (amdgpu_3d_available()) dev->info.capabilities |= GPU_CAP_3D | GPU_CAP_CPU_READBACK;
     return true;
 }
 
@@ -131,12 +133,20 @@ static void amd_diagnostics(gpu_device_t *dev, char *out, size_t cap) {
     (void)dev;
     if (!out || !cap) return;
     snprintf(out, cap,
-             "AMD HAL: GCN%d DCE%d; active=%u; VRAM=%uM/%uM; GART=%u; CMD=%u(wedged=%u,fence=%08x); 3D=CPU fallback; %s\n",
+             "AMD HAL: GCN%d DCE%d; active=%u; VRAM=%uM/%uM; GART=%u; CMD=%u(wedged=%u,fence=%08x); 3D=%s; %s\n",
              amdgpu_generation(), amdgpu_dce_version(), amdgpu_dce_active() ? 1u : 0u,
              amdgpu_vram_usable_mb(), amdgpu_vram_total_mb(),
              amdgpu_gart_ready() ? 1u : 0u, amdgpu_cmd_ready() ? 1u : 0u,
              amdgpu_cmd_wedged() ? 1u : 0u, amdgpu_cmd_last_fence(),
+             amdgpu_3d_available() ? "GCN SM3 backend" : "CPU fallback",
              amdgpu_status());
+    if (amdgpu_3d_available() || amdgpu_3d_selftest_passed() || amdgpu_3d_option_enabled()) {
+        size_t used = strlen(out);
+        if (used + 1u < cap) {
+            out[used++] = '\n'; out[used] = 0;
+            amdgpu_3d_diagnostics(out + used, cap - used);
+        }
+    }
 }
 
 static const gpu_device_ops_t amd_ops = {

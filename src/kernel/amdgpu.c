@@ -206,7 +206,7 @@ static const amd_id_t amd_ids[] = {
 
 typedef struct {
     bool requested, off, probe, validate, modeset;
-    bool mem, gtt, cmd;
+    bool mem, gtt, cmd, enable3d;
 } amdgpu_opts_t;
 
 static uintptr_t mapped_bar;
@@ -246,7 +246,7 @@ static amdgpu_opts_t parse_options(void) {
                     size_t l = (size_t)(c - v);
                     if (l == 3 && !strncmp(v, "off", 3)) {
                         o.off = true; o.requested = false;
-                        o.probe = o.validate = o.modeset = o.mem = o.gtt = o.cmd = false;
+                        o.probe = o.validate = o.modeset = o.mem = o.gtt = o.cmd = o.enable3d = false;
                     } else if (l == 5 && !strncmp(v, "probe", 5)) {
                         o.requested = true; o.probe = true; o.off = false;
                     } else if (l == 8 && !strncmp(v, "validate", 8)) {
@@ -260,6 +260,9 @@ static amdgpu_opts_t parse_options(void) {
                     } else if ((l == 3 && !strncmp(v, "cmd", 3)) ||
                                (l == 4 && !strncmp(v, "ring", 4))) {
                         o.requested = true; o.probe = true; o.mem = true; o.cmd = true; o.off = false;
+                    } else if (l == 2 && !strncmp(v, "3d", 2)) {
+                        o.requested = true; o.probe = true; o.mem = true; o.cmd = true;
+                        o.enable3d = true; o.off = false;
                     } else if (l == 3 && !strncmp(v, "all", 3)) {
                         o.requested = true; o.probe = true; o.off = false;
                         o.mem = o.gtt = o.cmd = o.validate = true;
@@ -278,6 +281,11 @@ static amdgpu_opts_t parse_options(void) {
 bool amdgpu_cmdline_requested(void) {
     amdgpu_opts_t o = parse_options();
     return o.requested && !o.off;
+}
+/* True only when amdgpu=3d explicitly requested the experimental 3D stage. */
+bool amdgpu_3d_stage_requested(void) {
+    amdgpu_opts_t o = parse_options();
+    return o.requested && !o.off && o.enable3d;
 }
 
 bool amdgpu_match(const pci_dev_t *p) {
@@ -421,6 +429,12 @@ bool amdgpu_probe(const pci_dev_t *p) {
         set_status("%s: read-only probe OK; requested VRAM/GART/command stage unavailable; CPU fallback retained", name);
     } else {
         snprintf(summary, sizeof summary, "read-only MMIO probe only; firmware display untouched");
+    }
+    if (active_opts.enable3d) {
+        size_t su = strlen(summary);
+        if (su + 24u < sizeof summary)
+            snprintf(summary + su, sizeof summary - su, " + 3D stage requested");
+        klog("amdgpu: 3D stage requested (SM3 subset + 2D textures; hardware self-test runs at GPU HAL init; physical validation pending)");
     }
     return true;
 }

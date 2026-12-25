@@ -261,6 +261,22 @@ static void stage_tests(void) {
     check("amdgpu=all runs VRAM+GART+CMD+validate (not modeset)", amdgpu_probe(&p) &&
           mem_calls == 1 && gart_calls == 1 && cmd_calls == 1 &&
           validate_calls == 1 && apply_calls == 0);
+    check("amdgpu=all does not enable the 3D stage", !amdgpu_3d_stage_requested());
+    bootinfo.cmdline = "amdgpu=3d";
+    check("amdgpu=3d requests the opt-in 3D stage", amdgpu_cmdline_requested() &&
+          amdgpu_3d_stage_requested());
+    reset(); bootinfo.cmdline = "amdgpu=3d";
+    check("amdgpu=3d implies VRAM and PM4 ring, skips GART/validate/modeset",
+          amdgpu_probe(&p) && mem_calls == 1 && gart_calls == 0 && cmd_calls == 1 &&
+          validate_calls == 0 && apply_calls == 0 &&
+          strstr(amdgpu_stage_summary(), "3D stage requested") != NULL &&
+          amdgpu_3d_stage_requested() &&
+          log_calls > 0 && strstr(logs[log_calls - 1], "3D stage requested") != NULL);
+    bootinfo.cmdline = "amdgpu=3d,off";
+    check("amdgpu=3d,off clears the 3D request", !amdgpu_3d_stage_requested() &&
+          !amdgpu_cmdline_requested());
+    bootinfo.cmdline = "amdgpu=off,3d";
+    check("amdgpu=off,3d re-enables the 3D request", amdgpu_3d_stage_requested());
     reset(); bootinfo.cmdline = "amdgpu=mem,cmd"; mem_result = false;
     check("failed VRAM stage skips GART/command and reports fallback", amdgpu_probe(&p) &&
           mem_calls == 1 && gart_calls == 0 && cmd_calls == 0 &&

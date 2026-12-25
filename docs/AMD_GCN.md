@@ -43,24 +43,53 @@ What exists today:
   submission is complete only when the GPU-written fence marker is observed;
   timeout captures diagnostics, pulses `GRBM_SOFT_RESET`, reinitializes the ring
   and retries once. A failed reset/retry marks the engine wedged and pins all
-  resident VRAM objects. No 3D shader or render backend is claimed.
+  resident VRAM objects.
+- **Opt-in experimental 3D shader compiler and GPU backend (`amdgpu=3d`).**
+  `amdgpu_3d_isa.c` is a bounded SM3-subset compiler with generation-selected
+  GCN1/2 (SI, GFX6/7) and GCN3/4 (VI, GFX8) VOP3/SOP/MUBUF/MIMG/EXP/VINTRP
+  encoders. `amdgpu_3d_backend.c` builds shader/resource/sampler descriptors,
+  colour/depth/raster/viewport/SPI context state and a PM4 draw batch (including
+  `PKT3_CONTEXT_CONTROL`, indexed draw, EOP fence via the ring layer), stages
+  colour/depth/textures/vertex/index/shader data in resident VRAM, and registers
+  `gpu3d_amd_backend` in `gpu3d.c`. The backend only becomes available after a
+  real GPU self-test (colour + depth triangle) succeeds; otherwise every draw
+  remains on the CPU renderer.
+  - Supported SM3 subset: `MOV/ADD/SUB/MUL/MAD/MIN/MAX/DP3/DP4/RCP/RSQ/EXP/LOG/FRC`
+    and `TEX/TEXL`, up to two 2D RGBA8/BGRA8 textures (8_8_8_8 UNORM
+    colour target, linear-aligned tiling scanned from `GB_TILE_MODE0..31`),
+    nearest/bilinear sampling, D3D address modes 1..5 and transparent-black /
+    opaque-black / opaque-white border colours.
+  - Explicitly rejected (fail closed to CPU): flow control/compare tokens
+    (`IFC/ELSE/ENDIF/SLT/SGE`), malformed/truncated/oversized streams, unknown
+    constant rows, TEX project/bias controls, more than two textures, unknown
+    border colours, out-of-range geometry/depth and unsupported blend states.
+  - The batch assumes firmware/default `PA_SC_RASTER_CONFIG` (not reprogrammed)
+    and a linear-aligned tile mode for colour/depth/textures; the GCN6-8 depth
+    block does not document linear layouts, so the depth self-test may fail
+    closed on real hardware. These assumptions, CP microcode behaviour, GART
+    coherency and true pixel output are **not physically validated**.
 - **GPU HAL adapter.** `gpu_amd.c` exposes VRAM/GART allocations, native PM4
   submission and fence waits through the shared HAL only when the corresponding
-  stage is ready; its capabilities advertise DMA/fence/display but not 3D.
+  stage is ready; `GPU_CAP_3D`/`GPU_CAP_CPU_READBACK` are advertised only after
+  the AMD 3D backend self-test has passed.
 - **Host tests.** Mocked-MMIO/memory/PM4 tests cover PCI ID/DCE mapping, probe
   behavior, real DCE6/8/10/11 validation/modeset, register snapshots/rollback,
   VRAM allocation/reservation/self-test, GART PTE map/unmap/self-test, PM4
   encoding, ring setup/submission/fence, timeout reset/retry and wedge/pin.
+  `amdgpu_3dtest` checks exact SI/VI instruction encodings, the SM3 compiler
+  subset/rejections/linkage, descriptor/state/batch PM4 encoding, linear tile
+  scan and the mocked front end (fail-closed gates, staging/readback, submit
+  failure pinning).
 
 What does **not** exist yet:
 
-- No GCN shader compiler, 3D engine state/draw backend or GPU-composited 2D
-  offload; 3D rendering uses the native CPU renderer (Basic Display remains the
-  scanout fallback).
+- No GPU-composited 2D/desktop offload; 3D rendering uses the native CPU
+  renderer unless `amdgpu=3d` is requested and the GPU self-test passes. The 3D
+  path is a minimal subset, not a complete OpenGL/D3D driver.
 - No display PLL/CDCLK programming, DDI link training, connector/EDID/DDC
   handling, panel power sequencing or full arbitrary-resolution modeset.
-- No physical AMD GCN hardware validation; the CP microcode/ring and GART TLB
-  paths have only been exercised against host mocks.
+- No physical AMD GCN hardware validation; the CP microcode/ring, GART TLB and
+  3D shader/state/draw paths have only been exercised against host mocks.
 
 ## Hardware scope
 
@@ -88,7 +117,8 @@ GPU bring-up driver. Multiple values may be comma-separated.
 | `amdgpu=mem` | Opt-in VRAM probe/allocation stage with reserved scanout range and CPU aperture self-test. |
 | `amdgpu=gtt` | Implies `mem`; additionally initializes GART/GPUVM context 0 and its PTE table in VRAM. |
 | `amdgpu=cmd` / `amdgpu=ring` | Implies `mem`; additionally initializes the GCN GFX ring and runs the PM4 self-test. |
-| `amdgpu=all` | `mem,gtt,cmd,validate` (does not imply the experimental `modeset`). |
+| `amdgpu=3d` | Implies `probe,mem,cmd`; additionally requests the experimental GCN SM3 compiler/3D backend and runs its GPU colour+depth self-test during GPU HAL init. Failure leaves the CPU renderer active. |
+| `amdgpu=all` | `mem,gtt,cmd,validate` (does not imply the experimental `modeset` or `3d`). |
 
 The default (no option, or probe only) is intentionally conservative: probe and
 diagnostics may be run first, while memory/command/modeset stages require an
@@ -112,6 +142,12 @@ fails closed and leaves CPU/Basic Display fallback active.
   register commit that did not complete.
 - **DCE12 or newer device:** the driver reports it as unsupported and leaves the
   firmware framebuffer active. This is expected.
+- **`amdgpu=3d` stays on CPU fallback:** inspect the `AMD 3D:` and `AMD 3D
+  self-test:` lines from the GPU HAL diagnostics. A missing linear-aligned
+  `GB_TILE_MODE` entry, unsupported DCE12/Vega, missing VRAM/ring stage, failed
+  self-test, shader subset rejection or a submit timeout all keep CPU rendering
+  active (and pin staging VRAM after an unconfirmed submit). This is expected
+  until physical validation is complete.
 - **Collect diagnostics:** boot with `amdgpu=validate` (or `amdgpu=all`) and
   inspect the driver's status output and kernel log before trying
   `amdgpu=modeset`.
@@ -126,16 +162,19 @@ make check-intel        # includes the AMD host tests alongside Intel/modeset te
 make check-shaders      # includes the AMD host tests in the broader shader/hardware list
 ```
 
-The test binaries are `build64/amdgputest` (40 checks),
-`build64/amdgpu_dcetest` (75 checks, DCE6/8/10/11) and
-`build64/amdgpu_coretest` (89 checks, VRAM/GART/PM4/ring/reset/wedge).
+The test binaries are `build64/amdgputest` (45 checks),
+`build64/amdgpu_dcetest` (75 checks, DCE6/8/10/11),
+`build64/amdgpu_coretest` (89 checks, VRAM/GART/PM4/ring/reset/wedge) and
+`build64/amdgpu_3dtest` (117 checks, GCN1-4 shader encodings/compiler/3D
+state/PM4 and mocked backend front end).
 Passing these tests validates host-side logic with mocked hardware only; it
 does **not** constitute physical AMD hardware validation.
 
 ## Validation caveat
 
 Physical AMD GCN validation has not been completed. The probe, diagnostics,
-DCE modeset, VRAM/GART manager and PM4 ring stages have only been exercised
-through host tests with mocked MMIO/memory and, where applicable, emulator
-testing. Treat `amdgpu=modeset`, `gtt` and `cmd` as experimental and expect to
-boot with `amdgpu=off` if a machine misbehaves.
+DCE modeset, VRAM/GART manager, PM4 ring and experimental 3D shader/state/draw
+stages have only been exercised through host tests with mocked MMIO/memory and,
+where applicable, emulator testing. Treat `amdgpu=modeset`, `gtt`, `cmd` and
+`3d` as experimental and expect to boot with `amdgpu=off` if a machine
+misbehaves.

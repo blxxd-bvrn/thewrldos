@@ -143,3 +143,29 @@ Open an issue or report with:
 
 Do not report a result as "physically validated" based only on the host test
 suite or on the read-only validation log.
+
+## AMD GCN1-4 3D backend validation (pending)
+
+`amdgpu=3d` (GCN1-4 / DCE6-11, excluding DCE12/Vega) selects the experimental
+GCN SM3-subset compiler and minimal 3D backend. It has been exercised only with
+host mocks (`build64/amdgpu_3dtest`, included in `make check-amd`). QEMU cannot
+emulate a real AMD GCN integrated GPU. Until a physical machine is tested and
+recorded, treat the following as **outstanding** rather than validated:
+
+- exact SI/VI VOP/SOP/MUBUF/MIMG/EXP/VINTRP encodings against a real GCN1-4
+  shader assembler/disassembler;
+- GPU colour+depth self-test result, depth readback with the linear-aligned
+  tile mode assumption (the GCN6-8 DB does not document linear layouts, so this
+  may fail closed), `PA_SC_RASTER_CONFIG`/firmware-default state assumptions and
+  CP microcode/ring execution of the 3D PM4 batch;
+- VRAM/GART coherency, fence completion, timeout/reset/wedge pinning and
+  per-draw CPU fallback on unsupported SM3/state/texture cases;
+- visual pixel correctness for blending, depth test/write, BGRA/RGBA targets,
+  textures, samplers, culling and viewport/scissor state.
+
+Required evidence before claiming physical validation: machine/GPU PCI ID,
+firmware/BIOS version, kernel log containing the `AMD 3D:` diagnostics and
+`AMD 3D self-test PASSED` line, serial/photo capture of a rendered test frame,
+and the same run with `amdgpu=off` as the CPU/Basic Display baseline.
+`amdgpu=3d` must leave CPU rendering active whenever the self-test or any later
+submit fails; a failed self-test is a valid fail-closed result, not a pass.

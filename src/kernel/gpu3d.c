@@ -6,6 +6,8 @@
 #include "gpu.h"
 #include "gpu3d.h"
 #include "intelgpu_internal.h"
+#include "amdgpu_internal.h"
+#include "amdgpu_3d_backend.h"
 
 bool gpu_accel = true;
 static const gpu3d_backend_t *active;
@@ -16,15 +18,16 @@ static const gpu3d_backend_t *device_backend(const gpu_device_t *dev) {
     if (dev->driver == &gpu_virtio_driver) return &gpu3d_virgl_backend;
     if (dev->driver == &gpu_svga_driver) return &gpu3d_svga_backend;
     if (dev->driver == &gpu_intel_driver) return &gpu3d_intel_backend;
+    if (dev->driver == &gpu_amd_driver) return &gpu3d_amd_backend;
     return NULL;
 }
 
 bool gpu3d_hal_init(void) {
     if (active) return true;
     gpu_init();
-    /* Keep the original preference exactly: virgl, SVGA3D, then opt-in Intel. */
+    /* Keep the original preference exactly: virgl, SVGA3D, opt-in Intel, opt-in AMD. */
     static const gpu_driver_t *const order[] = {
-        &gpu_virtio_driver, &gpu_svga_driver, &gpu_intel_driver
+        &gpu_virtio_driver, &gpu_svga_driver, &gpu_intel_driver, &gpu_amd_driver
     };
     for (size_t pass = 0; pass < ARRAY_LEN(order); pass++) {
         for (uint32_t i = 0; i < gpu_device_count(); i++) {
@@ -33,6 +36,7 @@ bool gpu3d_hal_init(void) {
             const gpu3d_backend_t *backend = device_backend(dev);
             if (!backend) continue;
             if (backend == &gpu3d_intel_backend && (!intelgpu_available() || !intelgpu_option_3d())) continue;
+            if (backend == &gpu3d_amd_backend && (!amdgpu_available() || !amdgpu_3d_option_enabled())) continue;
             if (backend->init && backend->init()) {
                 active = backend;
                 active_device = dev;

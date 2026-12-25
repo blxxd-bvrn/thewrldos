@@ -9,6 +9,7 @@
 bool amdgpu_match(const pci_dev_t *p);
 bool amdgpu_probe(const pci_dev_t *p);
 bool amdgpu_cmdline_requested(void);
+bool amdgpu_3d_stage_requested(void);
 bool amdgpu_available(void);
 const char *amdgpu_name(void);
 const char *amdgpu_status(void);
