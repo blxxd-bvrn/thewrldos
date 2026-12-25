@@ -1235,6 +1235,66 @@ mod tests {
     }
 
     #[test]
+    fn dhcp_unicast_padded_replies_and_rejects() {
+        let mut w = World::new(false);
+        assert!(w.st.dhcp_start());
+        let (st, mut io) = w.io();
+        st.dhcp_renew(&mut io);
+        w.tick(1);
+        let disc = sent_ip(&w.take()[0]).2;
+        let xid = u32::from_be_bytes(disc[8 + 4..8 + 8].try_into().unwrap());
+
+        let offered = 0x0A00_024Du32;                    // 10.0.2.77
+        let make_reply = |kind: u8, xid: u32, magic: u32, pad: usize| {
+            let mut m = net::tests::dhcp_reply(xid, &[
+                54, 4, 10, 0, 2, 2,                         // server id before message type
+                53, 1, kind,
+                1, 4, 255, 255, 255, 0,
+                3, 4, 10, 0, 2, 2,
+                6, 4, 10, 0, 2, 3,
+                51, 4, 0, 1, 0x51, 0x80,
+                255,
+            ]);
+            // A real server assigns the offered address; the frame is sent to the
+            // client's MAC and can carry trailing Ethernet padding after the IP length.
+            m[16..20].copy_from_slice(&offered.to_be_bytes());
+            m[236..240].copy_from_slice(&magic.to_be_bytes());
+            let mut u = vec![0, 67, 0, 68, 0, 0, 0, 0];
+            put16(&mut u, 4, 8 + m.len() as u16);
+            u.append(&mut m);
+            let mut f = ip_frame(GW, offered, IPPROTO_UDP, &u);
+            f.extend_from_slice(&vec![0xEE; pad]);
+            f
+        };
+
+        // Wrong xid, wrong magic cookie and a bad IPv4 checksum are all ignored.
+        w.rx(&make_reply(2, xid ^ 1, 0x6382_5363, 0));
+        w.rx(&make_reply(2, xid, 0x6382_5364, 0));
+        let mut bad_csum = make_reply(2, xid, 0x6382_5363, 0);
+        bad_csum[14 + 10] ^= 0x55;
+        w.rx(&bad_csum);
+        assert_eq!(w.st.dhcp_state(), DhcpState::Discover);
+        assert!(w.take().is_empty());
+
+        // A unicast OFFER (destination IP is the offered address, not broadcast)
+        // with Ethernet padding is accepted while our address is still 0.0.0.0.
+        w.rx(&make_reply(2, xid, 0x6382_5363, 12));
+        assert_eq!(w.st.dhcp_state(), DhcpState::Request);
+        w.tick(1);
+        let req = sent_ip(&w.take()[0]).2;
+        let opts = &req[8 + 240..];
+        assert!(opts.windows(3).any(|b| b == [53, 1, 3]));     // REQUEST
+        assert!(opts.windows(6).any(|b| b == [50, 4, 10, 0, 2, 77]));
+        assert!(opts.windows(6).any(|b| b == [54, 4, 10, 0, 2, 2]));
+
+        // ACK unicast to the offered address, padded, binds the interface.
+        w.rx(&make_reply(5, xid, 0x6382_5363, 20));
+        assert_eq!(w.st.dhcp_state(), DhcpState::Bound);
+        assert_eq!((w.nif.ip, w.nif.mask, w.nif.gw, w.nif.dns, w.nif.lease_s, w.nif.configured),
+                   (offered, 0xFFFF_FF00, GW, 0x0A00_0203, 86_400, 1));
+    }
+
+    #[test]
     fn dns_lookup() {
         let mut w = World::new(true);
         w.know_gw();

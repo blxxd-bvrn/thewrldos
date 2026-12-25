@@ -112,7 +112,13 @@ None of it has been verified on a physical machine by this project yet: a report
   indices, jack presence and converter formats are handled. HDMI/DP audio is set up on the codec
   side, but the GPU's display engine has to embed it in the signal, which needs a GPU driver.
 - **Network (wired only):** Intel PRO/1000, e1000e, I217-I219, I210/I211/I350; Realtek
-  RTL8111/8168/8125/8126 and RTL8139; AMD PCnet. No Wi-Fi.
+  RTL8111/8168/8125/8126 and RTL8139; AMD PCnet. No Wi-Fi. The RTL8125/8126 generation is
+  brought up over its 64 KiB memory BAR with the Linux `r8169` MAC OCP initialisation sequence
+  (legacy TX descriptors, RX VLAN offload disabled, RXDV gating, EEE/ASPM and coalescing
+  setup) and refuses an adapter with only an I/O BAR. `make check-rtl8169` covers this path with
+  mocked PCI/MMIO/DMA rings and descriptors plus fail-closed checks; the RTL8126 fix was added
+  after a real-board "Acquiring network address..." report with traffic counters moving, and
+  physical validation on that board is still pending.
 
 ## Known limits
 

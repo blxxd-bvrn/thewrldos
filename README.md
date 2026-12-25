@@ -1702,6 +1702,11 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
   - Intel PRO/1000 8254x, 8257x (VMware's e1000e is an 82574L), ICH8-10/PCH and I217/I218/I219 (`e1000.c`).
   - Intel 82575/82576/I350/I210/I211 (`igb.c`), with advanced descriptors.
   - Realtek RTL8111/8168, RTL8169, RTL810x, RTL8125 and RTL8126 (`rtl8169.c`), and RTL8139 (`rtl8139.c`).
+    RTL8125/8126 are configured over the 64 KiB memory BAR using the Linux `r8169` hardware-start
+    sequence (legacy TX descriptors, no RX VLAN offload, RXDV gating, EEE/ASPM/coalescing) and are
+    refused if only an I/O BAR is available. `make check-rtl8169` mocks PCI/MMIO/DMA rings and
+    checks the RTL8126/8125 setup, descriptor handling and fail-closed paths; physical RTL8126
+    validation remains outstanding.
   - AMD PCnet-PCI II/FAST III (`pcnet.c`), VMware VMXNET3 (`vmxnet3.c`), and virtio-net
     over the modern or legacy transport shared with the virtio disks (`virtionet.c`).
   - Tested in QEMU on both editions. On real hardware, the Realtek and I217/I218/I219 drivers
