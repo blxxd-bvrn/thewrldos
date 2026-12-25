@@ -86,7 +86,9 @@ None of it has been verified on a physical machine by this project yet: a report
   the CPU). Real hardware pixel validation is still pending, full runtime
   modeset is not implemented, and any failed stage leaves the firmware framebuffer and
   WRLD Basic Display in charge. Safe mode, `video=basic` and `intelgpu=off` skip it.
-  Unsupported Intel generations, AMD and NVIDIA keep the CPU-rendered Basic Display path.
+  Unsupported Intel generations, newer AMD/NVIDIA GPUs and all non-Intel 3D rendering keep
+the CPU-rendered Basic Display path; AMD GCN1-4 has separate opt-in probe/DCE/VRAM/GART/PM4
+bring-up stages described in `docs/AMD_GCN.md`.
   `make check-intel` runs the driver-mock, EU/SM3 compiler and Gen9 3D state/backend
   checks; **physical Intel hardware validation is still required** before relying on any
   opt-in stage.

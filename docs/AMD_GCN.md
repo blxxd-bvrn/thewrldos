@@ -1,8 +1,8 @@
 # AMD GCN / DCE bring-up
 
-This document describes the current AMD GCN display bring-up work in THE WRLD OS.
-It is **opt-in and incomplete**. The default path remains the firmware framebuffer
-with CPU rendering. No physical AMD validation has been completed.
+This document describes the current AMD GCN1..GCN4 bring-up work in THE WRLD
+OS. It is **opt-in and incomplete**. The default boot remains the firmware
+framebuffer with CPU rendering. No physical AMD validation has been completed.
 
 ## Status
 
@@ -11,29 +11,64 @@ What exists today:
 - **Read-only AMD GCN probe.** The driver claims supported AMD/ATI display devices,
   maps BAR5 MMIO and reads registers without writing them. It uses a read-only Poisson
   probe and matches PCI IDs to the expected GCN generation and DCE major version.
-- **Opt-in `amdgpu=validate` diagnostics.** Performs additional read-only checks and
-  logs/records driver state for inspection. It does not allocate VRAM or GART memory,
-  touch display PLLs, train links or submit GPU work.
-- **Opt-in `amdgpu=modeset` DCE timing/plane commit.** Programs DCE timing and a
-  primary plane using the firmware framebuffer as the scanout source. Before
-  committing it snapshots the relevant registers; on failure or rollback it restores
-  the snapshot so the firmware display can continue.
-- **Host tests.** Mocked-MMIO unit tests cover PCI ID/DCE mapping, probe behavior,
-  register snapshots/rollback and timing/plane calculations.
+- **Opt-in `amdgpu=validate` diagnostics.** Performs additional read-only DCE
+  checks and logs/records driver state for inspection: real DCE6/8/10/11 CRTC,
+  blanking/sync, plane enable/format/pitch/surface and generic modeset-plan
+  validation.
+- **Opt-in `amdgpu=modeset` DCE timing/plane commit.** Uses the real DCE6/8/10/11
+  register layout (CRTC0 at `0x1B80`, DCP0 at `0x1A00` as AMD dword indices,
+  pixel-unit `GRPH_PITCH`, red/blue swap crossbar for XBGR, master-enable and
+  blank-data-enable bits, polarity 0=high/1=low) and the firmware framebuffer as
+  scanout source. Before committing it snapshots every touched register; on
+  failure or rollback it restores the snapshot so the firmware display can
+  continue. Only the current firmware mode/surface is re-applied; arbitrary
+  resolution changes need the still-missing PLL/DDI/link setup.
+- **Opt-in VRAM manager (`amdgpu=mem`).** Reads `CONFIG_MEMSIZE` and
+  `MC_VM_FB_LOCATION`, sizes the BAR0 VRAM aperture safely, maps 16 MiB chunks on
+  demand, reserves low/top/active-scanout ranges, and allocates page-aligned
+  VRAM objects for the GPU. A CPU write/read aperture self-test backs up and
+  restores its scratch page. Failures leave VRAM unavailable and the fallback
+  active.
+- **Opt-in GART/GPUVM (`amdgpu=gtt`).** Allocates a 256 MiB context-0 GART
+  8-byte-PTE table in reserved VRAM, programs the GCN GMC TLB/L2/context-0
+  registers (with snapshot/rollback on failure), maps low system pages with
+  valid|system|readable|writable PTEs and invalidates context 0 after changes.
+  A PTE self-test allocates/maps/unmaps/verifies one page.
+- **Opt-in GFX command submission (`amdgpu=cmd` or `amdgpu=ring`).** Pure PM4
+  encoders for GCN1..GCN4 (`INDIRECT_BUFFER` opcode `0x32` on SI, `0x3F` on
+  CIK+, `EVENT_WRITE_EOP` completion fences with the CIK+ dummy+real packet
+  workaround) plus a resident VRAM ring (16 KiB), indirect buffer (256 KiB) and
+  control page (4 KiB; read-pointer writeback + fence). The CP is halted, ring
+  registers are programmed, unhalted and verified by a ring self-test. Each
+  submission is complete only when the GPU-written fence marker is observed;
+  timeout captures diagnostics, pulses `GRBM_SOFT_RESET`, reinitializes the ring
+  and retries once. A failed reset/retry marks the engine wedged and pins all
+  resident VRAM objects. No 3D shader or render backend is claimed.
+- **GPU HAL adapter.** `gpu_amd.c` exposes VRAM/GART allocations, native PM4
+  submission and fence waits through the shared HAL only when the corresponding
+  stage is ready; its capabilities advertise DMA/fence/display but not 3D.
+- **Host tests.** Mocked-MMIO/memory/PM4 tests cover PCI ID/DCE mapping, probe
+  behavior, real DCE6/8/10/11 validation/modeset, register snapshots/rollback,
+  VRAM allocation/reservation/self-test, GART PTE map/unmap/self-test, PM4
+  encoding, ring setup/submission/fence, timeout reset/retry and wedge/pin.
 
 What does **not** exist yet:
 
-- No VRAM or GART allocation; the modeset path reuses the firmware framebuffer.
-- No display PLL programming, link training or connector/DDC handling.
-- No 3D engine, shader or command submission support.
-- No guarantee that modeset will display correctly on all hardware; it is
-  experimental and opt-in.
+- No GCN shader compiler, 3D engine state/draw backend or GPU-composited 2D
+  offload; 3D rendering uses the native CPU renderer (Basic Display remains the
+  scanout fallback).
+- No display PLL/CDCLK programming, DDI link training, connector/EDID/DDC
+  handling, panel power sequencing or full arbitrary-resolution modeset.
+- No physical AMD GCN hardware validation; the CP microcode/ring and GART TLB
+  paths have only been exercised against host mocks.
 
 ## Hardware scope
 
 Supported scope is AMD **GCN1 through GCN4** with **DCE6 through DCE11**.
-**DCE12 and newer are explicitly rejected** because the register layout and
-display programming model differ and have not been implemented or tested.
+**DCE12 (Vega/Raven) and newer are explicitly rejected for display/modeset**
+because the register layout and display programming model differ and have not
+been implemented or tested. The PCI table still recognizes those IDs for
+read-only probe/GCN/DCE reporting.
 
 Unsupported or unknown AMD display devices fall back to the firmware framebuffer
 with CPU rendering. Intel GPUs are handled by the separate Intel Gen9 bring-up
@@ -42,50 +77,65 @@ driver; the two drivers do not overlap.
 ## Boot options
 
 The AMD driver is selected with `amdgpu=` options, in the same way as the other
-GPU bring-up driver. Multiple values may be comma-separated where supported.
+GPU bring-up driver. Multiple values may be comma-separated.
 
 | Option | Effect |
 | --- | --- |
 | `amdgpu=off` | Disable the AMD driver completely. Firmware scanout and CPU rendering remain in use. |
 | `amdgpu=probe` (default behavior) | Read-only BAR5 probe and PCI ID/DCE identification. No register writes. |
-| `amdgpu=validate` | Read-only diagnostics on top of the probe. No register writes, allocation or modeset. |
-| `amdgpu=modeset` | Experimental DCE timing/plane commit reusing the firmware framebuffer, with snapshot and rollback. |
+| `amdgpu=validate` | Read-only DCE diagnostics on top of the probe. No register writes, allocation or modeset. |
+| `amdgpu=modeset` | Experimental DCE same-mode timing/primary-plane commit reusing the firmware framebuffer, with snapshot and rollback. |
+| `amdgpu=mem` | Opt-in VRAM probe/allocation stage with reserved scanout range and CPU aperture self-test. |
+| `amdgpu=gtt` | Implies `mem`; additionally initializes GART/GPUVM context 0 and its PTE table in VRAM. |
+| `amdgpu=cmd` / `amdgpu=ring` | Implies `mem`; additionally initializes the GCN GFX ring and runs the PM4 self-test. |
+| `amdgpu=all` | `mem,gtt,cmd,validate` (does not imply the experimental `modeset`). |
 
 The default (no option, or probe only) is intentionally conservative: probe and
-diagnostics may be run first, while modeset requires an explicit opt-in.
+diagnostics may be run first, while memory/command/modeset stages require an
+explicit opt-in. A failed memory probe skips GART/command stages; every stage
+fails closed and leaves CPU/Basic Display fallback active.
 
 ## Troubleshooting
 
-- **No display change with `amdgpu=modeset`:** mode setting is experimental. Check
-  the kernel log/validation output for the DCE version and the rollback message.
-  If the commit failed, the snapshot should have restored the firmware state; a
-  reboot returns to the default firmware framebuffer path.
+- **No display change with `amdgpu=modeset`:** mode setting is experimental and
+  same-mode only. Check the kernel log/validation output for the DCE version and
+  the rollback message. If the commit failed, the snapshot should have restored
+  the firmware state; a reboot returns to the default firmware framebuffer path.
+- **`amdgpu=mem`/`gtt`/`cmd` fails:** check the `AMD VRAM:`, `AMD GART:` and
+  `AMD CMD:` diagnostic lines. Common causes are unreadable GMC/scanout
+  registers, BAR0 sizing failure, insufficient usable VRAM, or a CP that does
+  not execute the ring self-test. The path leaves the firmware display and CPU
+  fallback in charge.
 - **Black screen or corruption:** boot with `amdgpu=off` to bypass the driver
-  entirely. There is no 3D acceleration or PLL/link reconfiguration in this path,
-  so unexpected output usually indicates an unsupported DCE layout or a register
-  commit that did not complete.
+  entirely. There is no 3D acceleration or PLL/link reconfiguration in this
+  path, so unexpected output usually indicates an unsupported DCE layout or a
+  register commit that did not complete.
 - **DCE12 or newer device:** the driver reports it as unsupported and leaves the
   firmware framebuffer active. This is expected.
-- **Collect diagnostics:** boot with `amdgpu=validate` and inspect the driver's
-  status output and kernel log before trying `amdgpu=modeset`.
+- **Collect diagnostics:** boot with `amdgpu=validate` (or `amdgpu=all`) and
+  inspect the driver's status output and kernel log before trying
+  `amdgpu=modeset`.
 
 ## Host tests
 
-Build and run the mocked-MMIO tests on the host:
+Build and run the mocked host tests:
 
 ```sh
-make check-amd          # AMD GCN probe + DCE tests
-make check-intel        # includes the AMD host tests alongside the Intel/modeset tests
-make check-shaders      # includes the AMD host tests in the broader shader/hardware test list
+make check-amd          # AMD probe + DCE + VRAM/GART/PM4 tests
+make check-intel        # includes the AMD host tests alongside Intel/modeset tests
+make check-shaders      # includes the AMD host tests in the broader shader/hardware list
 ```
 
-The test binaries are `build64/amdgputest` and `build64/amdgpu_dcetest`.
-Passing these tests validates the host-side logic with mocked hardware only; it
+The test binaries are `build64/amdgputest` (40 checks),
+`build64/amdgpu_dcetest` (75 checks, DCE6/8/10/11) and
+`build64/amdgpu_coretest` (89 checks, VRAM/GART/PM4/ring/reset/wedge).
+Passing these tests validates host-side logic with mocked hardware only; it
 does **not** constitute physical AMD hardware validation.
 
 ## Validation caveat
 
-Physical AMD GCN validation has not been completed. The probe, diagnostics and
-DCE modeset path have only been exercised through host tests with mocked MMIO
-and, where applicable, emulator testing. Treat `amdgpu=modeset` as experimental
-and expect to boot with `amdgpu=off` if a machine misbehaves.
+Physical AMD GCN validation has not been completed. The probe, diagnostics,
+DCE modeset, VRAM/GART manager and PM4 ring stages have only been exercised
+through host tests with mocked MMIO/memory and, where applicable, emulator
+testing. Treat `amdgpu=modeset`, `gtt` and `cmd` as experimental and expect to
+boot with `amdgpu=off` if a machine misbehaves.

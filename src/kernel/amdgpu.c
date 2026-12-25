@@ -206,6 +206,7 @@ static const amd_id_t amd_ids[] = {
 
 typedef struct {
     bool requested, off, probe, validate, modeset;
+    bool mem, gtt, cmd;
 } amdgpu_opts_t;
 
 static uintptr_t mapped_bar;
@@ -227,7 +228,8 @@ static const amd_id_t *lookup(uint16_t device) {
 }
 
 static amdgpu_opts_t parse_options(void) {
-    amdgpu_opts_t o = { false, false, false, false, false };
+    amdgpu_opts_t o;
+    memset(&o, 0, sizeof o);
     const char *p = bootinfo.cmdline;
     while (p && *p) {
         while (*p == ' ' || *p == '\t') p++;
@@ -243,13 +245,24 @@ static amdgpu_opts_t parse_options(void) {
                     while (c < end && *c != ',') c++;
                     size_t l = (size_t)(c - v);
                     if (l == 3 && !strncmp(v, "off", 3)) {
-                        o.off = true; o.requested = false; o.probe = o.validate = o.modeset = false;
+                        o.off = true; o.requested = false;
+                        o.probe = o.validate = o.modeset = o.mem = o.gtt = o.cmd = false;
                     } else if (l == 5 && !strncmp(v, "probe", 5)) {
                         o.requested = true; o.probe = true; o.off = false;
                     } else if (l == 8 && !strncmp(v, "validate", 8)) {
                         o.requested = true; o.probe = true; o.validate = true; o.off = false;
                     } else if (l == 7 && !strncmp(v, "modeset", 7)) {
                         o.requested = true; o.probe = true; o.modeset = true; o.off = false;
+                    } else if (l == 3 && !strncmp(v, "mem", 3)) {
+                        o.requested = true; o.probe = true; o.mem = true; o.off = false;
+                    } else if (l == 3 && !strncmp(v, "gtt", 3)) {
+                        o.requested = true; o.probe = true; o.mem = true; o.gtt = true; o.off = false;
+                    } else if ((l == 3 && !strncmp(v, "cmd", 3)) ||
+                               (l == 4 && !strncmp(v, "ring", 4))) {
+                        o.requested = true; o.probe = true; o.mem = true; o.cmd = true; o.off = false;
+                    } else if (l == 3 && !strncmp(v, "all", 3)) {
+                        o.requested = true; o.probe = true; o.off = false;
+                        o.mem = o.gtt = o.cmd = o.validate = true;
                     }
                     v = c < end ? c + 1 : end;
                 }
@@ -357,6 +370,21 @@ bool amdgpu_probe(const pci_dev_t *p) {
          p->vendor, p->device, name, detected->gcn, detected->dce,
          (unsigned long long)bar, AMDGPU_MMIO_BYTES >> 10, probe_reg0, probe_reg1);
 
+    bool did_mem = false, did_gart = false, did_cmd = false;
+    if (active_opts.mem) {
+        did_mem = amdgpu_mem_probe();
+        klog("amdgpu: %s", amdgpu_mem_status());
+        if (!did_mem) {
+            klog("amdgpu: VRAM stage unavailable; GART/command stages skipped and CPU/Basic Display fallback retained");
+        } else if (active_opts.gtt) {
+            did_gart = amdgpu_gart_probe();
+            klog("amdgpu: %s", amdgpu_gart_status());
+        }
+        if (did_mem && active_opts.cmd) {
+            did_cmd = amdgpu_cmd_probe();
+            klog("amdgpu: %s", amdgpu_cmd_status());
+        }
+    }
     if (active_opts.validate) {
         did_validate = true;
         (void)amdgpu_dce_validate();
@@ -368,11 +396,29 @@ bool amdgpu_probe(const pci_dev_t *p) {
         klog("amdgpu: %s", amdgpu_dce_status());
     }
     if (did_apply && amdgpu_dce_active()) {
-        snprintf(summary, sizeof summary, "read-only MMIO probe + DCE modeset applied (physical validation pending)");
-        set_status("%s: read-only probe OK; DCE modeset requested/applied; physical validation not performed", name);
+        snprintf(summary, sizeof summary, "MMIO probe + DCE modeset applied%s%s%s (physical validation pending)",
+                 did_mem ? " + VRAM" : "", did_gart ? "/GART" : "",
+                 did_cmd ? "/PM4 ring" : "");
+        set_status("%s: probe OK; DCE modeset requested/applied%s%s%s; physical validation not performed",
+                   name, did_mem ? ", VRAM ready" : "", did_gart ? ", GART ready" : "",
+                   did_cmd ? ", GFX ring ready" : "");
     } else if (did_validate) {
-        snprintf(summary, sizeof summary, "read-only MMIO probe + DCE validation report (no writes)");
-        set_status("%s: read-only probe OK; DCE validation report only; physical validation not performed", name);
+        snprintf(summary, sizeof summary, "MMIO probe + DCE validation report%s%s%s (read-only for display)",
+                 did_mem ? " + VRAM" : "", did_gart ? "/GART" : "",
+                 did_cmd ? "/PM4 ring" : "");
+        set_status("%s: probe OK; DCE validation report only%s%s%s; physical validation not performed",
+                   name, did_mem ? ", VRAM ready" : "", did_gart ? ", GART ready" : "",
+                   did_cmd ? ", GFX ring ready" : "");
+    } else if (did_mem || did_gart || did_cmd) {
+        snprintf(summary, sizeof summary, "MMIO probe%s%s%s; firmware display untouched; physical validation pending",
+                 did_mem ? " + VRAM" : "", did_gart ? "/GART" : "",
+                 did_cmd ? "/PM4 ring" : "");
+        set_status("%s: probe OK%s%s%s; physical validation not performed",
+                   name, did_mem ? ", VRAM ready" : "", did_gart ? ", GART ready" : "",
+                   did_cmd ? ", GFX ring ready" : "");
+    } else if (active_opts.mem || active_opts.gtt || active_opts.cmd) {
+        snprintf(summary, sizeof summary, "read-only MMIO probe only; requested memory/command stage unavailable; CPU fallback");
+        set_status("%s: read-only probe OK; requested VRAM/GART/command stage unavailable; CPU fallback retained", name);
     } else {
         snprintf(summary, sizeof summary, "read-only MMIO probe only; firmware display untouched");
     }
@@ -396,6 +442,24 @@ void amdgpu_diagnostics(char *out, size_t cap) {
         out[used++] = ' ';
         out[used] = 0;
         amdgpu_dce_diagnostics(out + used, cap - used);
+    }
+    size_t used = strlen(out);
+    if (used + 1u < cap) {
+        out[used++] = '\n';
+        out[used] = 0;
+        amdgpu_mem_diagnostics(out + used, cap - used);
+    }
+    used = strlen(out);
+    if (used + 1u < cap) {
+        out[used++] = '\n';
+        out[used] = 0;
+        amdgpu_gart_diagnostics(out + used, cap - used);
+    }
+    used = strlen(out);
+    if (used + 1u < cap) {
+        out[used++] = '\n';
+        out[used] = 0;
+        amdgpu_cmd_diagnostics(out + used, cap - used);
     }
 }
 

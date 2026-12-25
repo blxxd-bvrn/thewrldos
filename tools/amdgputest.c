@@ -21,6 +21,8 @@ static int log_calls;
 static int checks, failures;
 static bool dce_active, dce_validate_result, dce_apply_result;
 static int validate_calls, apply_calls, dce_diag_calls;
+static bool mem_result = true, gart_result = true, cmd_result = true;
+static int mem_calls, gart_calls, cmd_calls, mem_diag_calls, gart_diag_calls, cmd_diag_calls;
 
 bootinfo_t bootinfo;
 fb_info_t fb_info;
@@ -46,6 +48,8 @@ static void reset(void) {
     dce_active = false;
     dce_validate_result = dce_apply_result = true;
     validate_calls = apply_calls = dce_diag_calls = 0;
+    mem_result = gart_result = cmd_result = true;
+    mem_calls = gart_calls = cmd_calls = mem_diag_calls = gart_diag_calls = cmd_diag_calls = 0;
     memcpy(mmio_snapshot, mmio, sizeof mmio);
 }
 
@@ -95,6 +99,26 @@ __attribute__((weak)) const char *amdgpu_dce_status(void) {
 __attribute__((weak)) void amdgpu_dce_diagnostics(char *out, size_t cap) {
     dce_diag_calls++;
     if (out && cap) snprintf(out, cap, "DCE stage: read-only stub diagnostics");
+}
+
+/* VRAM/GART/PM4 stubs (weak so the real stages can also be linked). */
+__attribute__((weak)) bool amdgpu_mem_probe(void) { mem_calls++; return mem_result; }
+__attribute__((weak)) bool amdgpu_gart_probe(void) { gart_calls++; return gart_result; }
+__attribute__((weak)) bool amdgpu_cmd_probe(void) { cmd_calls++; return cmd_result; }
+__attribute__((weak)) const char *amdgpu_mem_status(void) { return mem_result ? "stub VRAM ready (not physically validated)" : "stub VRAM failed"; }
+__attribute__((weak)) const char *amdgpu_gart_status(void) { return gart_result ? "stub GART ready (not physically validated)" : "stub GART failed"; }
+__attribute__((weak)) const char *amdgpu_cmd_status(void) { return cmd_result ? "stub PM4 ring ready (not physically validated)" : "stub PM4 ring failed"; }
+__attribute__((weak)) void amdgpu_mem_diagnostics(char *out, size_t cap) {
+    mem_diag_calls++;
+    if (out && cap) snprintf(out, cap, "VRAM stage: stub diagnostics");
+}
+__attribute__((weak)) void amdgpu_gart_diagnostics(char *out, size_t cap) {
+    gart_diag_calls++;
+    if (out && cap) snprintf(out, cap, "GART stage: stub diagnostics");
+}
+__attribute__((weak)) void amdgpu_cmd_diagnostics(char *out, size_t cap) {
+    cmd_diag_calls++;
+    if (out && cap) snprintf(out, cap, "CMD stage: stub diagnostics");
 }
 
 static pci_dev_t dev(uint16_t vendor, uint16_t device, uint8_t cls) {
@@ -222,6 +246,32 @@ static void stage_tests(void) {
     reset(); bootinfo.cmdline = "amdgpu=probe,validate";
     check("comma-combined probe+validate runs validation only", amdgpu_probe(&p) &&
           validate_calls == 1 && apply_calls == 0);
+
+    reset(); bootinfo.cmdline = "amdgpu=mem";
+    check("amdgpu=mem runs only VRAM stage", amdgpu_probe(&p) &&
+          mem_calls == 1 && gart_calls == 0 && cmd_calls == 0 &&
+          validate_calls == 0 && strstr(amdgpu_stage_summary(), "VRAM"));
+    reset(); bootinfo.cmdline = "amdgpu=gtt";
+    check("amdgpu=gtt implies VRAM and runs GART", amdgpu_probe(&p) &&
+          mem_calls == 1 && gart_calls == 1 && cmd_calls == 0);
+    reset(); bootinfo.cmdline = "amdgpu=cmd";
+    check("amdgpu=cmd implies VRAM and runs PM4 ring", amdgpu_probe(&p) &&
+          mem_calls == 1 && gart_calls == 0 && cmd_calls == 1);
+    reset(); bootinfo.cmdline = "amdgpu=all";
+    check("amdgpu=all runs VRAM+GART+CMD+validate (not modeset)", amdgpu_probe(&p) &&
+          mem_calls == 1 && gart_calls == 1 && cmd_calls == 1 &&
+          validate_calls == 1 && apply_calls == 0);
+    reset(); bootinfo.cmdline = "amdgpu=mem,cmd"; mem_result = false;
+    check("failed VRAM stage skips GART/command and reports fallback", amdgpu_probe(&p) &&
+          mem_calls == 1 && gart_calls == 0 && cmd_calls == 0 &&
+          strstr(amdgpu_stage_summary(), "unavailable") &&
+          strstr(amdgpu_status(), "CPU fallback"));
+    char dg[1536];
+    amdgpu_diagnostics(dg, sizeof dg);
+    check("diagnostics include VRAM/GART/CMD stage stubs",
+          mem_diag_calls == 1 && gart_diag_calls == 1 && cmd_diag_calls == 1 &&
+          strstr(dg, "VRAM stage:") && strstr(dg, "GART stage:") &&
+          strstr(dg, "CMD stage:"));
 }
 
 int main(void) {

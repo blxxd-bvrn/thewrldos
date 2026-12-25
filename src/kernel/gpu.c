@@ -196,7 +196,7 @@ void gpu_diagnostics(char *out, size_t cap) {
                     i, dev->info.name, dev->info.driver, dev->pci.bus, dev->pci.dev, dev->pci.fn,
                     dev->pci.vendor, dev->pci.device, dev->match_score, dev->info.capabilities);
         if (dev->ops && dev->ops->diagnostics) {
-            char detail[512];
+            char detail[2048];
             detail[0] = 0;
             dev->ops->diagnostics(dev, detail, sizeof detail);
             if (detail[0]) diag_append(out, cap, "%s%s", detail,

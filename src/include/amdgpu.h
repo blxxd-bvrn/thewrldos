@@ -1,5 +1,6 @@
-/* AMD GCN / DCE physical GPU bring-up (read-only probe + opt-in DCE modeset).
- * No driver or modeset is claimed until explicitly requested and validated. */
+/* AMD GCN1..GCN4 / DCE bring-up: opt-in probe, DCE validation/modeset,
+ * VRAM/GART memory manager and PM4 GFX ring submission.  No driver, display
+ * handoff or ring is claimed until explicitly requested; failures fall back. */
 #ifndef AMDGPU_H
 #define AMDGPU_H
 #include "kernel.h"

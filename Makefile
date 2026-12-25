@@ -1050,6 +1050,9 @@ build64/amdgputest: tools/amdgputest.c src/kernel/amdgpu.c $(wildcard src/includ
 build64/amdgpu_dcetest: tools/amdgpu_dcetest.c src/kernel/amdgpu_dce.c src/kernel/modeset.c $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -DAMDGPU_HOST_TEST -o $@ tools/amdgpu_dcetest.c src/kernel/amdgpu_dce.c src/kernel/modeset.c
+build64/amdgpu_coretest: tools/amdgpu_coretest.c src/kernel/amdgpu_mem.c src/kernel/amdgpu_cmd.c $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -DAMDGPU_HOST_TEST -o $@ tools/amdgpu_coretest.c src/kernel/amdgpu_mem.c src/kernel/amdgpu_cmd.c
 # NVIDIA Nouveau-style bring-up: read-only PCI/BAR0 BOOT0/BOOT1 probe and
 # diagnostics, exercised on the host with mocked PCI/MMIO.
 build64/nouveautest: tools/nouveautest.c src/kernel/nouveau.c src/include/nouveau.h src/include/nouveau_internal.h $(wildcard src/include/*.h)
@@ -1065,10 +1068,11 @@ check-gsp: build64/gsptest
 	./build64/gsptest
 check-modeset: build64/modesettest
 	./build64/modesettest
-check-amd: build64/amdgputest build64/amdgpu_dcetest
+check-amd: build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest
 	./build64/amdgputest
 	./build64/amdgpu_dcetest
-check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest build64/gpudetecttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/nouveautest build64/gsptest
+	./build64/amdgpu_coretest
+check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest build64/gpudetecttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest build64/nouveautest build64/gsptest
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest
@@ -1077,6 +1081,7 @@ check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtes
 	./build64/gpuvaltest
 	./build64/amdgputest
 	./build64/amdgpu_dcetest
+	./build64/amdgpu_coretest
 	./build64/nouveautest
 	./build64/gsptest
 check-all: check-intel check-amd check-storage
@@ -1095,7 +1100,7 @@ build64/storagetest: tools/storagetest.c src/kernel/blk.c src/include/disk.h $(w
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -DSTORAGE_HOST_TEST -o $@ tools/storagetest.c src/kernel/blk.c
 check-storage: build64/storagetest
 	./build64/storagetest
-check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/hdatest build64/acpitest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest
+check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/hdatest build64/acpitest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest
 	./build64/shadertest
 	./build64/d3d10test
 	./build64/shadergputest
@@ -1109,6 +1114,7 @@ check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build6
 	./build64/gpuvaltest
 	./build64/amdgputest
 	./build64/amdgpu_dcetest
+	./build64/amdgpu_coretest
 bench-shaders: build64/shadertest
 	./build64/shadertest --bench
 build64/basicfbtest: tools/basicfbtest.c src/gui/basicfb.c src/kernel/bootinfo.c src/include/basicfb.h src/include/fbmap.h src/include/bootinfo.h

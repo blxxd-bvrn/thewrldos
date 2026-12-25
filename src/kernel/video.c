@@ -318,7 +318,7 @@ void video_init(void) {
             bool ok = amdgpu_probe(&devs[i]);
             klog("amdgpu: %s", amdgpu_status());
             if (ok) {
-                char diag[640];
+                char diag[3072];
                 amdgpu_diagnostics(diag, sizeof diag);
                 klog("amdgpu: %s", diag);
             }

@@ -1100,15 +1100,19 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       texture paths); `display` prints stage, BAR, forcewake, GTT, display, modeset, RCS and
       3D diagnostics. See [Intel GPU bring-up](docs/INTEL_GPU.md).
     - **AMD GCN/DCE bring-up driver** (`amdgpu`, `src/kernel/amdgpu.c`,
-      `amdgpu_dce.c`, `src/include/amdgpu.h`): opt-in AMD GCN1-4/DCE6-11 support.
-      `amdgpu=probe` maps BAR5 read-only and logs the PCI ID/GCN/DCE family;
-      `amdgpu=validate` adds a read-only DCE timing/plane/clock snapshot; and
-      `amdgpu=modeset` performs an experimental DCE timing/primary-plane commit
-      using the generic modeset core, reusing the firmware framebuffer and
-      restoring every touched register on failure. No display PLL/link training,
-      VRAM/GART allocation or 3D path yet; no physical AMD validation has been
-      completed. See [AMD GCN/DCE](docs/AMD_GCN.md); `make check-amd` runs the
-      host tests.
+      `amdgpu_dce.c`, `amdgpu_mem.c`, `amdgpu_cmd.c`, `src/include/amdgpu.h`):
+      opt-in AMD GCN1-4/DCE6-11 support. `amdgpu=probe` maps BAR5 read-only and
+      logs the PCI ID/GCN/DCE family; `amdgpu=validate` adds a read-only
+      real-register DCE timing/plane/clock snapshot; `amdgpu=modeset` performs an
+      experimental DCE same-mode timing/primary-plane commit reusing the firmware
+      framebuffer with snapshot/rollback; `amdgpu=mem` manages VRAM allocation
+      and reserves the active scanout range; `amdgpu=gtt` adds a 256 MiB
+      context-0 GART with a PTE table in VRAM; and `amdgpu=cmd` (or `ring`) adds
+      a PM4-encoded GCN GFX ring with completion fences, timeout reset/retry and
+      wedge/pin handling. `amdgpu=all` enables `mem,gtt,cmd,validate` (not
+      modeset). No display PLL/link training, GPU shader/3D backend or physical
+      AMD validation yet; 3D remains CPU-rendered. See
+      [AMD GCN/DCE](docs/AMD_GCN.md); `make check-amd` runs the host tests.
     - **VirtIO GPU 2D/3D accelerator** (`virtgpu`, `src/kernel/virtgpu.c`,
       `src/kernel/gpu3d_virgl.c`): QEMU/KVM's
       **virtio-gpu** and **virtio-vga** adapters (1af4:1050 or legacy 1af4:1010). A guest-RAM
@@ -1154,8 +1158,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       write-combining, so a real GPU gets a native-resolution, faster surface; a 24-bit boot mode
       is converted too. The Intel Gen9 bring-up driver above has opt-in GTT, RCS probe,
       same-mode scanout-flip and host-tested full-modeset stages, but physical Intel
-      validation is still pending; NVIDIA (GSP firmware preparation/diagnostics only) and AMD
-      have no full driver, WRLD Basic Display remains the universal scanout fallback, and
+      validation is still pending; AMD has opt-in GCN1-4 VRAM/GART/PM4/DCE stages but no
+      3D or full display PLL/link driver, NVIDIA has GSP preparation/diagnostics only,
+      WRLD Basic Display remains the universal scanout fallback, and
       the display-engine half of HDMI audio still needs a
       full GPU display driver.
   - **Sound (`audio.c`):**
