@@ -1252,20 +1252,37 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
     works on any ACPI machine; restart uses the ACPI reset register, then port 0xCF9, then the
     keyboard controller.
   - Serial (COM1) kernel log.
-- **Storage:**
+- **Storage:** (the full capability matrix, health rules and honest limits are in
+  [`docs/STORAGE.md`](docs/STORAGE.md))
   - Disk controllers behind one block-device layer (`blk.c`), all polled and found by a PCI scan
-    of every bus (VMware puts NVMe and SAS controllers behind bridges):
-    - IDE/ATA (`ata.c`): bus-master DMA with a PIO fallback, LBA28/LBA48.
-    - SATA AHCI (`ahci.c`): Intel ICH/PCH, QEMU q35, VirtualBox and VMware SATA; BIOS hand-off.
-    - NVMe (`nvme.c`): admin + one I/O queue pair, PRP lists, every namespace, 512-byte or 4 KB blocks.
-    - SCSI (`scsi.c`): INQUIRY / REPORT LUNS discovery, READ CAPACITY(10/16), READ/WRITE(10/16),
-      SYNCHRONIZE CACHE, over these host adapters:
-      - LSI Logic Fusion-MPT (`mpt.c`): 53C1030 and SAS1064/1068, i.e. VMware's and VirtualBox's
-        "LSI Logic" and "LSI Logic SAS" (doorbell handshake, request/reply FIFOs).
-      - VMware Paravirtual SCSI (`pvscsi.c`).
-      - virtio-scsi (`virtio.c`).
-    - virtio-blk (`virtio.c`). Both virtio drivers handle the virtio 1.0 and the legacy PCI transport.
-    - Disks with 4 KB sectors are read and written with read-modify-write of partial blocks.
+    of every bus (VMware puts NVMe and SAS controllers behind bridges). Per-disk or per-adapter
+    serialization, 512-byte-sector compatibility, per-disk scratch for 4Kn read-modify-write,
+    discard/write-zero splitting, I/O and error counters, and per-disk capability/health reporting.
+  - IDE/ATA (`ata.c`): bus-master DMA with a PIO fallback, LBA28/LBA48, cache flush, IDENTIFY
+    serial/firmware/physical-block metadata.
+  - SATA AHCI (`ahci.c`): Intel ICH/PCH, QEMU q35, VirtualBox and VMware SATA; BIOS hand-off, HBA
+    reset and COMRESET recovery; NCQ FPDMA reads/writes (one outstanding command, legacy fallback),
+    DSM TRIM when IDENTIFY reports it, and checksum-verified SMART health/temperature.
+  - NVMe (`nvme.c`): admin queue plus up to four polling I/O queue pairs, PRP lists, active
+    namespace discovery, 512-byte through 4 KB blocks, Dataset Management deallocate, write zeroes,
+    SMART log page health/wear/temperature, and bounded reset/reinit after a timeout.
+  - SCSI (`scsi.c`): INQUIRY (with VPD 0x80 serial and VPD 0xB0 block limits) / REPORT LUNS
+    discovery, READ CAPACITY(10/16), READ/WRITE(10/16), SYNCHRONIZE CACHE, fixed/descriptor sense
+    decoding with bounded UNIT ATTENTION/BUSY/becoming-ready retries, UNMAP discard and WRITE SAME(16)
+    zeroing, over these host adapters:
+    - LSI Logic Fusion-MPT (`mpt.c`): 53C1030 and SAS1064/1068, i.e. VMware's and VirtualBox's
+      "LSI Logic" and "LSI Logic SAS" (doorbell handshake, request/reply FIFOs, sense capture).
+    - VMware Paravirtual SCSI (`pvscsi.c`), with sense capture and bounded polling.
+    - virtio-scsi (`virtio.c`), with multiple request virtqueues when the device offers them.
+    - LSI MegaRAID SAS MFI (`megasas.c`): 8708EM2/1078 and 9260/2108-class adapters, logical-drive
+      discovery through LD_GET_LIST and SCSI pass-through to the shared SCSI core.
+  - virtio-blk (`virtio.c`): virtio 1.0 and legacy PCI transport, multi-queue when offered,
+    DISCARD/WRITE ZEROES, topology, read-only and device-ID reporting.
+  - USB mass storage (`src/usb/usb.c`): Bulk-Only Transport with multiple LUNs, READ/WRITE(10/16),
+    READ CAPACITY(10/16), REQUEST SENSE retries, BOT reset recovery and VPD serial.
+  - Disks with 4 KB sectors are read and written with read-modify-write of partial blocks.
+    `lsblk` (alias `diskinfo`) shows the storage capability and health matrix; `lsblk -v` adds real
+    capacity and I/O counters.
   - MBR partition tables.
   - **Read/write FAT32** driver (in Rust: `rust/src/fat32.rs`): format, long file names,
     create/replace, recursive delete, rename/move, in-memory FAT with write-back.
@@ -2551,10 +2568,15 @@ used to test every screen above, including a full install from a blank disk.
 - **Storage:**
   - The live CD runs from RAM.
   - An installed system keeps `C:` on an NTFS or FAT32 partition of an IDE, SATA, NVMe, SCSI or
-    virtio disk, or of a USB disk on any of the supported USB controllers. BusLogic and the LSI 53C895A (QEMU's
-    `-drive if=scsi` default) are not supported. Hyper-V's synthetic SCSI is not supported either,
-    so use a generation 1 VM's IDE disk.
-  - Disks with 4 KB sectors (4Kn) can't be installed to: a BIOS can't start from them.
+    virtio disk, or of a USB disk on any of the supported USB controllers. BusLogic, the LSI 53C895A
+    (QEMU's `-drive if=scsi` default), AM53C974 and Hyper-V's synthetic SCSI are not supported;
+    use an IDE/SATA/NVMe/SCSI disk instead (generation 1 Hyper-V VMs can use IDE).
+  - Intel RST/RAID mode, SATA port multipliers, SAS expanders, software RAID/multipath, iSCSI,
+    Fibre Channel and NVMe-oF are not implemented. MegaRAID logical drives use MFI pass-through;
+    RAID creation/management and controller health are not exposed. See
+    `docs/STORAGE.md` for the exact per-driver capabilities and validation status.
+  - Disks with 4 KB sectors (4Kn) can't be installed to: a BIOS can't start from them. The block
+    layer can still use 4Kn data disks.
   - At boot the whole partition is loaded into memory and changes are written back, so the
     installed system's size is limited by RAM.
   - **Boot:** the CD is a MBR/EFI hybrid image: PC BIOS, 64-bit UEFI and 32-bit UEFI boot it

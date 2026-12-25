@@ -168,6 +168,8 @@ if [ "${WRLD_CLASSIC:-0}" != "1" ] && [ ! -f "$BUILD_DIR/.wpe-sdk/lib/pkgconfig/
 fi
 
 # ---- 3. build -------------------------------------------------------------
+say "Running storage host checks"
+make -C "$BUILD_DIR" check-storage
 # Do not retain a previous engine's libraries when switching WPE/WebKitGTK/Classic.
 # Kernel objects stay cached; only the staged Linux userland is rebuilt.
 rm -rf "$BUILD_DIR/build64/linuxroot"

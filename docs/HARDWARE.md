@@ -51,10 +51,22 @@ None of it has been verified on a physical machine by this project yet: a report
 
 - **IDE/PATA:** every PCI IDE controller, in compatibility mode (the legacy ports) or PCI native mode
   (most SATA controllers set to "IDE" in the BIOS, and many later PATA chips), with bus-master DMA
-  when the controller has it. With no PCI IDE controller the legacy ports are probed anyway.
-- **SATA (AHCI)**, with the BIOS hand-off, **NVMe**, **USB mass storage**, and the SCSI adapters VMs use.
-- Unsupported: RAID mode ("Intel RST" with remapped NVMe, most RAID controllers). Switch the BIOS to
-  AHCI.
+  when the controller has it, LBA28/LBA48 and cache flush. With no PCI IDE controller the legacy ports
+  are probed anyway.
+- **SATA (AHCI):** BIOS hand-off, HBA reset, COMRESET recovery, NCQ FPDMA path with legacy fallback,
+  DSM TRIM and SMART health when the device reports them.
+- **NVMe:** up to four polling I/O queue pairs, PRP lists, active namespace discovery, 512B-4KB
+  formats, DSM deallocate, write zeroes, SMART health/wear and bounded reset/reinit.
+- **SCSI:** shared discovery/capacity/sense/UNMAP/WRITE SAME core over Fusion-MPT 1.x (53C1030,
+  SAS1064/1068), VMware PVSCSI, virtio-scsi (multi-queue when offered) and MegaRAID SAS MFI
+  (1078/2108-class logical drives). **USB mass storage** uses BOT with multi-LUN, sense retry and
+  reset recovery.
+- The per-disk capability/health matrix is available in the kernel log and
+  `lsblk`/`diskinfo` (`lsblk -v`), and documented in [`STORAGE.md`](STORAGE.md).
+- Unsupported: RAID mode ("Intel RST" with remapped NVMe, RAID array management), SATA port
+  multipliers, SAS expanders, software RAID/multipath, iSCSI/NVMe-oF, BusLogic, LSI 53C895A,
+  AM53C974 and Hyper-V synthetic SCSI. Switch RAID-mode SATA controllers to AHCI. Physical
+  validation of enterprise RAID/SAS controllers is still outstanding.
 
 ## Graphics, sound and network
 

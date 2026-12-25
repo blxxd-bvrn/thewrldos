@@ -55,6 +55,7 @@ static inline uint32_t rd(pvscsi_t *p, int off) { return *(volatile uint32_t *)(
 
 static int pv_exec(scsi_host_t *h, int target, int lun, const uint8_t *cdb, int cdblen, void *buf, uint32_t len, int dir) {
     pvscsi_t *p = h->priv;
+    h->sense_len = 0;
     if (len > 65536 || cdblen > 16) return -1;
     uint32_t mask = (1u << p->state->reqNumEntriesLog2) - 1;
     req_desc_t *r = &p->req[p->state->reqProdIdx & mask];
@@ -73,14 +74,30 @@ static int pv_exec(scsi_host_t *h, int target, int lun, const uint8_t *cdb, int 
     wr(p, rwcmd ? REG_KICK_RW : REG_KICK_NON_RW, 0);
     uint32_t t0 = timer_ticks();
     for (;;) {
-        while (p->state->cmpConsIdx == p->state->cmpProdIdx)
-            if (timer_ticks() - t0 > 10000) { klog("pvscsi: command %02x to target %d timed out", cdb[0], target); return -1; }
+        while (p->state->cmpConsIdx == p->state->cmpProdIdx) {
+            if (timer_ticks() - t0 > 10000) {
+                klog("pvscsi: command %02x to target %d lun %d timed out (ring %u/%u)",
+                     cdb[0], target, lun, p->state->cmpConsIdx, p->state->cmpProdIdx);
+                return -1;
+            }
+            boot_io_yield();
+        }
         uint32_t cmask = (1u << p->state->cmpNumEntriesLog2) - 1;
         cmp_desc_t c = p->cmp[p->state->cmpConsIdx & cmask];
         p->state->cmpConsIdx++;
         if (c.context != p->ctx) continue;
         if (c.hostStatus == 0x11 || c.hostStatus == 0x21) return -1;      /* selection timeout: no device */
-        if (c.hostStatus && c.hostStatus != 0x0C && c.hostStatus != 0x12 && c.hostStatus != 0x0A && c.hostStatus != 0x0B) return -1;
+        if (c.hostStatus && c.hostStatus != 0x0C && c.hostStatus != 0x12 && c.hostStatus != 0x0A && c.hostStatus != 0x0B) {
+            klog("pvscsi: command %02x host status %x to target %d lun %d", cdb[0], c.hostStatus, target, lun);
+            return -1;
+        }
+        if (c.scsiStatus == 2 || c.senseLen > 0) {
+            uint32_t n = c.senseLen > sizeof h->sense ? (uint32_t)sizeof h->sense : c.senseLen;
+            if (n) {
+                memcpy(h->sense, p->sense, n);
+                h->sense_len = (int)n;
+            }
+        }
         if (dir == 1 && !c.scsiStatus) memcpy(buf, p->buf, len);
         return c.scsiStatus;
     }
@@ -118,6 +135,8 @@ static void pv_init(pci_dev_t *pd) {
     p->host.max_target = 63;
     p->host.max_lun = 7;
     p->host.max_xfer = 65536;
+    p->host.queue_depth = 1u << p->state->reqNumEntriesLog2;
+    snprintf(p->host.transport, sizeof p->host.transport, "pvscsi");
     klog("pvscsi: VMware PVSCSI at %x, %u request slots", (uint32_t)base, 1u << p->state->reqNumEntriesLog2);
     dev_claim(pd, &drv_pvscsi, "VMware PVSCSI controller");
     scsi_scan(&p->host);

@@ -8,11 +8,64 @@
  * virtio) registers its disks here; everything above (MBR, FAT32, NTFS,
  * Setup, persistence) only uses blk_read / blk_write in 512-byte sectors. */
 typedef struct blkdev blkdev_t;
+
+/* ---- storage capability / health matrix ----
+ * Drivers advertise only what they actually implement and the device actually
+ * reported; nothing here is inferred from a controller family name. */
+#define BLK_F_FLUSH        (1ull << 0)   /* device has a working cache flush */
+#define BLK_F_TRIM         (1ull << 1)   /* discard / UNMAP / DSM TRIM path */
+#define BLK_F_ZEROES       (1ull << 2)   /* hardware write-zeroes / WRITE SAME */
+#define BLK_F_NCQ          (1ull << 3)   /* SATA NCQ command path usable */
+#define BLK_F_MQ           (1ull << 4)   /* more than one hardware queue created */
+#define BLK_F_LBA64        (1ull << 5)   /* 64-bit logical block addressing */
+#define BLK_F_FUA          (1ull << 6)   /* forced-unit-access writes supported */
+#define BLK_F_WRITE_CACHE  (1ull << 7)   /* volatile write cache is enabled */
+#define BLK_F_HOTPLUG      (1ull << 8)   /* driver polls/recovers a removable link */
+#define BLK_F_SENSE        (1ull << 9)   /* SCSI sense data is captured and decoded */
+#define BLK_F_SMART        (1ull << 10)  /* health telemetry was read from the device */
+#define BLK_F_RMW          (1ull << 11)  /* >512 native blocks, partial I/O via RMW */
+#define BLK_F_RO           (1ull << 12)  /* read-only medium or write-protected */
+#define BLK_F_PASSTHRU     (1ull << 13)  /* driver has a raw command/health hook */
+
+enum { BLK_HEALTH_UNKNOWN = 0, BLK_HEALTH_OK = 1, BLK_HEALTH_WARNING = 2,
+       BLK_HEALTH_CRITICAL = 3, BLK_HEALTH_FAILED = 4 };
+
+typedef struct {
+    uint64_t features;              /* BLK_F_* */
+    uint32_t physical_bsize;        /* physical block size in bytes */
+    uint32_t alignment_offset;      /* bytes */
+    uint32_t queues;                /* hardware queues/ports actually in use */
+    uint32_t queue_depth;           /* command slots per queue (hardware limit) */
+    uint32_t max_discard_blocks;    /* native blocks per discard command, 0=driver default */
+    uint32_t discard_granularity;   /* native blocks */
+    uint32_t max_zeroes_blocks;     /* native blocks per hardware zero command */
+    uint32_t resets;                /* controller/port recoveries performed */
+    uint32_t errors;                /* failed public block I/O requests */
+    uint32_t retries;               /* command retries performed by the driver */
+    uint64_t read_blocks;           /* native blocks transferred successfully */
+    uint64_t write_blocks;
+    uint64_t discard_blocks;
+    uint64_t zero_blocks;
+    int16_t  temperature_c;
+    uint8_t  temp_valid;
+    uint8_t  life_used_pct;         /* NVMe percentage used, or 0 when unknown */
+    uint8_t  health;                /* BLK_HEALTH_* */
+    uint8_t  critical_flags;        /* controller-defined warning bitmap */
+    char serial[21];
+    char firmware[9];
+    char transport[16];
+    char last_error[96];
+} blk_info_t;
+
 typedef struct {
     /* n <= max_blocks native blocks; buf is any kernel memory */
     bool (*read)(blkdev_t *d, uint64_t blk, uint32_t n, void *buf);
     bool (*write)(blkdev_t *d, uint64_t blk, uint32_t n, const void *buf);
     bool (*flush)(blkdev_t *d);
+    /* optional native-block discard / hardware zeroing (appended, old drivers
+     * keep working with these fields zeroed) */
+    bool (*discard)(blkdev_t *d, uint64_t blk, uint32_t n);
+    bool (*write_zeroes)(blkdev_t *d, uint64_t blk, uint32_t n);
 } blkops_t;
 struct blkdev {
     int index;                 /* Disk 0, 1, ... */
@@ -34,6 +87,11 @@ struct blkdev {
     bool (*eject)(blkdev_t *d);
     /* IDE (ata.c) */
     int bus, slave; uint16_t io, ctl; bool lba48, dma;
+    /* ---- storage matrix (appended) ---- */
+    blk_info_t info;           /* capabilities, health, counters */
+    uint8_t *rmw_buf;          /* private native block scratch for partial 4Kn I/O */
+    volatile int io_lock;      /* fallback lock; block layer serializes this disk */
+    volatile int *io_lock_ptr; /* optional shared controller/adapter lock */
 };
 #define BLK_MAX 16
 extern char blk_failed[160];               /* a disk that was found but did not work (for Setup) */
@@ -47,6 +105,15 @@ bool blk_read(blkdev_t *d, uint32_t lba, uint32_t count, void *buf);
 bool blk_write(blkdev_t *d, uint32_t lba, uint32_t count, const void *buf);
 bool blk_zero(blkdev_t *d, uint32_t lba, uint32_t count);
 bool blk_flush(blkdev_t *d);                           /* flush the device's write cache (true when it has none) */
+bool blk_discard(blkdev_t *d, uint32_t lba, uint32_t count);  /* whole native blocks only; false if unsupported */
+bool blk_write_zeroes(blkdev_t *d, uint32_t lba, uint32_t count); /* hardware zeroing; false if unsupported */
+const blk_info_t *blk_info(blkdev_t *d);               /* NULL when dead/unknown; otherwise driver-owned snapshot */
+bool blk_has_feature(blkdev_t *d, uint64_t feature);
+void blk_set_error(blkdev_t *d, const char *fmt, ...); /* record the last error text */
+void blk_clear_error(blkdev_t *d);
+const char *blk_health_name(uint8_t health);
+void blk_caps_string(const blkdev_t *d, char *buf, int cap);   /* "flush,trim,lba64,..." */
+void blk_health_string(const blkdev_t *d, char *buf, int cap); /* "ok, 36 C, life 2%, errors 0, resets 0" */
 void blk_describe(blkdev_t *d, char *buf, int cap);   /* "IDE disk 0:1 \"QEMU HARDDISK\" 8192 MB" */
 /* drivers (each probes PCI and calls blk_register for every disk it finds) */
 void ata_probe(void);
@@ -54,6 +121,7 @@ void ahci_probe(void);
 void nvme_probe(void);
 void virtio_probe(void);
 void mpt_probe(void);
+void megasas_probe(void);
 void pvscsi_probe(void);
 /* SCSI/ATAPI multimedia commands shared by the CD/DVD drivers (scsi.c): a command runner, and
  * the TEST UNIT READY + READ CAPACITY / START STOP UNIT built on it */
@@ -71,6 +139,12 @@ struct scsi_host {
     int busno, max_target, max_lun;
     uint32_t max_xfer;         /* bytes per command */
     void *priv;
+    /* ---- storage matrix (appended) ---- */
+    uint32_t queue_depth;      /* command slots the adapter can offer */
+    volatile int io_lock;      /* adapters: serialize shared controller state */
+    uint8_t sense[64];         /* adapters: CHECK CONDITION sense data, when captured */
+    int sense_len;
+    char transport[16];        /* "mpt1", "pvscsi", "virtio-scsi", ... */
 };
 void scsi_scan(scsi_host_t *h);
 /* DMA helpers: memory the devices can reach (identity-mapped, below 4 GiB) */

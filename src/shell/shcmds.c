@@ -498,14 +498,34 @@ static int b_logoff(const char *cwd, int argc, char **argv, io_t *io) {
 }
 static int b_lsblk(const char *cwd, int argc, char **argv, io_t *io) {
     if (!blk_count()) { out_s(io, "No hard disks.\n"); return 0; }
+    bool verbose = argc > 1 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--verbose") || !strcmp(argv[1], "health"));
     for (int i = 0; i < blk_count(); i++) {
         blkdev_t *d = blk_get(i);
         char b[128]; blk_describe(d, b, sizeof b);
         out_f(io, "Disk %d  %s\n", i, b);
+        char caps[160], health[320];
+        blk_caps_string(d, caps, sizeof caps);
+        blk_health_string(d, health, sizeof health);
+        out_f(io, "        %u-byte logical / %u-byte physical, %u queue%s x depth %u, transport %s\n",
+              (unsigned)d->bsize, (unsigned)(d->info.physical_bsize ? d->info.physical_bsize : d->bsize),
+              (unsigned)(d->info.queues ? d->info.queues : 1), (d->info.queues > 1) ? "s" : "",
+              (unsigned)(d->info.queue_depth ? d->info.queue_depth : 1),
+              d->info.transport[0] ? d->info.transport : (d->kind ? d->kind : "unknown"));
+        out_f(io, "        Capabilities: %s\n        Health: %s\n", caps, health);
         part_t p[4];
         if (!mbr_read(d, p)) { out_s(io, "        (no partition table)\n"); continue; }
         for (int k = 0; k < 4; k++)
             if (p[k].type) out_f(io, "        Partition %d  %-12s %8u MB%s\n", k + 1, part_type_name(p[k].type), p[k].sectors / 2048, p[k].boot ? "  active" : "");
+        if (verbose && d->total_sectors) {
+            uint64_t read_blk = d->info.read_blocks, write_blk = d->info.write_blocks;
+            uint64_t discard_blk = d->info.discard_blocks, zero_blk = d->info.zero_blocks;
+            out_f(io, "        I/O: read %llu KiB, write %llu KiB, discard %llu KiB, zero %llu KiB\n",
+                  (unsigned long long)(read_blk * d->bsize / 1024), (unsigned long long)(write_blk * d->bsize / 1024),
+                  (unsigned long long)(discard_blk * d->bsize / 1024), (unsigned long long)(zero_blk * d->bsize / 1024));
+            out_f(io, "        Real capacity: %llu sectors (%llu MiB)%s\n",
+                  (unsigned long long)d->total_sectors, (unsigned long long)(d->total_sectors / 2048),
+                  d->total_sectors > d->sectors ? ", 512-byte LBA clamped to 2 TiB" : "");
+        }
     }
     return 0;
 }
@@ -597,7 +617,7 @@ static const struct { const char *name; shcmd_fn fn; } cmds[] = {
 #endif
     { "guiprof", b_guiprof }, { "theme", b_theme }, { "shutdown", b_shutdown }, { "passwd", b_passwd }, { "logoff", b_logoff },
     { "lspci", b_lspci }, { "devices", b_devices }, { "lsdev", b_devices }, { "driverquery", b_driverquery },
-    { "lsusb", b_lsusb }, { "lsblk", b_lsblk }, { "cpuinfo", b_cpuinfo },
+    { "lsusb", b_lsusb }, { "lsblk", b_lsblk }, { "diskinfo", b_lsblk }, { "cpuinfo", b_cpuinfo },
 };
 int sh_c_command(const char *name, const char *cwd, int argc, char **argv, io_t *io) {
     for (unsigned i = 0; i < ARRAY_LEN(cmds); i++) if (!strcmp(cmds[i].name, name)) return cmds[i].fn(cwd, argc, argv, io);

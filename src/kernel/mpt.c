@@ -74,9 +74,21 @@ static bool wait_state(mpt_t *m, uint32_t st, uint32_t ms) {
     return true;
 }
 
+/* Length of a fixed/descriptor SCSI sense response, 0 when no valid header
+ * is present. The adapter asked for at most 32 bytes of sense data. */
+static int mpt_sense_len(const uint8_t *s) {
+    uint8_t code = s[0] & 0x7F;
+    if (code != 0x70 && code != 0x71 && code != 0x72 && code != 0x73) return 0;
+    int len = 8 + s[7];
+    if (len > 32) len = 32;
+    return len;
+}
+
 static int mpt_exec(scsi_host_t *h, int target, int lun, const uint8_t *cdb, int cdblen, void *buf, uint32_t len, int dir) {
     mpt_t *m = h->priv;
+    h->sense_len = 0;
     if (len > 65536 || cdblen > 16) return -1;
+    memset(m->sense, 0, 64);
     uint8_t *r = m->req;
     memset(r, 0, 64);
     r[0] = target; r[1] = 0; r[3] = 0x00;                    /* SCSI IO request */
@@ -100,9 +112,14 @@ static int mpt_exec(scsi_host_t *h, int target, int lun, const uint8_t *cdb, int
     wr(m, R_REQ_FIFO, (uint32_t)dma_addr(r));
     uint32_t t0 = timer_ticks();
     for (;;) {
+        boot_io_yield();
         uint32_t v = rd(m, R_REPLY_FIFO);
         if (v == 0xFFFFFFFF) {
-            if (timer_ticks() - t0 > 10000) { klog("mpt: command %02x to target %d timed out", cdb[0], target); return -1; }
+            if (timer_ticks() - t0 > 10000) {
+                klog("mpt: command %02x to target %d lun %d timed out (ctx %x)",
+                     cdb[0], target, lun, ctx);
+                return -1;
+            }
             if ((rd(m, R_DOORBELL) & ST_MASK) == ST_FAULT) { klog("mpt: adapter fault %x", rd(m, R_DOORBELL)); return -1; }
             continue;
         }
@@ -121,6 +138,11 @@ static int mpt_exec(scsi_host_t *h, int target, int lun, const uint8_t *cdb, int
         ioc &= 0x7FFF;
         if (ioc == 0x0041 || ioc == 0x0042 || ioc == 0x0043) return -1;   /* bad bus / bad target / no device */
         if (ioc && ioc != 0x0040 && ioc != 0x0044 && ioc != 0x0045 && ioc != 0x0049 && !sstat) return -1;
+        int slen = mpt_sense_len(m->sense);
+        if (slen > 0) {
+            memcpy(h->sense, m->sense, (size_t)slen);
+            h->sense_len = slen;
+        }
         if (dir == 1 && !sstat) memcpy(buf, m->buf, MIN(len, xfer ? xfer : len));
         return sstat;
     }
@@ -181,6 +203,8 @@ static void mpt_init(pci_dev_t *pd) {
     m->host.max_target = MIN(m->max_devices - 1, 31);
     m->host.max_lun = 7;
     m->host.max_xfer = 65536;
+    m->host.queue_depth = NREPLY;
+    snprintf(m->host.transport, sizeof m->host.transport, "mpt1");
     klog("mpt: LSI %04x \"%s\", %d targets, %s", pd->device, m->host.driver, m->max_devices, m->io ? "I/O ports" : "MMIO");
     { char nm[72]; snprintf(nm, sizeof nm, "LSI Logic Fusion-MPT adapter (%s)", m->host.driver); dev_claim(pd, &drv_mpt, nm); }
     scsi_scan(&m->host);

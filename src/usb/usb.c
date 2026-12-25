@@ -560,160 +560,506 @@ typedef struct PACKED {
     uint8_t flags, lun, cblen;
     uint8_t cdb[16];
 } cbw_t;
-typedef struct PACKED { uint32_t sig, tag, residue; uint8_t status; } csw_t;
 
-typedef struct {
+typedef struct stor {
     usb_dev_t *dev;
-    uint8_t lun;
-    uint32_t tag, blocks, bsize;
+    blkdev_t *blk;
+    struct stor *next;
+    uint64_t blocks64;                  /* capacity in native blocks */
+    uint32_t blocks, bsize;             /* clamped blocks for legacy/optical bookkeeping */
+    int iface;                          /* interface number for Bulk-Only Mass Storage Reset */
+    uint32_t resets, retries;           /* recovery counters, mirrored into blk_info */
+    uint32_t last_in_len;               /* bytes received by the last IN data phase */
+    uint8_t lun, sense_key, sense_asc, sense_ascq;
+    bool rw16;                          /* device needs READ/WRITE(16) */
 } stor_t;
 
-static int stor_cmd_once(usb_dev_t *d, uint8_t lun, const uint8_t *cdb, int cdblen,
-                         void *buf, uint32_t len, bool in)
+static stor_t *stors;                   /* every disk made here, for hotplug cleanup */
+static volatile int stor_locks[128];    /* one lock per USB address, shared by its LUNs */
+
+static uint32_t stor_be32(const uint8_t *p)
 {
-    if (!d->ep_in || !d->ep_out) return -1;
-    d->toggle_in = d->toggle_out = 0;                    /* the BOT resets both at each command */
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+static uint64_t stor_be64(const uint8_t *p)
+{
+    return (uint64_t)stor_be32(p) << 32 | stor_be32(p + 4);
+}
+static uint32_t stor_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static void stor_put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
+static uint32_t stor_max_blocks(uint32_t bsize)
+{
+    uint32_t n = 65536u / bsize;
+    if (n < 1) n = 1;
+    if (n > 0xFFFFu) n = 0xFFFFu;
+    return n;
+}
+static void stor_delay_ms(uint32_t ms)
+{
+    uint32_t t0 = timer_ticks();
+    while ((int32_t)(timer_ticks() - t0) < (int32_t)ms) task_sleep(1);
+}
+static void stor_sync_stats(stor_t *s)
+{
+    if (!s->blk) return;
+    s->blk->info.resets = s->resets;
+    s->blk->info.retries = s->retries;
+}
+
+/* Bulk IN that accepts a short packet: SCSI INQUIRY/VPD may legitimately send
+ * less than the allocation length, and the next packet on the pipe is the CSW. */
+static int stor_bulk_in(usb_dev_t *d, void *buf, uint32_t len, uint32_t *got_out)
+{
+    uint8_t *p = buf;
+    uint32_t got = 0;
+    if (got_out) *got_out = 0;
+    while (got < len) {
+        uint32_t chunk = len - got;
+        if (chunk > 4096) chunk = 4096;
+        int r = d->hcd->transfer(d->hcd, d->addr, d->low_speed, d->ep_in, true,
+                                 d->maxpkt_in, &d->toggle_in, p + got, (int)chunk, 5000);
+        if (r < 0) { if (got_out) *got_out = got; return -1; }
+        if (r > (int)chunk) r = (int)chunk;
+        got += (uint32_t)r;
+        if ((uint32_t)r < chunk) break;              /* short packet or ZLP ends the phase */
+    }
+    if (got_out) *got_out = got;
+    return 0;
+}
+static int stor_bulk_out(usb_dev_t *d, const void *buf, uint32_t len, int timeout_ms)
+{
+    const uint8_t *p = buf;
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t chunk = len - done;
+        if (chunk > 4096) chunk = 4096;
+        int r = d->hcd->transfer(d->hcd, d->addr, d->low_speed, d->ep_out, false,
+                                 d->maxpkt_out, &d->toggle_out, (void *)(p + done), (int)chunk, timeout_ms);
+        if (r != (int)chunk) return -1;
+        done += chunk;
+    }
+    return 0;
+}
+
+/* One BOT transaction: CBW, optional data phase, CSW. Returns 0 when a valid
+ * CSW arrived (its status is stored in *csw_status: 0 good, 1 failed, 2 phase),
+ * -1 on a stall/transport failure or an invalid/mismatched CSW. */
+static int stor_bot_once(stor_t *s, const uint8_t *cdb, int cdblen,
+                         void *buf, uint32_t len, bool in, uint8_t *csw_status)
+{
+    usb_dev_t *d = s->dev;
+    s->last_in_len = 0;
+    if (d->gone || !d->ep_in || !d->ep_out) return -1;
+    d->toggle_in = d->toggle_out = 0;                /* both toggles reset at each command */
     cbw_t cbw;
     memset(&cbw, 0, sizeof cbw);
     static uint32_t bot_tag;
     uint32_t tag = ++bot_tag;
-    cbw.sig = 0x43425355;
+    if (!tag) tag = ++bot_tag;
+    cbw.sig = 0x43425355u;
     cbw.tag = tag;
     cbw.dlen = len;
     cbw.flags = in ? 0x80 : 0x00;
-    cbw.lun = lun;
+    cbw.lun = s->lun;
     cbw.cblen = (uint8_t)cdblen;
-    memcpy(cbw.cdb, cdb, cdblen);
-    if (usb_out(d, d->ep_out, d->maxpkt_out, &d->toggle_out, &cbw, sizeof cbw, 2000) < 0) return -1;
+    memcpy(cbw.cdb, cdb, (size_t)cdblen);
+    if (stor_bulk_out(d, &cbw, sizeof cbw, 2000) < 0) return -1;
 
-    uint8_t *p = buf;
-    uint32_t done = 0;
-    while (done < len) {
-        uint32_t chunk = len - done; if (chunk > 4096) chunk = 4096;
-        int r = in ? usb_in(d, d->ep_in, d->maxpkt_in, &d->toggle_in, p + done, (int)chunk, 5000)
-                   : usb_out(d, d->ep_out, d->maxpkt_out, &d->toggle_out, p + done, (int)chunk, 5000);
-        if (r < 0) return -1;
-        done += chunk;
+    if (len) {
+        if (in) {
+            uint32_t got = 0;
+            if (stor_bulk_in(d, buf, len, &got) < 0) return -1;
+            s->last_in_len = got;
+        } else {
+            if (stor_bulk_out(d, buf, len, 5000) < 0) return -1;
+        }
     }
-
-    csw_t csw;
-    int r = usb_in(d, d->ep_in, d->maxpkt_in, &d->toggle_in, &csw, sizeof csw, 5000);
-    if (r < (int)sizeof csw) return -1;
-    int st = usb_csw_check((const uint8_t *)&csw, r, tag);
-    if (st) klog("usb-storage: command %02x failed (status %d)", cdb[0], csw.status);
-    return st;
+    uint8_t csw[13];
+    uint32_t got = 0;
+    if (stor_bulk_in(d, csw, sizeof csw, &got) < 0 || got != (uint32_t)sizeof csw) return -1;
+    if (stor_le32(csw) != 0x53425355u || stor_le32(csw + 4) != tag) return -1;
+    uint8_t stat = csw[12];
+    if (stat > 2) return -1;
+    if (csw_status) *csw_status = stat;
+    return 0;
 }
 
-/* A device that has just been plugged in (or just appeared behind a hub) can
- * answer its first command with CHECK CONDITION: the medium is there but the
- * device has not settled yet. That is a failure the device expects to be
- * retried, so a command the device itself refused is sent again a moment
- * later; one that never answered is not. */
-static int stor_cmd(usb_dev_t *d, uint8_t lun, const uint8_t *cdb, int cdblen,
+/* Bulk-Only Mass Storage Reset, then clear ENDPOINT_HALT on both bulk pipes. */
+static void stor_bot_reset(stor_t *s)
+{
+    usb_dev_t *d = s->dev;
+    if (d->gone) return;
+    if (d->ep_in && d->ep_out) {
+        usb_control(d, 0x21, 0xFF, 0, (uint16_t)s->iface, NULL, 0);
+        usb_control(d, 0x02, 0x01, 0, (uint16_t)(d->ep_in | 0x80), NULL, 0);
+        usb_control(d, 0x02, 0x01, 0, (uint16_t)d->ep_out, NULL, 0);
+    }
+    d->toggle_in = d->toggle_out = 0;
+    s->resets++;
+    stor_sync_stats(s);
+    stor_delay_ms(10);
+}
+
+static int stor_request_sense(stor_t *s, uint8_t sense[18])
+{
+    static const uint8_t cdb[6] = { 0x03, 0, 0, 0, 18, 0 };
+    uint8_t csw = 0;
+    memset(sense, 0, 18);
+    int r = stor_bot_once(s, cdb, 6, sense, 18, true, &csw);
+    if (r < 0) return -1;
+    if (csw != 0) return (int)csw;
+    return 0;
+}
+
+/* Sense-aware command path. 0 good, 2 CHECK CONDITION, 8 BUSY, -1 transport
+ * failure. A device that was just plugged in (or reset) reports UNIT ATTENTION
+ * or NOT READY/BECOMING READY: retry those a few times. Phase errors, stalls
+ * and invalid CSWs get BOT reset recovery, at most twice per command. */
+static int stor_cmd(stor_t *s, const uint8_t *cdb, int cdblen,
                     void *buf, uint32_t len, bool in)
 {
-    for (int attempt = 0; attempt < 3; attempt++) {
-        int r = stor_cmd_once(d, lun, cdb, cdblen, buf, len, in);
-        if (r != -2) return r;
-        uint32_t t0 = timer_ticks();
-        while ((int32_t)(timer_ticks() - t0) < 50) task_sleep(1);
+    usb_dev_t *d = s->dev;
+    int resets = 0, retries = 0;
+    s->sense_key = s->sense_asc = s->sense_ascq = 0;
+    for (;;) {
+        if (d->gone) return -1;
+        uint8_t csw = 0;
+        int r = stor_bot_once(s, cdb, cdblen, buf, len, in, &csw);
+        if (r < 0) {
+            if (resets < 2) { stor_bot_reset(s); resets++; continue; }
+            if (s->blk) blk_set_error(s->blk, "USB BOT transport failure (cmd %02x)", cdb[0]);
+            return -1;
+        }
+        if (csw == 0) return 0;
+        if (csw == 2) {                              /* phase error: reset recovery */
+            if (resets < 2) { stor_bot_reset(s); resets++; continue; }
+            if (s->blk) blk_set_error(s->blk, "USB BOT phase error (cmd %02x)", cdb[0]);
+            return -1;
+        }
+        if (csw != 1) {
+            if (resets < 2) { stor_bot_reset(s); resets++; continue; }
+            return -1;
+        }
+        uint8_t sense[18];
+        int sr = stor_request_sense(s, sense);
+        if (sr < 0) {
+            if (resets < 2) { stor_bot_reset(s); resets++; continue; }
+            return -1;
+        }
+        if (sr > 0) {
+            if (sr == 2 && resets < 2) { stor_bot_reset(s); resets++; continue; }
+            if (s->blk) blk_set_error(s->blk, "USB BOT cmd %02x failed; REQUEST SENSE status %d", cdb[0], sr);
+            return 2;
+        }
+        s->sense_key = sense[2] & 0x0F;
+        s->sense_asc = sense[12];
+        s->sense_ascq = sense[13];
+        bool no_sense = s->sense_key == 0 && s->sense_asc == 0 && s->sense_ascq == 0;
+        bool ua = s->sense_key == 6;
+        bool not_ready = s->sense_key == 2 && s->sense_asc == 0x04;
+        if (s->blk)
+            blk_set_error(s->blk, "USB BOT cmd %02x: sense %02x/%02x/%02x",
+                          cdb[0], s->sense_key, s->sense_asc, s->sense_ascq);
+        if ((no_sense || ua || not_ready) && retries < 3) {
+            retries++;
+            s->retries++;
+            stor_sync_stats(s);
+            stor_delay_ms(50);
+            continue;
+        }
+        if (no_sense) return 8;                      /* BUSY */
+        return 2;                                    /* CHECK CONDITION */
     }
-    return -1;
 }
 
-static bool stor_read(blkdev_t *b, uint64_t blk, uint32_t n, void *buf)
+static bool stor_rw(blkdev_t *b, uint64_t blk, uint32_t n, void *buf, bool wr)
 {
     stor_t *s = b->priv;
     usb_dev_t *d = s->dev;
     if (d->gone) return false;                   /* unplugged: its address may belong to another device */
-    uint64_t lba = blk;                          /* native blocks (blk.c splits 512-byte sectors) */
-    uint32_t cnt = n;
-    if (lba + cnt > s->blocks) return false;
-    uint8_t cdb[10] = { 0x28, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
-                        0, (uint8_t)(cnt >> 8), (uint8_t)cnt, 0 };
-    return stor_cmd(d, s->lun, cdb, 10, buf, (uint32_t)(cnt * s->bsize), true) == 0;
+    if (!n) return true;
+    if (blk > s->blocks64 || (uint64_t)n > s->blocks64 - blk) return false;
+    uint32_t maxb = stor_max_blocks(s->bsize);
+    if (n > maxb || (uint64_t)n * s->bsize > 65536u) {
+        if (s->blk) blk_set_error(s->blk, "USB BOT request too large (%u blocks)", n);
+        return false;
+    }
+    uint32_t bytes = (uint32_t)((uint64_t)n * s->bsize);
+    uint8_t cdb[16];
+    memset(cdb, 0, sizeof cdb);
+    int cl;
+    if (!s->rw16 && blk <= 0xFFFFFFFFull && (uint64_t)n <= 0x100000000ull - blk) {
+        cdb[0] = wr ? 0x2A : 0x28;
+        stor_put_be32(cdb + 2, (uint32_t)blk);
+        cdb[7] = (uint8_t)(n >> 8);
+        cdb[8] = (uint8_t)n;
+        cl = 10;
+    } else {
+        cdb[0] = wr ? 0x8A : 0x88;
+        stor_put_be32(cdb + 2, (uint32_t)(blk >> 32));
+        stor_put_be32(cdb + 6, (uint32_t)blk);
+        stor_put_be32(cdb + 10, n);
+        cl = 16;
+    }
+    int r = stor_cmd(s, cdb, cl, buf, bytes, !wr);
+    if (r != 0) return false;
+    if (!wr && s->last_in_len != bytes) {
+        if (s->blk) blk_set_error(s->blk, "USB BOT short read (%u of %u bytes)", s->last_in_len, bytes);
+        return false;
+    }
+    return true;
+}
+static bool stor_read(blkdev_t *b, uint64_t blk, uint32_t n, void *buf)
+{
+    return stor_rw(b, blk, n, buf, false);
 }
 static bool stor_write(blkdev_t *b, uint64_t blk, uint32_t n, const void *buf)
 {
-    stor_t *s = b->priv;
-    usb_dev_t *d = s->dev;
-    if (d->gone) return false;
-    uint64_t lba = blk;
-    uint32_t cnt = n;
-    if (lba + cnt > s->blocks) return false;
-    uint8_t cdb[10] = { 0x2A, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
-                        0, (uint8_t)(cnt >> 8), (uint8_t)cnt, 0 };
-    return stor_cmd(d, s->lun, cdb, 10, (void *)buf, (uint32_t)(cnt * s->bsize), false) == 0;
+    return stor_rw(b, blk, n, (void *)buf, true);
 }
 static bool stor_flush(blkdev_t *b)
 {
     stor_t *s = b->priv;
     if (s->dev->gone) return false;
     uint8_t cdb[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };   /* SYNCHRONIZE CACHE(10) */
-    return stor_cmd(s->dev, s->lun, cdb, 10, NULL, 0, false) == 0;
+    int r = stor_cmd(s, cdb, 10, NULL, 0, false);
+    if (r != 0) {
+        if (s->blk) blk_set_error(s->blk, "USB BOT SYNCHRONIZE CACHE failed (%d)", r < 0 ? -1 : r);
+        return false;
+    }
+    return true;
 }
 static const blkops_t stor_ops = { stor_read, stor_write, stor_flush };
 /* a USB CD/DVD drive: packet commands go through the same bulk-only transport */
-static int stor_packet(blkdev_t *b, const uint8_t *cdb, void *buf, uint32_t len) {
+static int stor_packet(blkdev_t *b, const uint8_t *cdb, void *buf, uint32_t len)
+{
     stor_t *s = b->priv;
     if (s->dev->gone) return -1;
     uint8_t op = cdb[0]; int cl = op < 0x20 ? 6 : op < 0x60 ? 10 : 12;
-    int r = stor_cmd(s->dev, s->lun, cdb, cl, buf, len, true);
+    int r = stor_cmd(s, cdb, cl, buf, len, true);
     return r == 0 ? 0 : r < 0 ? -1 : 2;
 }
-static int stor_media(blkdev_t *b) {
+static int stor_media(blkdev_t *b)
+{
     stor_t *s = b->priv;
     int r = optical_media(b, stor_packet);
-    s->blocks = (uint32_t)(b->total_sectors / 4);
+    uint64_t blocks = b->total_sectors / 4;
+    s->blocks64 = blocks;
+    s->blocks = (uint32_t)MIN(blocks, 0xFFFFFFFFull);
     return r;
 }
 static bool stor_eject(blkdev_t *b) { return optical_eject(b, stor_packet); }
 
-static void stor_attach(usb_dev_t *d, int iface)
+static void stor_read_vpd_serial(stor_t *s)
 {
-    uint8_t lun = 0;
-    usb_control(d, 0xA1, 0xFE, 0, (uint16_t)iface, &lun, 1);          /* GET MAX LUN */
-    uint8_t inquiry[36];
-    uint8_t cdb[6] = { 0x12, 0, 0, 0, 36, 0 };                        /* INQUIRY */
-    if (stor_cmd(d, 0, cdb, 6, inquiry, 36, true) < 0) { klog("usb-storage: INQUIRY failed"); return; }
-    if ((inquiry[0] & 0x1F) == 5) {                                   /* a CD/DVD drive: the disc may be out */
-        stor_t *s = kzalloc(sizeof *s);
-        blkdev_t *b = blk_register();
-        if (!s || !b) { kfree(s); return; }
-        s->dev = d; s->lun = lun; s->bsize = 2048;
-        b->ops = &stor_ops; b->priv = s; b->bsize = 2048; b->max_blocks = 2;
-        b->kind = "USB"; b->driver = "cdrom";
-        b->removable = b->optical = true; b->media = stor_media; b->eject = stor_eject;
-        usb_inquiry_model(inquiry, b->model, sizeof b->model);
-        d->kind = USB_KIND_STORAGE; d->disk = b;
-        stor_media(b);
-        blk_commit(b);
-        klog("usb-storage: CD/DVD drive %s", b->model);
-        return;
+    blkdev_t *b = s->blk;
+    if (!b) return;
+    uint8_t vpd[64];
+    memset(vpd, 0, sizeof vpd);
+    uint8_t cdb[6] = { 0x12, 1, 0x80, 0, 64, 0 };           /* INQUIRY EVPD page 0x80 */
+    if (stor_cmd(s, cdb, 6, vpd, sizeof vpd, true) != 0) return;
+    uint32_t got = MIN(s->last_in_len, (uint32_t)sizeof vpd);
+    if (got < 4) return;
+    uint32_t plen = ((uint32_t)vpd[2] << 8) | vpd[3];
+    if (plen > got - 4) plen = got - 4;
+    uint32_t start = 0, end = plen;
+    while (start < end && (vpd[4 + start] == ' ' || vpd[4 + start] == 0)) start++;
+    while (end > start && (vpd[4 + end - 1] == ' ' || vpd[4 + end - 1] == 0)) end--;
+    int k = 0;
+    for (uint32_t i = start; i < end && k < (int)sizeof(b->info.serial) - 1; i++) {
+        uint8_t c = vpd[4 + i];
+        b->info.serial[k++] = (c >= 0x20 && c < 0x7F) ? (char)c : '?';
     }
-    uint8_t cap[8];
-    uint8_t rc[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };             /* READ CAPACITY(10) */
-    if (stor_cmd(d, 0, rc, 10, cap, 8, true) < 0) { klog("usb-storage: READ CAPACITY failed"); return; }
-    uint32_t blocks, bsize;
-    if (!usb_read_capacity(cap, &blocks, &bsize)) { klog("usb-storage: %u-byte blocks unsupported", bsize); return; }
+    b->info.serial[k] = 0;
+}
 
-    stor_t *s = kzalloc(sizeof *s);
+static void stor_fill_model(const uint8_t inquiry[36], blkdev_t *b)
+{
+    usb_inquiry_model(inquiry, b->model, sizeof b->model);
+    int k = 0;
+    for (int i = 32; i < 36 && k < (int)sizeof(b->info.firmware) - 1; i++) {
+        uint8_t c = inquiry[i];
+        if (c >= 0x20 && c < 0x7F) b->info.firmware[k++] = (char)c;
+    }
+    while (k > 0 && b->info.firmware[k - 1] == ' ') k--;
+    b->info.firmware[k] = 0;
+}
+
+static void stor_init_info(blkdev_t *b, uint32_t bsize, uint64_t features)
+{
+    b->info.features = features | BLK_F_FLUSH | BLK_F_SENSE | BLK_F_HOTPLUG;
+    if (bsize != 512) b->info.features |= BLK_F_RMW;
+    b->info.physical_bsize = bsize;
+    b->info.alignment_offset = 0;
+    b->info.queues = 1;
+    b->info.queue_depth = 1;
+    b->info.health = BLK_HEALTH_UNKNOWN;
+    strlcpy(b->info.transport, "USB BOT", sizeof b->info.transport);
+}
+
+static void stor_link(stor_t *s, blkdev_t *b)
+{
+    usb_dev_t *d = s->dev;
+    s->blk = b;
+    s->next = stors;
+    stors = s;
+    d->kind = USB_KIND_STORAGE;
+    if (!d->disk) d->disk = b;
+    b->io_lock_ptr = &stor_locks[(unsigned)d->addr & 127u];
+    b->info.resets = s->resets;
+    b->info.retries = s->retries;
+}
+
+static int stor_probe_lun(stor_t *s)
+{
+    uint8_t inquiry[36];
+    memset(inquiry, 0, sizeof inquiry);
+    uint8_t inq[6] = { 0x12, 0, 0, 0, 36, 0 };                /* INQUIRY */
+    int ir = stor_cmd(s, inq, 6, inquiry, 36, true);
+    if (ir != 0) {
+        if (s->lun == 0) klog("usb-storage: INQUIRY failed (%d)", ir);
+        return 0;
+    }
+    if ((inquiry[0] >> 5) != 0) return 0;                     /* no device at this LUN */
+    uint8_t type = inquiry[0] & 0x1F;
+    if (type != 0 && type != 5 && type != 14) return 0;       /* disk, CD/DVD, RBC */
+
+    if (type == 5) {                                          /* CD/DVD drive: the disc may be out */
+        blkdev_t *b = blk_register();
+        if (!b) return 0;
+        s->bsize = 2048;
+        s->blocks = s->blocks64 = 0;
+        s->blk = b;
+        b->ops = &stor_ops; b->priv = s; b->bsize = 2048;
+        b->max_blocks = stor_max_blocks(2048);
+        b->kind = "USB"; b->driver = "cdrom"; b->lun = (int)s->lun;
+        b->removable = b->optical = true; b->media = stor_media; b->eject = stor_eject;
+        b->model[0] = 0;
+        stor_fill_model(inquiry, b);
+        stor_init_info(b, 2048, 0);
+        stor_read_vpd_serial(s);
+        stor_media(b);
+        stor_link(s, b);
+        b->info.resets = s->resets;
+        b->info.retries = s->retries;
+        blk_commit(b);
+        klog("usb-storage: CD/DVD drive %s (lun %u)", b->model, (unsigned)s->lun);
+        return 1;
+    }
+
+    uint8_t cap[8];
+    memset(cap, 0, sizeof cap);
+    uint8_t rc[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };     /* READ CAPACITY(10) */
+    int rr = stor_cmd(s, rc, 10, cap, 8, true);
+    if (rr != 0) { klog("usb-storage: lun %u: READ CAPACITY failed (%d)", (unsigned)s->lun, rr); return 0; }
+    uint32_t blocks32 = 0, bsize = 0;
+    if (!usb_read_capacity(cap, &blocks32, &bsize)) {
+        klog("usb-storage: lun %u: %u-byte blocks unsupported", (unsigned)s->lun, bsize);
+        return 0;
+    }
+    uint32_t last10 = stor_be32(cap);
+    uint64_t blocks64 = (uint64_t)blocks32;
+    bool rw16 = false, fallback = false;
+    if (last10 == 0xFFFFFFFFu) {
+        uint8_t rc16[16];
+        memset(rc16, 0, sizeof rc16);
+        rc16[0] = 0x9E; rc16[1] = 0x10;                       /* READ CAPACITY(16) */
+        stor_put_be32(rc16 + 10, 32);
+        uint8_t cap16[32];
+        memset(cap16, 0, sizeof cap16);
+        int r16 = stor_cmd(s, rc16, 16, cap16, 32, true);
+        bool ok16 = false;
+        if (r16 == 0 && s->last_in_len >= 12) {
+            uint32_t bs16 = stor_be32(cap16 + 8);
+            if (bs16 == 512 || bs16 == 1024 || bs16 == 2048 || bs16 == 4096) {
+                uint64_t last = stor_be64(cap16);
+                bsize = bs16;
+                blocks64 = (last == ~(uint64_t)0) ? last : last + 1;
+                rw16 = true;
+                ok16 = true;
+            }
+        }
+        if (!ok16) {
+            blocks64 = 0x100000000ull;                        /* RC10 saturation: 2^32 blocks */
+            rw16 = false;
+            fallback = true;
+            klog("usb-storage: lun %u: READ CAPACITY(16) failed, using 32-bit capacity", (unsigned)s->lun);
+        }
+    }
+    if (!fallback && blocks64 > 0xFFFFFFFFull) rw16 = true;
+    uint32_t spb = bsize / 512;
+    uint64_t total;
+    if (blocks64 > ~(uint64_t)0 / spb) total = ~(uint64_t)0;
+    else total = blocks64 * spb;
+
     blkdev_t *b = blk_register();
-    if (!s || !b) { kfree(s); return; }
-    s->dev = d; s->lun = lun; s->blocks = blocks; s->bsize = bsize;
+    if (!b) return 0;
+    s->blocks64 = blocks64;
+    s->blocks = (uint32_t)MIN(blocks64, 0xFFFFFFFFull);
+    s->bsize = bsize;
+    s->rw16 = rw16;
+    s->blk = b;
     b->ops = &stor_ops;
     b->priv = s;
     b->bsize = bsize;
-    b->max_blocks = 4096 / bsize;
-    b->sectors = (uint32_t)MIN((uint64_t)s->blocks * bsize / 512, 0xFFFFFFFFull);
+    b->max_blocks = stor_max_blocks(bsize);
+    b->total_sectors = total;
+    b->sectors = (uint32_t)MIN(total, 0xFFFFFFFFull);
     b->kind = "USB";
     b->driver = "usbstor";
-    b->removable = true;                                            /* a flash drive or card reader */
-    usb_inquiry_model(inquiry, b->model, sizeof b->model);
-    d->kind = USB_KIND_STORAGE;
-    d->disk = b;
+    b->removable = true;                                      /* a flash drive or card reader */
+    b->lun = (int)s->lun;
+    b->model[0] = 0;
+    stor_fill_model(inquiry, b);
+    uint64_t feats = 0;
+    if (rw16 || total > 0xFFFFFFFFull) feats |= BLK_F_LBA64;
+    stor_init_info(b, bsize, feats);
+    stor_read_vpd_serial(s);
+    stor_link(s, b);
+    b->info.resets = s->resets;
+    b->info.retries = s->retries;
     blk_commit(b);
-    klog("usb-storage: %s, %u blocks of %u bytes", b->model, s->blocks, bsize);
+    klog("usb-storage: %s, %llu blocks of %u bytes (lun %u%s)", b->model,
+         (unsigned long long)s->blocks64, bsize, (unsigned)s->lun, rw16 ? ", LBA64" : "");
+    return 1;
+}
+
+static void stor_unplug(usb_dev_t *d)
+{
+    for (stor_t *s = stors; s; s = s->next) {
+        if (s->dev != d || !s->blk) continue;
+        blk_unregister(s->blk);                    /* structures stay: a volume may still hold them */
+        s->blk = NULL;
+    }
+    d->disk = NULL;
+    d->gone = true;
+}
+
+static void stor_attach(usb_dev_t *d, int iface)
+{
+    uint8_t maxlun = 0;
+    int mr = usb_control(d, 0xA1, 0xFE, 0, (uint16_t)iface, &maxlun, 1);   /* GET MAX LUN */
+    if (mr < 1) maxlun = 0;
+    if (maxlun > 15) maxlun = 15;
+    int made = 0;
+    for (int l = 0; l <= (int)maxlun; l++) {
+        if (blk_count() >= BLK_MAX) break;
+        stor_t *s = kzalloc(sizeof *s);
+        if (!s) break;
+        s->dev = d;
+        s->lun = (uint8_t)l;
+        s->iface = iface;
+        if (stor_probe_lun(s)) made++;
+        else kfree(s);
+    }
+    if (!made) klog("usb-storage: no supported LUN on interface %d", iface);
 }
 
 /* ---------------- enumeration ---------------- */
@@ -1112,11 +1458,10 @@ static void drop_addr(usb_hcd_t *h, int addr)
         usb_dev_t *d = *pp;
         if (d->gone || d->hcd != h || d->addr != addr) { pp = &d->next; continue; }
         if (d->kind == USB_KIND_STORAGE) {
-            /* Its disk leaves the block layer, so it is no longer opened; the
-             * structures stay because a mounted volume may still hold them. */
-            blk_unregister(d->disk);
-            d->disk = NULL;
-            d->gone = true;
+            /* Every disk/LUN of this device leaves the block layer, so none is
+             * opened any more; the structures stay because a mounted volume
+             * may still hold them. */
+            stor_unplug(d);
             pp = &d->next;
             continue;
         }

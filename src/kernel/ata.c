@@ -125,7 +125,17 @@ static bool dma_xfer(blkdev_t *d, uint32_t lba, uint32_t n, bool write) {
 
 static bool ata_read(blkdev_t *d, uint64_t blk, uint32_t count, void *buf);
 static bool ata_write(blkdev_t *d, uint64_t blk, uint32_t count, const void *buf);
-static const blkops_t ata_ops = { ata_read, ata_write, NULL };
+static bool ata_flush(blkdev_t *d) {
+    if (!d) return false;
+    outb(d->io + ATA_CMD, d->lba48 ? 0xEA : 0xE7);     /* FLUSH CACHE (EXT) */
+    delay400(d);
+    if (wait_ready_ms(d->ctl, false, 5000) < -1) {
+        blk_set_error(d, "ata: cache flush failed (status %02x err %02x)", inb(d->io + 7), inb(d->io + ATA_ERR));
+        return false;
+    }
+    return true;
+}
+static const blkops_t ata_ops = { ata_read, ata_write, ata_flush };
 
 /* ---------------- ATAPI: CD/DVD/Blu-ray drives on IDE (PIO packet commands) ---------------- */
 static int atapi_wait(uint16_t io, uint16_t ctl, uint32_t ms) {
@@ -203,6 +213,8 @@ static void atapi_identify(int bus, int slave) {
     for (int i = 39; i >= 0 && d->model[i] == ' '; i--) d->model[i] = 0;
     d->ops = &atapi_ops; d->kind = "IDE"; d->driver = "cdrom";
     d->busno = bus; d->id = slave; d->bsize = 2048; d->max_blocks = 30;   /* 60 KB: under the byte-count limit */
+    d->info.transport[0] = 0; snprintf(d->info.transport, sizeof d->info.transport, "ATA/ATAPI");
+    d->info.physical_bsize = 2048; d->info.queues = 1; d->info.queue_depth = 1;
     d->removable = d->optical = true; d->media = atapi_media; d->eject = atapi_eject;
     atapi_media(d);                                          /* the disc in it now, if any */
     blk_commit(d);
@@ -239,6 +251,20 @@ static void identify(int bus, int slave) {
     if (!d->sectors) { kfree(d); return; }
     d->ops = &ata_ops; d->kind = "IDE"; d->driver = "atapi";
     d->busno = bus; d->id = slave; d->max_blocks = 128;
+    /* IDENTIFY DEVICE metadata: serial words 10-19, firmware 23-26, and the
+     * physical block size when word 106 says multiple logical sectors. */
+    for (int i = 0; i < 10; i++) { d->info.serial[i * 2] = id[10 + i] >> 8; d->info.serial[i * 2 + 1] = id[10 + i] & 0xFF; }
+    d->info.serial[20] = 0; for (int i = 19; i >= 0 && (d->info.serial[i] == ' ' || !d->info.serial[i]); i--) d->info.serial[i] = 0;
+    for (int i = 0; i < 4; i++) { d->info.firmware[i * 2] = id[23 + i] >> 8; d->info.firmware[i * 2 + 1] = id[23 + i] & 0xFF; }
+    d->info.firmware[8] = 0; for (int i = 7; i >= 0 && (d->info.firmware[i] == ' ' || !d->info.firmware[i]); i--) d->info.firmware[i] = 0;
+    d->info.physical_bsize = 512;
+    if ((id[106] & (1 << 14)) && (id[106] & 0xF)) d->info.physical_bsize = 512u << (id[106] & 0xF);
+    snprintf(d->info.transport, sizeof d->info.transport, "ATA");
+    d->info.queues = 1; d->info.queue_depth = 1;
+    d->info.features |= BLK_F_FLUSH;
+    if (d->lba48) d->info.features |= BLK_F_LBA64;
+    if (id[85] & (1 << 5)) d->info.features |= BLK_F_WRITE_CACHE;
+    d->info.health = BLK_HEALTH_UNKNOWN;
     blk_commit(d);
 }
 void ata_probe(void) {
@@ -273,7 +299,10 @@ static bool ata_read(blkdev_t *d, uint64_t blk, uint32_t count, void *buf) {
     if (chans[d->bus].bm && d->dma) {
         while (count) {
             uint32_t n = MIN(count, 128u);
-            if (!dma_xfer(d, lba, n, false)) { d->dma = false; klog("ata: disk %d: falling back to PIO", d->index); break; }
+            if (!dma_xfer(d, lba, n, false)) {
+                d->dma = false; d->info.retries++;
+                klog("ata: disk %d: falling back to PIO", d->index); break;
+            }
             memcpy(p, bounce, n * 512);
             p += n * 512; lba += n; count -= n;
         }
@@ -284,7 +313,11 @@ static bool ata_read(blkdev_t *d, uint64_t blk, uint32_t count, void *buf) {
         setup_cmd(d, lba, n, false);
         for (uint32_t i = 0; i < n; i++) {
             delay400(d);
-            if (wait_ready(d->io, d->ctl, true)) { klog("ata: read error at lba %u (status %02x err %02x)", lba + i, inb(d->io + 7), inb(d->io + ATA_ERR)); return false; }
+            if (wait_ready(d->io, d->ctl, true)) {
+                klog("ata: read error at lba %u (status %02x err %02x)", lba + i, inb(d->io + 7), inb(d->io + ATA_ERR));
+                blk_set_error(d, "ata: read error at lba %u (status %02x err %02x)", lba + i, inb(d->io + 7), inb(d->io + ATA_ERR));
+                return false;
+            }
             insw(d->io, p, 256); p += 512;
         }
         lba += n; count -= n;
@@ -298,27 +331,29 @@ static bool ata_write(blkdev_t *d, uint64_t blk, uint32_t count, const void *buf
         while (count) {
             uint32_t n = MIN(count, 128u);
             memcpy(bounce, p, n * 512);
-            if (!dma_xfer(d, lba, n, true)) { d->dma = false; klog("ata: disk %d: falling back to PIO", d->index); break; }
+            if (!dma_xfer(d, lba, n, true)) {
+                d->dma = false; d->info.retries++;
+                klog("ata: disk %d: falling back to PIO", d->index); break;
+            }
             p += n * 512; lba += n; count -= n;
         }
         if (!count) {
-            outb(d->io + ATA_CMD, d->lba48 ? 0xEA : 0xE7);     /* flush the write cache */
-            wait_ready_ms(d->ctl, false, 5000);
-            return true;
+            return ata_flush(d);
         }
     }
     while (count) {
         uint32_t n = MIN(count, 128u);
-        bool ext = d->lba48 && (lba + n > 0x0FFFFFFF);
         setup_cmd(d, lba, n, true);
         for (uint32_t i = 0; i < n; i++) {
             delay400(d);
-            if (wait_ready(d->io, d->ctl, true)) { klog("ata: write error at lba %u (status %02x)", lba + i, inb(d->io + 7)); return false; }
+            if (wait_ready(d->io, d->ctl, true)) {
+                klog("ata: write error at lba %u (status %02x)", lba + i, inb(d->io + 7));
+                blk_set_error(d, "ata: write error at lba %u (status %02x)", lba + i, inb(d->io + 7));
+                return false;
+            }
             outsw(d->io, p, 256); p += 512;
         }
-        outb(d->io + ATA_CMD, ext ? 0xEA : 0xE7);     /* cache flush */
-        delay400(d);
-        if (wait_ready(d->io, d->ctl, false) < -1) { klog("ata: flush failed"); return false; }
+        if (!ata_flush(d)) return false;
         lba += n; count -= n;
     }
     return true;
