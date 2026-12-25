@@ -98,6 +98,8 @@ extern const gpu_driver_t gpu_virtio_driver;
 extern const gpu_driver_t gpu_svga_driver;
 extern const gpu_driver_t gpu_intel_driver;
 extern const gpu_driver_t gpu_amd_driver;
+extern const gpu_driver_t gpu_nouveau_driver;
+extern const gpu_driver_t gpu_gsp_driver;
 
 /* Enumerate cached PCI display devices and select their best existing driver.
  * This performs no PCI configuration writes and does not invoke vendor probes. */

@@ -232,23 +232,31 @@ static void modeset_tests(void) {
     check("nouveau=modeset helper still routes to a probe attempt",
           nouveau_cmdline_requested());
     reset(); bootinfo.cmdline = "nouveau=modeset";
-    check("nouveau=modeset is rejected with explicit read-only status",
+    check("GSP card rejects legacy modeset",
           !nouveau_probe(&p) && !nouveau_available() &&
-          strstr(nouveau_status(), "not implemented; read-only bring-up only") != NULL &&
+          strstr(nouveau_status(), "requires the GSP backend") != NULL &&
           enable_calls == 0 && map_calls == 0 && cfg_write_calls == 0 &&
           memcmp(mmio, mmio_snapshot, sizeof mmio) == 0);
     reset(); bootinfo.cmdline = "nouveau=probe,modeset";
-    check("comma-combined probe+modeset is rejected",
-          !nouveau_probe(&p) && strstr(nouveau_status(), "not implemented; read-only bring-up only"));
+    check("comma-combined probe+modeset on GSP card is rejected",
+          !nouveau_probe(&p) && strstr(nouveau_status(), "requires the GSP backend"));
     reset(); bootinfo.cmdline = "nouveau=validate,modeset";
-    check("comma-combined validate+modeset is rejected",
-          !nouveau_probe(&p) && strstr(nouveau_status(), "not implemented; read-only bring-up only"));
+    check("comma-combined validate+modeset on GSP card is rejected",
+          !nouveau_probe(&p) && strstr(nouveau_status(), "requires the GSP backend"));
     reset(); bootinfo.cmdline = "nouveau=probe,validate";
     check("comma-combined probe+validate runs read-only validation",
           nouveau_probe(&p) && nouveau_available() &&
           strstr(nouveau_status(), "validation diagnostics") != NULL &&
           log_calls >= 2 && cfg_write_calls == 0 &&
           memcmp(mmio, mmio_snapshot, sizeof mmio) == 0);
+
+    pci_dev_t old = dev(0x10DE, 0x1B81, 0x03);
+    reset(); bootinfo.cmdline = "nouveau=modeset";
+    mmio[0x600000 / 4] = 0x1000;
+    mmio[0x600004 / 4] = 0x1000;
+    check("legacy PCRTC discovery accepts a plausible base",
+          nouveau_probe(&old) && nouveau_available() &&
+          strstr(nouveau_status(), "legacy") != NULL);
 }
 
 static void failure_tests(void) {

@@ -196,10 +196,7 @@ bool nouveau_probe(const pci_dev_t *p) {
         set_status("not requested; default boot leaves the firmware display untouched (use nouveau=probe)");
         return false;
     }
-    if (active_opts.modeset) {
-        set_status("nouveau=modeset not implemented; read-only bring-up only");
-        return false;
-    }
+    /* nouveau=modeset is a conservative legacy scanout request on pre-GSP cards. */
     if (!p) { set_status("no PCI device"); return false; }
     if (p->vendor != NVIDIA_VENDOR) { set_status("not an NVIDIA PCI device"); return false; }
     if (p->cls != NVIDIA_DISPLAY_CLASS) {
@@ -259,7 +256,20 @@ bool nouveau_probe(const pci_dev_t *p) {
         return gsp_ok;
 #endif
     }
-    if (active_opts.validate) {
+    if (active_opts.modeset) {
+        if (detected->gsp) {
+            set_status("%s: %s requires the GSP backend; use nouveau=gsp instead of legacy modeset", name, detected->generation);
+            snprintf(summary, sizeof summary, "GSP GPU: legacy modeset not selected (use nouveau=gsp)");
+            return false;
+        }
+        if (nouveau_legacy_init()) {
+            set_status("%s: legacy %s scanout stage active; same-mode PCRTC base commits only, no clock/link training; Basic Display compositor retained", name, detected->generation);
+            snprintf(summary, sizeof summary, "legacy Nouveau PCRTC scanout stage (conservative; physical validation pending)");
+        } else {
+            set_status("%s: legacy PCRTC layout not recognized; firmware display retained (no modeset or 3D)", name);
+            snprintf(summary, sizeof summary, "legacy scanout not available (firmware display retained)");
+        }
+    } else if (active_opts.validate) {
         did_validate = true;
         snprintf(summary, sizeof summary, "read-only MMIO probe + read-only validation diagnostics (no writes); firmware display untouched");
         set_status("%s: %s read-only MMIO probe OK (BAR0 %llx, BOOT0/BOOT1 %08x/%08x); GSP %s; validation diagnostics only; no driver, no modeset, no 3D, no GSP firmware loading; physical validation not performed",

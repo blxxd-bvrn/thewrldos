@@ -1,7 +1,9 @@
 # NVIDIA / Nouveau bring-up
 
-This document describes the current NVIDIA bring-up work in THE WRLD OS. It is a
-**read-only probe and diagnostics path only**, not a graphics driver.
+This document describes the current NVIDIA bring-up work in THE WRLD OS. It has
+two backends under the shared GPU HAL: a conservative **legacy Nouveau scanout**
+stage and a **GSP firmware** adapter. Both retain the firmware/Basic Display
+fallback and fail closed rather than claiming unsupported acceleration.
 
 ## Current status
 
@@ -24,6 +26,14 @@ What exists today:
   LIBOS/shared-queue layout, GSP RPC framing, registry RPC, read-only
   `nouveau=gspdiag` diagnostics and a staged `nouveau=gsp` path. See
   [GSP.md](GSP.md). It loads user-supplied NVIDIA-signed blobs only.
+- **Legacy stage** (`nouveau_legacy.c`, `gpu_nouveau.c`): DMA-backed framebuffer
+  allocation, conservative PCRTC discovery and same-mode base-address commits
+  with rollback for pre-GSP NVIDIA cards. PFIFO is discovered but raw command
+  submission is declined without a configured channel/fence. No PLL/link
+  training, arbitrary resolution change, 3D or fake fence is claimed.
+- **GSP HAL adapter** (`gpu_gsp.c`): exposes DMA-backed memory and the existing
+  firmware/RPC preparation/boot status to the shared GPU registry. Display and
+  3D are not claimed until the corresponding GSP-RM RPCs are implemented.
 - **Safe fallback.** The firmware framebuffer, WRLD Basic Display and all CPU
   renderers remain in charge on every boot.
 
@@ -34,17 +44,18 @@ What does **not** exist yet:
   not implemented. `nouveau=gsp` prepares the firmware and layout in RAM and
   stops cleanly before any hardware boot stage; `nouveau=gspdiag` is read-only
   (no MMIO writes). No physical NVIDIA validation exists.
-- No MODESET: no display mode programming, PLL/clock/link training, plane commit,
-  or runtime resolution change.
+- No full MODESET: no display mode programming, PLL/clock/link training, plane commit,
+  or runtime resolution change. The legacy stage supports only a same-mode base
+  commit with rollback when the PCRTC handshake is recognized.
 - No 3D or gaming driver: no command submission, VRAM/GART/GTT allocation,
   pushbuffer or channel management, MMU/fault handling, or shader compiler.
 - No reclocking, power management, thermal control or HDMI audio.
 - **No physical NVIDIA validation.** Only host mocks have been run. QEMU has no
   emulated NVIDIA GPU that this probe can drive, so neither host tests nor QEMU
   boots prove the probe on real silicon.
-- **`nouveau=modeset` is rejected.** There is no modeset path to enable; the option
-  is explicitly refused with a kernel log message and the adapter is left on the
-  default read-only/firmware path.
+- **`nouveau=modeset` on pre-GSP cards** enables only the conservative legacy
+  scanout stage. On GSP-required cards it is rejected and `nouveau=gsp` is the
+  firmware path instead.
 
 The supported scope of the probe is NVIDIA display-class adapters from **Kepler
 through Blackwell**. Older NVIDIA generations and non-display (audio-only) NVIDIA
@@ -85,7 +96,7 @@ bring-up drivers.
 | `nouveau=probe` (default) | Read-only PCI match, BAR0 map, and BOOT0/BOOT1 read. No MMIO/config writes. |
 | `nouveau=gspdiag` | Loads/validates a user-supplied GSP firmware bundle and prepares the boot layout in RAM, reporting sizes/WPR layout. No MMIO writes. |
 | `nouveau=gsp` | Prepares the same layout and enters the boot-stage runner; the current real backend stops before hardware stages because VBIOS/FWSEC and SEC2 booter hooks are not implemented, with no GPU MMIO writes. |
-| `nouveau=modeset` | **Rejected.** No modeset implementation exists; the rejection is logged and the read-only/firmware path remains active. |
+| `nouveau=modeset` | **Legacy only.** Enables the conservative same-mode PCRTC scanout stage on pre-GSP cards; rejected for GSP-required cards. No arbitrary mode/clock programming or 3D. |
 
 `video=basic`/`basicdisplay`, safe mode, and the absence of a matching device also
 skip the driver. Unknown options must not enable any mutating path.

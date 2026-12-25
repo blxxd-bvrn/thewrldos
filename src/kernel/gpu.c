@@ -24,7 +24,7 @@ static const gpu_driver_t generic_driver = {
     "generic-display", generic_match, generic_init, NULL
 };
 static const gpu_driver_t *const drivers[] = {
-    &gpu_virtio_driver, &gpu_svga_driver, &gpu_intel_driver, &gpu_amd_driver, &generic_driver
+    &gpu_virtio_driver, &gpu_svga_driver, &gpu_intel_driver, &gpu_amd_driver, &gpu_nouveau_driver, &gpu_gsp_driver, &generic_driver
 };
 
 static void mode_from_firmware(gpu_mode_t *mode) {
