@@ -103,6 +103,13 @@ void gpu_init(void) {
         if (list[i].cls == 3) (void)gpu_probe(&list[i]);
 }
 
+/* True only for a real vendor adapter. A generic display record exists for
+ * diagnostics and firmware fallback, but cannot be used as a GPU backend. */
+bool gpu_device_is_accelerated(gpu_device_t *device) {
+    return device && device->initialized && device->driver && device->ops &&
+           device->match_score > 10 && device->info.capabilities != GPU_CAP_PROBE;
+}
+
 gpu_device_t *gpu_best_device(void) {
     gpu_init();
     gpu_device_t *best = NULL;

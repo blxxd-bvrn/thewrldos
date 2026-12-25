@@ -11,6 +11,7 @@
 #include "devmgr.h"
 #include "gfx.h"
 #include "gpu3d.h"
+#include "gpu.h"
 #include "bootinfo.h"
 #include "basicfb.h"
 #include "virtgpu.h"
@@ -381,9 +382,19 @@ bool video_set_mode(int w, int h) {
         video_svga_info(NULL, NULL, NULL);   /* also refresh after an ordinary 2D mode change */
         fb_info.addr = sr(S_FB_START) + sr(S_FB_OFFSET); fb_info.pitch = sr(S_BPL);
     } else if (drv == DRV_VGPU) {
-        uintptr_t vaddr = 0; uint32_t vpitch = 0;
-        if (!virtgpu_set_mode(w, h, &vaddr, &vpitch)) return false;
-        fb_info.addr = vaddr; fb_info.physical = vaddr; fb_info.pitch = vpitch;
+        /* Basic Display keeps the CPU-side composition; the shared HAL owns
+         * the vendor backend selection and mode programming. */
+        gpu_device_t *dev = gpu_best_device();
+        gpu_mode_t mode = { 0 };
+        if (!dev) {
+            klog("gpu: no HAL VirtIO device; retaining the current display mode");
+            return false;
+        }
+        mode.width = w; mode.height = h; mode.bpp = 32;
+        if (!gpu_set_mode(dev, &mode)) return false;
+        fb_info.addr = mode.framebuffer;
+        fb_info.physical = mode.dma_address;
+        fb_info.pitch = mode.pitch;
         fb_info.write_combining = false;
     } else return false;
     basicfb_mode_t mode = { w, h, fb_info.pitch, 32, 16, 8, 8, 8, 0, 8 };
@@ -400,10 +411,18 @@ bool video_set_mode(int w, int h) {
     klog("video: mode %dx%d, pitch %u", w, h, fb_info.pitch);
     return true;
 }
-/* tell the adapter which part of the framebuffer changed (only SVGA needs this) */
+/* Tell the selected HAL backend which region of the composed framebuffer changed.
+ * Basic Display has already performed the CPU-side compositing and pixel packing;
+ * a backend only needs to flush/damage its scanout, not understand GUI drawing. */
 void video_update(int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
-    if (drv == DRV_VGPU) { virtgpu_update(x, y, w, h); return; }
+    if (drv == DRV_VGPU) {
+        gpu_device_t *dev = gpu_best_device();
+        if (!dev || !gpu_present(dev, x, y, w, h)) {
+            klog("gpu: VirtIO presentation failed; retaining the composed RAM framebuffer");
+        }
+        return;
+    }
     if (!svga_on) return;
     uint32_t update[] = { 1, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h };
     video_svga_submit(update, 5);

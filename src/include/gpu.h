@@ -106,6 +106,8 @@ void gpu_init(void);
 bool gpu_probe(const pci_dev_t *pci);
 
 gpu_device_t *gpu_best_device(void);
+/* Generic inventory-only records are not usable GPU backends. */
+bool gpu_device_is_accelerated(gpu_device_t *device);
 uint32_t gpu_device_count(void);
 gpu_device_t *gpu_device_at(uint32_t index);
 const gpu_device_info_t *gpu_device_info(gpu_device_t *device);
