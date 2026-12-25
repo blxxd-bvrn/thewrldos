@@ -205,7 +205,7 @@ static void about_paint(window_t *w) {
     int y = 92;
     const char *lines[] = { "Version " OS_VERSION, OS_KERNEL_DESC,
         "Drivers: PS/2 keyboard & mouse, RTC, PCI, VBE framebuffer, PC speaker", "Win32 subsystem for " OS_EXE_DESC " .exe programs", "POSIX-style shell for .sh scripts",
-        "UDIF .dmg disk images with FAT volumes and .app bundles", "", "Fonts: Liberation family (SIL Open Font License).", "Icons and wallpapers are original procedural artwork." };
+        "UDIF .dmg disk images with FAT volumes and .app bundles", "", "Fonts: free TrueType families (SIL OFL/UFL; see WRLD\\Fonts\\Licenses).", "Icons and wallpapers are original procedural artwork." };
     for (unsigned i = 0; i < ARRAY_LEN(lines); i++) { draw_text(c, FONT_UI, 20, y, lines[i], T.text); y += 17; }
     char b[96]; snprintf(b, sizeof b, "Physical memory available to " OS_NAME ": %llu KB", (unsigned long long)(mm_phys_total() / 1024));
     draw_text(c, FONT_UI, 20, y + 6, b, T.gray_text);

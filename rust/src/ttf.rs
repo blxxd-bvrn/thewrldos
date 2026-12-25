@@ -1304,4 +1304,31 @@ mod tests {
         assert_eq!(arabic_forms(&[0x0628, 0x0628, 0x0628]).unwrap(), [FORM_INIT, FORM_MEDI, FORM_FINA]);
         assert_eq!(arabic_forms(&[0x41, 0x0627]).unwrap(), [FORM_NONE, FORM_ISOL]);
     }
+    #[test]
+    fn bundled_fonts_parse_and_render() {
+        use std::path::Path;
+        let dir = [Path::new("../rootfs/WRLD/Fonts"), Path::new("rootfs/WRLD/Fonts")]
+            .into_iter().find(|p| p.is_dir());
+        let Some(dir) = dir else { return; };
+        let mut n = 0;
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().and_then(|x| x.to_str()) != Some("ttf") { continue; }
+            let d = std::fs::read(&p).unwrap();
+            let f = Face::open(&d).unwrap_or_else(|| panic!("open failed {}", p.display()));
+            for ch in ['A', 'g', '0', '\u{E9}', '\u{2013}'] {
+                let gid = f.glyph_index(ch as u32);
+                assert!(gid != 0, "missing U+{:04X} in {}", ch as u32, p.display());
+                assert!(f.advance(gid) > 0);
+                for px in [10, 16, 32] {
+                    let g = f.render(gid, px, 0).unwrap();
+                    assert!(!g.coverage.is_empty());
+                }
+            }
+            let hello = [b'H' as u32, b'e' as u32, b'l' as u32, b'l' as u32, b'o' as u32];
+            assert_eq!(f.shape(&hello, 0x6C61746E, false).unwrap().len(), 5);
+            n += 1;
+        }
+        assert!(n >= 50, "expected the bundled font families, found {} TTFs", n);
+    }
 }

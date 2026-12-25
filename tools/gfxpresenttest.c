@@ -19,8 +19,8 @@ static void check(const char *s,int yes){checks++;if(!yes){printf("FAIL %s\n",s)
 void *kmalloc(size_t n){return fail_alloc?NULL:malloc(n);}
 void *kzalloc(size_t n){void *p=kmalloc(n);if(p)memset(p,0,n);return p;}
 void kfree(void *p){free(p);}
-uint32_t mm_total(void){return 512u<<20;}
-uint32_t mm_used(void){return 0;}
+uint64_t mm_total(void){return 512ull<<20;}
+uint64_t mm_used(void){return 0;}
 void klog(const char *fmt,...){(void)fmt;}
 void panic(const char *fmt,...){printf("unexpected display panic: %s\n",fmt);exit(2);}
 void *memset32(uint32_t *p,uint32_t v,size_t n){void *r=p;while(n--)*p++=v;return r;}
@@ -67,6 +67,9 @@ static void verify(uint8_t *raw,size_t n,const uint32_t *background,int kind,int
 int main(void){
     fb_info=(fb_info_t){.width=96,.height=64,.pitch=384,.bpp=32,.red_pos=16,.red_bits=8,.green_pos=8,.green_bits=8,.blue_pos=0,.blue_bits=8};
     size_t cap=96*4*64+512;uint8_t *raw=malloc(cap);fb_info.addr=(uintptr_t)(raw+13);fb_info.write_combining=true;memset(raw,0xCD,cap);gfx_init();
+    int lato=font_family_index("Lato");
+    check("font catalogue exposes the bundled free families",font_family_count()>=14&&strcmp(font_family_name(FAM_SANS),"Liberation Sans")==0&&lato>FAM_MONO&&strcasecmp(font_family_name(font_family_count()-1),"Space Mono")==0);
+    check("font catalogue resolves names and arbitrary sizes",font_family_index("space mono")==font_family_count()-1&&font_sized(lato,24,true,true)>=FONT_ALL&&font_sized(99,24,false,false)>=FONT_ALL);
     uint32_t background[96*64];for(unsigned i=0;i<ARRAY_LEN(background);i++)background[i]=0xFF000000u|((i*1664525u+1234567)&0xFFFFFF);
     memcpy(screen.px,background,sizeof background);
     const int positions[][2]={{10,10},{11,12},{0,0},{95,63},{-10,-10},{110,80}};

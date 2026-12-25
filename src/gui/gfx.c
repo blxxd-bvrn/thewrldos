@@ -356,8 +356,8 @@ static void fonts_load(void) {
 /* fonts past the generated set are TrueType sizes only; before the font files
  * are loaded they are drawn with the nearest bitmap */
 static const uint8_t ext_fallback[FONT_ALL - FONT_COUNT] = { [FONT_DISPLAY_BI - FONT_COUNT] = FONT_HUGE, [FONT_DISPLAY - FONT_COUNT] = FONT_LOGO };
-/* fonts made on demand (font_sized): any size of the sans, serif and mono families */
-#define FONT_DYN_MAX 96
+/* fonts made on demand (font_sized): any size of any installed family/style */
+#define FONT_DYN_MAX 256
 static font_t dyn_fonts[FONT_DYN_MAX];
 static bool dyn_ok[FONT_DYN_MAX];               /* metrics taken from the loaded face */
 static int dyn_n;
@@ -380,27 +380,94 @@ static inline const glyph_t *glyph(font_t *f, char ch) {
 /* ---------------- scalable fonts ---------------- */
 /* The bitmaps above are the fallback: before the file system is up, and if the
  * font files are missing, text is drawn exactly as it always was. Once the VFS
- * is available, the same family the bitmaps were generated from (Liberation,
- * SIL OFL) is loaded from C:\WRLD\Fonts and drawn by the TrueType engine: any
- * size, anti-aliased, and every character the font covers, read as UTF-8. */
-enum { TF_REGULAR, TF_BOLD, TF_ITALIC, TF_BOLD_ITALIC, TF_MONO, TF_ARABIC,
-       TF_SERIF, TF_SERIF_BOLD, TF_SERIF_ITALIC, TF_SERIF_BOLD_ITALIC, TF_MONO_BOLD, TF_MONO_ITALIC, TF_MONO_BOLD_ITALIC, TF_COUNT };
-
-static const char *const ttf_files[TF_COUNT] = {
-    "LiberationSans-Regular.ttf",
-    "LiberationSans-Bold.ttf",
-    "LiberationSans-Italic.ttf",
-    "LiberationSans-BoldItalic.ttf",
-    "LiberationMono-Regular.ttf",
-    "NotoNaskhArabic-Regular.ttf",
-    "LiberationSerif-Regular.ttf",
-    "LiberationSerif-Bold.ttf",
-    "LiberationSerif-Italic.ttf",
-    "LiberationSerif-BoldItalic.ttf",
-    "LiberationMono-Bold.ttf",
-    "LiberationMono-Italic.ttf",
-    "LiberationMono-BoldItalic.ttf",
+ * is available, the bundled free TrueType families in C:\WRLD\Fonts are loaded
+ * and drawn by the TrueType engine: any size, anti-aliased, and every character
+ * the font covers, read as UTF-8. All faces are real Regular/Bold/Italic/
+ * BoldItalic TTF files; Noto Naskh Arabic stays the Arabic fallback face. */
+enum {
+    TF_REGULAR, TF_BOLD, TF_ITALIC, TF_BOLD_ITALIC, TF_MONO, TF_ARABIC,
+    TF_SERIF, TF_SERIF_BOLD, TF_SERIF_ITALIC, TF_SERIF_BOLD_ITALIC,
+    TF_MONO_BOLD, TF_MONO_ITALIC, TF_MONO_BOLD_ITALIC,
+    TF_LATO_R, TF_LATO_B, TF_LATO_I, TF_LATO_BI,
+    TF_PTSANS_R, TF_PTSANS_B, TF_PTSANS_I, TF_PTSANS_BI,
+    TF_PTSERIF_R, TF_PTSERIF_B, TF_PTSERIF_I, TF_PTSERIF_BI,
+    TF_CRIMSON_R, TF_CRIMSON_B, TF_CRIMSON_I, TF_CRIMSON_BI,
+    TF_IBMPLEXMONO_R, TF_IBMPLEXMONO_B, TF_IBMPLEXMONO_I, TF_IBMPLEXMONO_BI,
+    TF_COMIC_R, TF_COMIC_B, TF_COMIC_I, TF_COMIC_BI,
+    TF_COURIERPRIME_R, TF_COURIERPRIME_B, TF_COURIERPRIME_I, TF_COURIERPRIME_BI,
+    TF_ATKINSON_R, TF_ATKINSON_B, TF_ATKINSON_I, TF_ATKINSON_BI,
+    TF_UBUNTU_R, TF_UBUNTU_B, TF_UBUNTU_I, TF_UBUNTU_BI,
+    TF_FIRA_R, TF_FIRA_B, TF_FIRA_I, TF_FIRA_BI,
+    TF_SPACEMONO_R, TF_SPACEMONO_B, TF_SPACEMONO_I, TF_SPACEMONO_BI,
+    TF_FACE_COUNT
 };
+
+static const char *const ttf_files[TF_FACE_COUNT] = {
+    [TF_REGULAR] = "LiberationSans-Regular.ttf",
+    [TF_BOLD] = "LiberationSans-Bold.ttf",
+    [TF_ITALIC] = "LiberationSans-Italic.ttf",
+    [TF_BOLD_ITALIC] = "LiberationSans-BoldItalic.ttf",
+    [TF_MONO] = "LiberationMono-Regular.ttf",
+    [TF_ARABIC] = "NotoNaskhArabic-Regular.ttf",
+    [TF_SERIF] = "LiberationSerif-Regular.ttf",
+    [TF_SERIF_BOLD] = "LiberationSerif-Bold.ttf",
+    [TF_SERIF_ITALIC] = "LiberationSerif-Italic.ttf",
+    [TF_SERIF_BOLD_ITALIC] = "LiberationSerif-BoldItalic.ttf",
+    [TF_MONO_BOLD] = "LiberationMono-Bold.ttf",
+    [TF_MONO_ITALIC] = "LiberationMono-Italic.ttf",
+    [TF_MONO_BOLD_ITALIC] = "LiberationMono-BoldItalic.ttf",
+    [TF_LATO_R] = "Lato-Regular.ttf", [TF_LATO_B] = "Lato-Bold.ttf",
+    [TF_LATO_I] = "Lato-Italic.ttf", [TF_LATO_BI] = "Lato-BoldItalic.ttf",
+    [TF_PTSANS_R] = "PT_Sans-Web-Regular.ttf", [TF_PTSANS_B] = "PT_Sans-Web-Bold.ttf",
+    [TF_PTSANS_I] = "PT_Sans-Web-Italic.ttf", [TF_PTSANS_BI] = "PT_Sans-Web-BoldItalic.ttf",
+    [TF_PTSERIF_R] = "PT_Serif-Web-Regular.ttf", [TF_PTSERIF_B] = "PT_Serif-Web-Bold.ttf",
+    [TF_PTSERIF_I] = "PT_Serif-Web-Italic.ttf", [TF_PTSERIF_BI] = "PT_Serif-Web-BoldItalic.ttf",
+    [TF_CRIMSON_R] = "CrimsonText-Regular.ttf", [TF_CRIMSON_B] = "CrimsonText-Bold.ttf",
+    [TF_CRIMSON_I] = "CrimsonText-Italic.ttf", [TF_CRIMSON_BI] = "CrimsonText-BoldItalic.ttf",
+    [TF_IBMPLEXMONO_R] = "IBMPlexMono-Regular.ttf", [TF_IBMPLEXMONO_B] = "IBMPlexMono-Bold.ttf",
+    [TF_IBMPLEXMONO_I] = "IBMPlexMono-Italic.ttf", [TF_IBMPLEXMONO_BI] = "IBMPlexMono-BoldItalic.ttf",
+    [TF_COMIC_R] = "ComicNeue-Regular.ttf", [TF_COMIC_B] = "ComicNeue-Bold.ttf",
+    [TF_COMIC_I] = "ComicNeue-Italic.ttf", [TF_COMIC_BI] = "ComicNeue-BoldItalic.ttf",
+    [TF_COURIERPRIME_R] = "CourierPrime-Regular.ttf", [TF_COURIERPRIME_B] = "CourierPrime-Bold.ttf",
+    [TF_COURIERPRIME_I] = "CourierPrime-Italic.ttf", [TF_COURIERPRIME_BI] = "CourierPrime-BoldItalic.ttf",
+    [TF_ATKINSON_R] = "AtkinsonHyperlegible-Regular.ttf", [TF_ATKINSON_B] = "AtkinsonHyperlegible-Bold.ttf",
+    [TF_ATKINSON_I] = "AtkinsonHyperlegible-Italic.ttf", [TF_ATKINSON_BI] = "AtkinsonHyperlegible-BoldItalic.ttf",
+    [TF_UBUNTU_R] = "Ubuntu-Regular.ttf", [TF_UBUNTU_B] = "Ubuntu-Bold.ttf",
+    [TF_UBUNTU_I] = "Ubuntu-Italic.ttf", [TF_UBUNTU_BI] = "Ubuntu-BoldItalic.ttf",
+    [TF_FIRA_R] = "FiraSans-Regular.ttf", [TF_FIRA_B] = "FiraSans-Bold.ttf",
+    [TF_FIRA_I] = "FiraSans-Italic.ttf", [TF_FIRA_BI] = "FiraSans-BoldItalic.ttf",
+    [TF_SPACEMONO_R] = "SpaceMono-Regular.ttf", [TF_SPACEMONO_B] = "SpaceMono-Bold.ttf",
+    [TF_SPACEMONO_I] = "SpaceMono-Italic.ttf", [TF_SPACEMONO_BI] = "SpaceMono-BoldItalic.ttf",
+};
+
+typedef struct { const char *name; uint8_t faces[4]; } font_family_def_t;
+static const font_family_def_t font_families[] = {
+    { "Liberation Sans", { TF_REGULAR, TF_BOLD, TF_ITALIC, TF_BOLD_ITALIC } },
+    { "Liberation Serif", { TF_SERIF, TF_SERIF_BOLD, TF_SERIF_ITALIC, TF_SERIF_BOLD_ITALIC } },
+    { "Liberation Mono", { TF_MONO, TF_MONO_BOLD, TF_MONO_ITALIC, TF_MONO_BOLD_ITALIC } },
+    { "Lato", { TF_LATO_R, TF_LATO_B, TF_LATO_I, TF_LATO_BI } },
+    { "PT Sans", { TF_PTSANS_R, TF_PTSANS_B, TF_PTSANS_I, TF_PTSANS_BI } },
+    { "PT Serif", { TF_PTSERIF_R, TF_PTSERIF_B, TF_PTSERIF_I, TF_PTSERIF_BI } },
+    { "Crimson Text", { TF_CRIMSON_R, TF_CRIMSON_B, TF_CRIMSON_I, TF_CRIMSON_BI } },
+    { "IBM Plex Mono", { TF_IBMPLEXMONO_R, TF_IBMPLEXMONO_B, TF_IBMPLEXMONO_I, TF_IBMPLEXMONO_BI } },
+    { "Comic Neue", { TF_COMIC_R, TF_COMIC_B, TF_COMIC_I, TF_COMIC_BI } },
+    { "Courier Prime", { TF_COURIERPRIME_R, TF_COURIERPRIME_B, TF_COURIERPRIME_I, TF_COURIERPRIME_BI } },
+    { "Atkinson Hyperlegible", { TF_ATKINSON_R, TF_ATKINSON_B, TF_ATKINSON_I, TF_ATKINSON_BI } },
+    { "Ubuntu", { TF_UBUNTU_R, TF_UBUNTU_B, TF_UBUNTU_I, TF_UBUNTU_BI } },
+    { "Fira Sans", { TF_FIRA_R, TF_FIRA_B, TF_FIRA_I, TF_FIRA_BI } },
+    { "Space Mono", { TF_SPACEMONO_R, TF_SPACEMONO_B, TF_SPACEMONO_I, TF_SPACEMONO_BI } },
+};
+#define FONT_FAMILY_COUNT ((int)ARRAY_LEN(font_families))
+int font_family_count(void) { return FONT_FAMILY_COUNT; }
+const char *font_family_name(int family) {
+    if (family < 0 || family >= FONT_FAMILY_COUNT) return "";
+    return font_families[family].name;
+}
+int font_family_index(const char *name) {
+    if (!name) return -1;
+    for (int i = 0; i < FONT_FAMILY_COUNT; i++) if (!strcasecmp(name, font_families[i].name)) return i;
+    return -1;
+}
 
 typedef struct { uint8_t face, px; } font_spec_t;
 static font_spec_t font_specs[FONT_ALL + FONT_DYN_MAX] = {
@@ -427,10 +494,10 @@ static font_spec_t font_specs[FONT_ALL + FONT_DYN_MAX] = {
     [FONT_DISPLAY]    = { TF_REGULAR, 40 },
 };
 
-static ttf_face_t *ttf_face[TF_COUNT];
-static uint8_t *ttf_bytes[TF_COUNT];        /* a copy ttf_face points into (NULL when the file is pinned) */
-static uint8_t ttf_tries[TF_COUNT];
-static uint32_t ttf_retry[TF_COUNT];
+static ttf_face_t *ttf_face[TF_FACE_COUNT];
+static uint8_t *ttf_bytes[TF_FACE_COUNT];   /* a copy ttf_face points into (NULL when the file is pinned) */
+static uint8_t ttf_tries[TF_FACE_COUNT];
+static uint32_t ttf_retry[TF_FACE_COUNT];
 static void shape_cache_clear(void);
 
 static void *ttf_mem_alloc(void *user, size_t n) { (void)user; return kmalloc(n); }
@@ -440,7 +507,7 @@ static void ttf_mem_free(void *user, void *p) { (void)user; kfree(p); }
  * fails, and the caller draws with the bitmaps; the attempt is retried a few
  * times a second for the first eight seconds. */
 static ttf_face_t *ttf_get(int which) {
-    if (which < 0 || which >= TF_COUNT) return NULL;
+    if (which < 0 || which >= TF_FACE_COUNT) return NULL;
     if (ttf_face[which]) return ttf_face[which];
     if (ttf_tries[which] >= 32) return NULL;
     if (!vfs_root('C')) return NULL;
@@ -492,13 +559,8 @@ static void dyn_metrics(int i) {
 int font_sized(int family, int px, bool bold, bool italic) {
     if (px < 6) px = 6;
     if (px > 160) px = 160;
-    static const uint8_t faces[3][4] = {
-        { TF_REGULAR, TF_BOLD, TF_ITALIC, TF_BOLD_ITALIC },
-        { TF_SERIF, TF_SERIF_BOLD, TF_SERIF_ITALIC, TF_SERIF_BOLD_ITALIC },
-        { TF_MONO, TF_MONO_BOLD, TF_MONO_ITALIC, TF_MONO_BOLD_ITALIC },
-    };
-    if (family < 0 || family > 2) family = 0;
-    uint8_t face = faces[family][(bold ? 1 : 0) | (italic ? 2 : 0)];
+    if (family < 0 || family >= FONT_FAMILY_COUNT) family = 0;
+    uint8_t face = font_families[family].faces[(bold ? 1 : 0) | (italic ? 2 : 0)];
     for (int i = 0; i < dyn_n; i++) if (font_specs[FONT_ALL + i].face == face && font_specs[FONT_ALL + i].px == px) return FONT_ALL + i;
     if (dyn_n >= FONT_DYN_MAX) {                            /* full: the nearest size of that face */
         int best = FONT_UI, bd = 1 << 30;
@@ -556,8 +618,8 @@ static int char_len(const char *s, const char *end) {
  * letter every frame. */
 #define GLYPH_CACHE 4096
 typedef struct {
-    uint16_t gid;
-    uint8_t used, font, face;
+    uint16_t gid, font;
+    uint8_t used, face;
     int16_t w, h, xoff, yoff, adv;
     uint8_t *cov;
 } gcache_t;
@@ -577,7 +639,7 @@ static gcache_t *gcache_get(int font, int face, ttf_face_t *f, int px, int gid) 
     e->xoff = (int16_t)g.xoff; e->yoff = (int16_t)g.yoff;
     e->adv = (int16_t)g.advance;
     e->gid = (uint16_t)gid;
-    e->font = (uint8_t)font;
+    e->font = (uint16_t)font;
     e->face = (uint8_t)face;
     e->used = 1;
     return e;

@@ -712,8 +712,10 @@ static const char *license_text =
     "Make sure the disk does not contain anything you want to keep.\n\n"
     "3. THE WRLD OS runs " OS_EXE_DESC " Win32 (.exe) console and GUI programs through its own Win32 subsystem, POSIX-style "
     "shell scripts, and opens macOS UDIF disk images. Programs that need APIs it does not implement will report the missing function.\n\n"
-    "4. Fonts: Liberation family, SIL Open Font License. Boot loader: Limine (BSD 2-Clause) for FAT32 installs; "
-    "the NTFS fallback uses GNU GRUB (GPL v3), whose source code is available from the GNU project.\n\n"
+    "4. Fonts: Liberation, Lato, PT Sans, PT Serif, Crimson Text, IBM Plex Mono, Comic Neue, Courier Prime, "
+    "Atkinson Hyperlegible, Ubuntu, Fira Sans, Space Mono and Noto Naskh Arabic (SIL Open Font License; Ubuntu "
+    "under the Ubuntu Font Licence; licence texts in WRLD\\Fonts and WRLD\\Fonts\\Licenses). Boot loader: Limine "
+    "(BSD 2-Clause) for FAT32 installs; the NTFS fallback uses GNU GRUB (GPL v3), whose source code is available from the GNU project.\n\n"
     "5. THE WRLD OS IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHORS BE "
     "LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.\n\n"
     "By pressing F8 you agree to these terms.";

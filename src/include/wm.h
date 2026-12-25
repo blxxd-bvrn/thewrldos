@@ -170,6 +170,7 @@ bool ui_slider(window_t *w, rect_t r, int *v, int lo, int hi);
 bool ui_textbox(window_t *w, rect_t r, char *buf, int cap);
 void ui_textbox_select_all(window_t *w);   /* its focused text box starts with all of the text selected */
 bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_t fg, bool *focused_out);
+bool ui_textbox_ex_id(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_t fg, bool *focused_out, int *id_out);
 bool ui_password(window_t *w, rect_t r, char *buf, int cap);
 bool ui_hover(window_t *w, rect_t r);
 bool ui_click_area(window_t *w, rect_t r);

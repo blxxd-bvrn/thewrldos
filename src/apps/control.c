@@ -1473,18 +1473,22 @@ static void page_users(window_t *w, cp_t *c, int ox, int oy) {
 }
 static void page_fonts(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
-    heading(s, ox + 20, oy + 16, "Preview fonts", "Text is shaped by the font's own OpenType tables (Liberation family, SIL Open Font License; Noto Naskh Arabic for Arabic).");
-    static const struct { int f; const char *n; } fl[] = { { FONT_UI, "Sans 12 (UI)" }, { FONT_UI_BOLD, "Sans Bold 12" }, { FONT_TITLE, "Sans Bold 13 (title bars)" }, { FONT_LARGE, "Sans 18" }, { FONT_XL, "Sans 24" }, { FONT_MONO, "Mono 13 (console)" }, { FONT_START, "Sans Bold Italic 17" } };
-    int y = oy + 96;
-    for (unsigned i = 0; i < ARRAY_LEN(fl); i++) { draw_text(s, FONT_SMALL, ox + 24, y, fl[i].n, W7_TEXT); draw_text(s, fl[i].f, ox + 200, y - 2, "The quick brown fox jumps over the lazy dog", T.text); y += font_height(fl[i].f) + 12; }
-    y += 4;
-    draw_text(s, FONT_SMALL, ox + 24, y, "Arabic (right to left)", W7_TEXT);
-    draw_text(s, FONT_LARGE, ox + 200, y - 2, "العربية: مرحبًا بالعالم", T.text);
-    y += font_height(FONT_LARGE) + 12;
-    draw_text(s, FONT_SMALL, ox + 24, y, "Hebrew (right to left)", W7_TEXT);
-    draw_text(s, FONT_LARGE, ox + 200, y - 2, "שלום עולם", T.text);
-    y += font_height(FONT_LARGE) + 12;
-    draw_text(s, FONT_SMALL, ox + 24, y, "Bidirectional", W7_TEXT);
+    heading(s, ox + 20, oy + 16, "Preview fonts", "Installed free TrueType families are shaped by their own OpenType tables (SIL Open Font License except Ubuntu under the Ubuntu Font Licence; Noto Naskh Arabic is the Arabic fallback).");
+    int y = oy + 84, n = font_family_count();
+    for (int i = 0; i < n; i++) {
+        int f = font_sized(i, 16, false, false);
+        draw_text(s, FONT_SMALL, ox + 24, y + 3, font_family_name(i), W7_TEXT);
+        draw_text(s, f, ox + 200, y, "The quick brown fox jumps over the lazy dog", T.text);
+        y += MAX(20, font_height(f) + 3);
+    }
+    y += 2;
+    draw_text(s, FONT_SMALL, ox + 24, y + 2, "Arabic (right to left)", W7_TEXT);
+    draw_text(s, font_sized(FAM_SANS, 18, false, false), ox + 200, y - 2, "العربية: مرحبًا بالعالم", T.text);
+    y += 22;
+    draw_text(s, FONT_SMALL, ox + 24, y + 2, "Hebrew (right to left)", W7_TEXT);
+    draw_text(s, font_sized(FAM_SANS, 18, false, false), ox + 200, y - 2, "שלום עולם", T.text);
+    y += 22;
+    draw_text(s, FONT_SMALL, ox + 24, y + 2, "Bidirectional", W7_TEXT);
     draw_text(s, FONT_UI, ox + 200, y - 1, "WRLD 7 — العربية 123 abc", T.text);
 }
 static void page_ease(window_t *w, cp_t *c, int ox, int oy) {

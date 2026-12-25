@@ -23,7 +23,9 @@ typedef struct {
     int size;                                 /* 0..3: the width choice of the tools that have one */
     int fillmode;                             /* shapes: 0 outline, 1 outline and fill, 2 fill */
     bool transparent;                         /* selections and text: the colour 2 pixels let the picture through */
-    int font;                                 /* text: index in fonts[] */
+    int font_family, font_px;                 /* text: TrueType family and pixel size */
+    bool font_bold, font_italic, font_underline, font_strike;
+    char size_buf[8]; int size_edit_id;
     int zoom, scx, scy; bool grid;
     /* the selection, in picture coordinates; fl is its lifted pixels while it is moved or pasted */
     bool sel; rect_t sr; canvas_t *fl; int seldrag, offx, offy;
@@ -41,9 +43,9 @@ static canvas_t *paint_clip;                  /* Paint's clipboard, shared by it
 
 static const uint32_t def_palette[28] = { 0x000000, 0x808080, 0x800000, 0x808000, 0x008000, 0x008080, 0x000080, 0x800080, 0x808040, 0x004040, 0x0080FF, 0x004080, 0x8000FF, 0x804000,
                                           0xFFFFFF, 0xC0C0C0, 0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFFFF80, 0x00FF80, 0x80FFFF, 0x8080FF, 0xFF0080, 0xFF8040 };
-static const int fonts[] = { FONT_SMALL, FONT_UI, FONT_UI_BOLD, FONT_LARGE, FONT_LARGE_BOLD, FONT_XL, FONT_HUGE };
-static const char *const font_names[] = { "Small", "Normal", "Bold", "Large", "Large B", "X-Large", "Huge" };
-#define NFONTS ((int)ARRAY_LEN(fonts))
+#define TEXT_PX_MIN 6
+#define TEXT_PX_MAX 160
+#define TEXT_BAR_H 58
 static const int widths[4] = { 1, 2, 3, 5 };          /* lines and shape outlines */
 static const int brushes[4] = { 1, 3, 5, 8 };
 static const int erasers[4] = { 4, 6, 8, 10 };
@@ -118,8 +120,19 @@ static void stamp_canvas(paint_t *p, canvas_t *dst, canvas_t *src, int dx, int d
         }
     }
 }
+static int text_font(paint_t *p) { return font_sized(p->font_family, p->font_px, p->font_bold, p->font_italic); }
+static int text_line_h(paint_t *p) {
+    int f = text_font(p);
+    return font_height(f) + (p->font_underline ? MAX(2, p->font_px / 12) : 0);
+}
+static void text_decor(paint_t *p, canvas_t *c, int x, int y, int w) {
+    if (w <= 0) return;
+    int f = text_font(p), base = y + font_ascent(f), th = MAX(1, p->font_px / 14);
+    if (p->font_underline) fill_rect(c, x, base + MAX(1, p->font_px / 12), w, th, p->fg);
+    if (p->font_strike) fill_rect(c, x, base - font_ascent(f) * 3 / 8, w, th, p->fg);
+}
 static void text_box(paint_t *p, int *w, int *h) {
-    int f = fonts[p->font], lh = font_height(f), mw = 0, n = 1;
+    int f = text_font(p), lh = text_line_h(p), mw = 0, n = 1;
     for (const char *s = p->text, *e; ; s = e + 1) {
         e = strchr(s, '\n'); int len = e ? (int)(e - s) : (int)strlen(s);
         mw = MAX(mw, text_width_n(f, s, len));
@@ -128,14 +141,16 @@ static void text_box(paint_t *p, int *w, int *h) {
     *w = MAX(mw, 8) + 2; *h = n * lh + 2;
 }
 static void draw_typed(paint_t *p, canvas_t *c, bool caret) {
-    int f = fonts[p->font], lh = font_height(f), bw, bh;
+    int f = text_font(p), lh = text_line_h(p), bw, bh;
     text_box(p, &bw, &bh);
     if (!p->transparent) fill_rect(c, p->tx, p->ty, bw, bh, p->bg);
     int y = p->ty + 1, lastx = p->tx + 1;
     for (const char *s = p->text, *e; ; s = e + 1) {
         e = strchr(s, '\n'); int len = e ? (int)(e - s) : (int)strlen(s);
+        int lw = text_width_n(f, s, len);
         draw_text_n(c, f, p->tx + 1, y, s, len, p->fg);
-        lastx = p->tx + 1 + text_width_n(f, s, len);
+        if (p->font_underline || p->font_strike) text_decor(p, c, p->tx + 1, y, lw);
+        lastx = p->tx + 1 + lw;
         if (!e) break; y += lh;
     }
     if (caret) { vline(c, lastx, y, lh, p->fg); dotted_rect(c, p->tx - 1, p->ty - 1, bw + 2, bh + 2, HEX(0x808080)); }
@@ -288,13 +303,14 @@ static rect_t paint_area(window_t *w) { return R(TOOL_W + 4, 4, w->surf->w - TOO
 /* the part that shows the picture, and whether it needs scroll bars */
 static rect_t view_rect(window_t *w, bool *hs, bool *vs) {
     paint_t *p = w->data; rect_t a = paint_area(w);
-    int vw = a.w - 4, vh = a.h - 4, iw = p->img->w * p->zoom, ih = p->img->h * p->zoom;
+    int top = a.y + (p->tool == T_TEXT ? TEXT_BAR_H : 0), ah = MAX(8, a.h - (p->tool == T_TEXT ? TEXT_BAR_H : 0));
+    int vw = a.w - 4, vh = ah - 4, iw = p->img->w * p->zoom, ih = p->img->h * p->zoom;
     bool h = iw > vw, v = ih > vh;
     if (h && !v) v = ih > vh - SB;
     if (v && !h) h = iw > vw - SB;
     if (hs) *hs = h;
     if (vs) *vs = v;
-    return R(a.x + 2, a.y + 2, vw - (v ? SB : 0), vh - (h ? SB : 0));
+    return R(a.x + 2, top + 2, vw - (v ? SB : 0), vh - (h ? SB : 0));
 }
 static void clamp_scroll(window_t *w) {
     paint_t *p = w->data; rect_t v = view_rect(w, NULL, NULL);
@@ -359,6 +375,62 @@ static bool opt(window_t *w, rect_t r, bool on) {
     if (on) fill_rect(c, r.x, r.y, r.w, r.h, T.select);
     return k;
 }
+static bool style_opt(window_t *w, rect_t r, bool on, int kind) {
+    canvas_t *c = w->surf;
+    bool k = ui_click_area(w, r);
+    fill_rect(c, r.x, r.y, r.w, r.h, on ? T.select : T.window_bg);
+    bevel(c, r.x, r.y, r.w, r.h, !on);
+    uint32_t col = on ? T.select_text : T.text;
+    switch (kind) {
+    case 0: draw_text(c, FONT_UI_BOLD, r.x + 8, r.y + 4, "B", col); break;
+    case 1: draw_text(c, FONT_START, r.x + 9, r.y + 2, "I", col); break;
+    case 2: draw_text(c, FONT_UI, r.x + 8, r.y + 4, "U", col); hline(c, r.x + 5, r.y + 19, r.w - 10, col); break;
+    default: draw_text(c, FONT_UI, r.x + 8, r.y + 4, "S", col); hline(c, r.x + 4, r.y + 14, r.w - 8, col); break;
+    }
+    return k;
+}
+static void text_set_px(paint_t *p, int px) {
+    p->font_px = CLAMP(px, TEXT_PX_MIN, TEXT_PX_MAX);
+    snprintf(p->size_buf, sizeof p->size_buf, "%d", p->font_px);
+}
+/* The text tool's formatting bar: installed TrueType family, any 6..160 px size,
+ * and independent bold, italic, underline and strikethrough toggles. */
+static void paint_text_bar(window_t *w, paint_t *p, rect_t a) {
+    canvas_t *c = w->surf;
+    fill_rect(c, a.x + 1, a.y + 1, a.w - 2, TEXT_BAR_H - 1, T.face);
+    int x = a.x + 8, y = a.y + 4;
+    int nf = MIN(font_family_count(), 32);
+    const char *names[32];
+    for (int i = 0; i < nf; i++) names[i] = font_family_name(i);
+    if (p->font_family < 0 || p->font_family >= nf) p->font_family = 0;
+    draw_text(c, FONT_SMALL, x, y + 7, "Font:", T.gray_text);
+    int fw = MIN(176, MAX(96, a.w / 3));
+    rect_t fr = R(x + 34, y, fw, 24);
+    int oldfam = p->font_family;
+    ui_dropdown(w, fr, names, nf, &p->font_family);
+    if (p->font_family != oldfam) w->dirty = true;
+    int xs = fr.x + fr.w + 10;
+    draw_text(c, FONT_SMALL, xs, y + 7, "Size:", T.gray_text);
+    rect_t sr = R(xs + 32, y, 44, 24);
+    bool was_focused = p->size_edit_id && w->ui.focus == p->size_edit_id, focused = false;
+    bool enter = ui_textbox_ex_id(w, sr, p->size_buf, sizeof p->size_buf, false, 0, &focused, &p->size_edit_id);
+    if (enter || (was_focused && !focused)) {
+        int px = atoi(p->size_buf);
+        if (px > 0) text_set_px(p, px);
+        else snprintf(p->size_buf, sizeof p->size_buf, "%d", p->font_px);
+        w->dirty = true;
+    }
+    if (ui_button(w, R(sr.x + sr.w + 4, y, 24, 24), "-")) { text_set_px(p, p->font_px - 1); w->ui.focus = 0; w->dirty = true; }
+    if (ui_button(w, R(sr.x + sr.w + 30, y, 24, 24), "+")) { text_set_px(p, p->font_px + 1); w->ui.focus = 0; w->dirty = true; }
+    int sy = y + 30, bx = x + 38;
+    if (style_opt(w, R(bx, sy, 26, 24), p->font_bold, 0)) { p->font_bold = !p->font_bold; w->ui.focus = 0; w->dirty = true; }
+    if (style_opt(w, R(bx + 30, sy, 26, 24), p->font_italic, 1)) { p->font_italic = !p->font_italic; w->ui.focus = 0; w->dirty = true; }
+    if (style_opt(w, R(bx + 60, sy, 26, 24), p->font_underline, 2)) { p->font_underline = !p->font_underline; w->ui.focus = 0; w->dirty = true; }
+    if (style_opt(w, R(bx + 90, sy, 26, 24), p->font_strike, 3)) { p->font_strike = !p->font_strike; w->ui.focus = 0; w->dirty = true; }
+    const char *hint = "Bold / Italic / Underline / Strikethrough";
+    if (bx + 126 + text_width(FONT_SMALL, hint) < a.x + a.w - 4) draw_text(c, FONT_SMALL, bx + 126, sy + 6, hint, T.gray_text);
+    hline(c, a.x + 1, a.y + TEXT_BAR_H, a.w - 2, T.face_dark);
+}
 static void paint_options(window_t *w, paint_t *p, rect_t box) {
     canvas_t *c = w->surf;
     draw_sunken_box(c, box, T.window_bg);
@@ -401,11 +473,6 @@ static void paint_options(window_t *w, paint_t *p, rect_t box) {
             draw_rect(c, s.x, s.y, s.w, s.h, txt);
             fill_circle(c, s.x + 8, s.y + 9, 5, HEX(0xD03030)); fill_rect(c, s.x + 12, s.y + 3, 9, 9, HEX(0x2060E0));
         }
-        if (p->tool == T_TEXT) for (int i = 0; i < NFONTS; i++) {
-            rect_t r = R(x, y + 44 + i * 14, bw, 14);
-            if (opt(w, r, p->font == i)) { p->font = i; w->dirty = true; }
-            draw_text(c, FONT_SMALL, r.x + 4, r.y + 1, font_names[i], p->font == i ? sel : txt);
-        }
         break;
     case T_MAGNIFY:
         for (int i = 0; i < 4; i++) {
@@ -427,6 +494,8 @@ static void paint_paint(window_t *w) {
     bool hs, vs; rect_t v = view_rect(w, &hs, &vs);
     fill_rect(c, a.x, a.y, a.w, a.h, HEX(0x808080));
     bevel(c, a.x, a.y, a.w, a.h, false);
+    if (p->tool == T_TEXT) paint_text_bar(w, p, a);
+    else p->size_edit_id = 0;
     /* the picture, with the lifted selection and the text on top */
     canvas_t *src = p->img;
     if (p->fl || p->texting) {
@@ -850,6 +919,10 @@ static void new_picture_cb(void *ctx, int r) {
 static void paint_key(window_t *w, key_event_t *e) {
     paint_t *p = w->data;
     if (!e->pressed) return;
+    if (p->tool == T_TEXT && p->size_edit_id && w->ui.focus == p->size_edit_id) {
+        if (e->key == KEY_ESC) w->ui.focus = 0;
+        return;                                      /* the size text box consumes this key */
+    }
     bool ctrl = e->mods & MOD_CTRL, shift = e->mods & MOD_SHIFT;
     if (ctrl) {
         static const struct { char k; int id; } keys[] = { { 'n', PM_NEW }, { 'o', PM_OPEN }, { 's', PM_SAVE }, { 'z', PM_UNDO }, { 'y', PM_REDO }, { 'x', PM_CUT },
@@ -945,7 +1018,9 @@ void paint_open(const char *path) {
         msgbox("Paint", "There is not enough memory to start Paint. Close some programs or windows and try again.", MBI_ERROR, MBX_OK, NULL, NULL);
         return;
     }
-    p->fg = BLACK; p->bg = WHITE; p->size = 0; p->zoom = 1; p->tool = T_PENCIL; p->font = 1; p->mx = p->my = -1; p->pal_edit = -1;
+    p->fg = BLACK; p->bg = WHITE; p->size = 0; p->zoom = 1; p->tool = T_PENCIL;
+    p->font_family = FAM_SANS; p->font_px = 16; snprintf(p->size_buf, sizeof p->size_buf, "%d", p->font_px);
+    p->mx = p->my = -1; p->pal_edit = -1;
     p->rng = timer_ticks() | 1;
     memcpy(p->pal, def_palette, sizeof p->pal);
     w->data = p; w->paint = paint_paint; w->mouse = paint_mouse; w->key = paint_key; w->menu_cmd = paint_cmd; w->close = paint_close;

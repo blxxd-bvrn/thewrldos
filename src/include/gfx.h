@@ -5,8 +5,12 @@
 
 /* TrueType-only sizes after the generated fonts (bitmap fallback in gfx.c) */
 enum { FONT_DISPLAY_BI = FONT_COUNT, FONT_DISPLAY, FONT_ALL };   /* bold italic 30 px; regular 40 px */
-/* any size of a family, made on demand (TrueType): a font id for draw_text, text_width & co */
+/* any size of an installed family, made on demand (TrueType): a font id for draw_text,
+ * text_width & co. The first three family ids stay the UI's Sans, Serif and Mono. */
 enum { FAM_SANS, FAM_SERIF, FAM_MONO };
+int font_family_count(void);
+const char *font_family_name(int family);
+int font_family_index(const char *name);
 int font_sized(int family, int px, bool bold, bool italic);
 bool font_has_char(int font, uint32_t cp);   /* a glyph for this code point (or its fallback face) */
 

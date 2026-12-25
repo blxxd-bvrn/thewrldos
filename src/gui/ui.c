@@ -197,8 +197,9 @@ bool ui_slider(window_t *w, rect_t r, int *v, int lo, int hi) {
 static window_t *sel_w; static int sel_id = -1;
 /* the text of the window's focused text box starts out selected, as the Run box's does */
 void ui_textbox_select_all(window_t *w) { sel_w = w; sel_id = -1; }
-bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_t fg, bool *focused_out) {
+bool ui_textbox_ex_id(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_t fg, bool *focused_out, int *id_out) {
     int id = ui_id(w);
+    if (id_out) *id_out = id;
     ui_t *u = &w->ui;
     bool hot;
     bool clicked = behave(w, id, r, &hot, NULL);
@@ -255,6 +256,9 @@ bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_
     c->clip = old;
     if (show_caret) ui_blink_request(w);
     return enter;
+}
+bool ui_textbox_ex(window_t *w, rect_t r, char *buf, int cap, bool flat, uint32_t fg, bool *focused_out) {
+    return ui_textbox_ex_id(w, r, buf, cap, flat, fg, focused_out, NULL);
 }
 bool ui_textbox(window_t *w, rect_t r, char *buf, int cap) { return ui_textbox_ex(w, r, buf, cap, false, 0, NULL); }
 static void ui_blink_request(window_t *w) { w->blink_painted = true; }

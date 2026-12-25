@@ -6,7 +6,13 @@
 #include "wm.h"
 #include "apps.h"
 
-static const char *font_names[3] = { "Liberation Sans", "Liberation Serif", "Liberation Mono" };
+#define CM_MAX_FAMILIES 32
+static const char *cm_font_names[CM_MAX_FAMILIES];
+static int cm_nfam;
+static void cm_load_font_names(void) {
+    cm_nfam = MIN(font_family_count(), CM_MAX_FAMILIES);
+    for (int i = 0; i < cm_nfam; i++) cm_font_names[i] = font_family_name(i);
+}
 static const struct { const char *name; uint32_t lo, hi; } blocks[] = {
     { "All characters", 0x20, 0x2FFF },
     { "Basic Latin", 0x20, 0x7E }, { "Latin-1 Supplement", 0xA0, 0xFF }, { "Latin Extended-A", 0x100, 0x17F },
@@ -58,10 +64,12 @@ static void add_sel(cm_t *m) {
 }
 static void cm_paint(window_t *w) {
     cm_t *m = w->data; canvas_t *c = w->surf; ui_t *u = &w->ui;
+    if (!cm_nfam) cm_load_font_names();
+    if (m->family < 0 || m->family >= cm_nfam) m->family = 0;
     if (m->family != m->last_family || m->block != m->last_block || m->hide_missing != m->last_hide) cm_fill(m);
     gfx_clear(c, T.face);
     draw_text(c, FONT_UI, 10, 13, "Font:", T.text);
-    ui_dropdown(w, R(50, 9, 200, 22), font_names, 3, &m->family);
+    ui_dropdown(w, R(50, 9, 200, 22), cm_font_names, cm_nfam, &m->family);
     draw_text(c, FONT_UI, 266, 13, "Group by:", T.text);
     const char *bn[NBLOCKS]; for (int i = 0; i < NBLOCKS; i++) bn[i] = blocks[i].name;
     ui_dropdown(w, R(330, 9, c->w - 340, 22), bn, NBLOCKS, &m->block);
