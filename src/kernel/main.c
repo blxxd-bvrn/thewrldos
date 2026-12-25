@@ -26,7 +26,8 @@ static bool early_fb_ready;
 static void early_bind(void) {
     if (early_fb_ready) return;
     basicfb_mode_t m = { fb_info.width, fb_info.height, fb_info.pitch, fb_info.bpp,
-        fb_info.red_pos, fb_info.red_bits, fb_info.green_pos, fb_info.green_bits, fb_info.blue_pos, fb_info.blue_bits };
+        fb_info.red_pos, fb_info.red_bits, fb_info.green_pos, fb_info.green_bits, fb_info.blue_pos, fb_info.blue_bits,
+        fb_info.out_width, fb_info.out_height };
     early_fb_ready = basicfb_bind(&early_fb, (void *)(uintptr_t)fb_info.addr, &m, NULL, 0, fb_info.write_combining, NULL, NULL);
 }
 static void early_hold(void) {

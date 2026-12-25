@@ -154,7 +154,7 @@ static void scan_pci(void) {
         int c = claim_find(p);
         if (c >= 0) {
             add(claims[c].drv->cls, DS_WORKING, claims[c].drv, hwid, claims[c].name, loc,
-                claims[c].drv == &drv_basic_display ? "Firmware framebuffer is working. CPU rendering; vendor GPU acceleration and mode changes are unavailable." :
+                claims[c].drv == &drv_basic_display ? "Firmware framebuffer is working. CPU rendering and software-scaled desktop sizes up to the firmware scanout; vendor GPU acceleration and hardware timing changes are unavailable." :
                 claims[c].drv == &drv_intelgpu ? intelgpu_device_detail() :
                 "This device is working properly.");
             continue;
@@ -191,7 +191,7 @@ static void scan_fixed(void) {
     char vendor[16], brand[52]; cpu_get_info(vendor, brand);
     add(DC_COMPUTER, DS_BUILTIN, NULL, ARCH_BITS == 64 ? "ROOT\\ACPI_X64_PC" : "ROOT\\ACPI_X86_PC",
         ARCH_BITS == 64 ? "ACPI x64-based PC" : "ACPI x86-based PC", "", bootinfo.is_efi ? "Started by UEFI firmware." : "Started by BIOS (legacy) firmware.");
-    if (!video_can_set_mode() && !class_claimed(DC_DISPLAY))
+    if (!class_claimed(DC_DISPLAY))
         add(DC_DISPLAY, DS_WORKING, &drv_basic_display, "ROOT\\WRLDBASICDISPLAY", "WRLD Basic Display Driver", "Firmware framebuffer",
             "Firmware output is usable. PCI ownership is unknown; no vendor GPU acceleration is claimed.");
     char hw[48]; snprintf(hw, sizeof hw, "CPU\\%s", vendor);

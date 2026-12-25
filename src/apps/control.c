@@ -729,8 +729,6 @@ static void page_advanced(window_t *w, cp_t *c, int ox, int oy) {
     y += 34;
     draw_text_wrapped(s, FONT_SMALL, x0, y, cw, "Cursor sets are folders in C:\\WRLD\\Cursors with Windows .cur files named arrow, ibeam, hand, sizens, sizewe, sizenwse, sizenesw, busy, move and cross. Missing files keep the built-in cursor.", T.gray_text, 3);
 }
-static const struct { int w, h; } modes[] = { { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 }, { 1280, 960 }, { 1280, 1024 }, { 1360, 768 },
-    { 1366, 768 }, { 1400, 1050 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 1920, 1440 }, { 2048, 1536 }, { 2560, 1440 }, { 3840, 2160 } };
 static int res_prev_w, res_prev_h, res_countdown;
 static window_t *res_box;
 static void res_revert(void) {
@@ -759,8 +757,26 @@ static void page_display(window_t *w, cp_t *c, int ox, int oy) {
     snprintf(b, sizeof b, "%d x %d", SCREEN_W, SCREEN_H); draw_text_centered(s, FONT_UI_BOLD, R(mx + 8, my + 8, 134, 84), b, WHITE);
     int x = ox + 210, y = oy + 64;
     draw_text(s, FONT_UI, x, y, "Display adapter:", T.gray_text); draw_text_ellipsis(s, FONT_UI, x + 110, y, s->w - x - 130, video_driver_name(), T.text); y += 22;
-    int avail[ARRAY_LEN(modes)], na = 0, cur = 0;
-    for (unsigned i = 0; i < ARRAY_LEN(modes); i++) if (video_mode_ok(modes[i].w, modes[i].h)) { if (modes[i].w == SCREEN_W && modes[i].h == SCREEN_H) cur = na; avail[na++] = i; }
+    int native_w = 0, native_h = 0; video_scanout_size(&native_w, &native_h);
+    int avail_w[64], avail_h[64], na = 0, cur = 0, nm = video_mode_count();
+    for (int i = 0; i < nm && na < (int)ARRAY_LEN(avail_w); i++) {
+        int mw, mh; if (!video_mode_at(i, &mw, &mh) || !video_mode_ok(mw, mh)) continue;
+        if (mw == SCREEN_W && mh == SCREEN_H) cur = na;
+        avail_w[na] = mw; avail_h[na] = mh; na++;
+    }
+    /* Make sure the monitor's native/firmware mode is selectable even when its
+     * size is not one of the standard entries (e.g. a panel-specific mode). */
+    if (native_w > 0 && native_h > 0 && na < (int)ARRAY_LEN(avail_w) && video_mode_ok(native_w, native_h)) {
+        bool have = false;
+        for (int i = 0; i < na; i++) if (avail_w[i] == native_w && avail_h[i] == native_h) have = true;
+        if (!have) {
+            int at = na;
+            for (int i = 0; i < na; i++) if (avail_w[i] > native_w || (avail_w[i] == native_w && avail_h[i] > native_h)) { at = i; break; }
+            for (int i = na; i > at; i--) { avail_w[i] = avail_w[i - 1]; avail_h[i] = avail_h[i - 1]; }
+            avail_w[at] = native_w; avail_h[at] = native_h; na++;
+            if (native_w == SCREEN_W && native_h == SCREEN_H) cur = at;
+        }
+    }
     if (!c->res_sel && na) c->res_sel = cur + 1;          /* slider position + 1 (0 = not yet set) */
     if (video_can_set_mode() && na > 1) {
         draw_text(s, FONT_UI, x, y + 4, "Screen resolution:", T.gray_text);
@@ -769,14 +785,15 @@ static void page_display(window_t *w, cp_t *c, int ox, int oy) {
         draw_text(s, FONT_SMALL, lx, y + 26, "Less", W7_TEXT); draw_text(s, FONT_SMALL, lx + sw - 24, y + 26, "More", W7_TEXT);
         int pos = c->res_sel - 1;
         if (ui_slider(w, R(lx, y, sw, 24), &pos, 0, na - 1)) c->res_sel = pos + 1;
-        int m = avail[CLAMP(c->res_sel - 1, 0, na - 1)];
-        snprintf(b, sizeof b, "%d by %d pixels", modes[m].w, modes[m].h);
+        int m = CLAMP(c->res_sel - 1, 0, na - 1), nw = avail_w[m], nh = avail_h[m];
+        if (video_mode_scaled(nw, nh)) snprintf(b, sizeof b, "%d by %d pixels (scaled)", nw, nh);
+        else snprintf(b, sizeof b, "%d by %d pixels", nw, nh);
         draw_text_centered(s, FONT_UI_BOLD, R(lx, y + 40, sw, 16), b, T.text);
         y += 66;
-        bool changed = modes[m].w != SCREEN_W || modes[m].h != SCREEN_H;
+        bool changed = nw != SCREEN_W || nh != SCREEN_H;
         if (ui_button_ex(w, R(lx, y, 90, 24), "Apply", changed, false) && changed) {
             int pw = SCREEN_W, ph = SCREEN_H;
-            if (gfx_set_resolution(modes[m].w, modes[m].h)) {
+            if (gfx_set_resolution(nw, nh)) {
                 res_prev_w = pw; res_prev_h = ph; res_countdown = 15;
                 res_box = msgbox("Display Settings (15)", "Your screen resolution has changed. Do you want to keep these settings?\n\nIf you do nothing, the previous settings come back in 15 seconds.",
                                  MBI_QUESTION, MBX_YESNO, res_answer, NULL);
@@ -784,9 +801,16 @@ static void page_display(window_t *w, cp_t *c, int ox, int oy) {
             } else msgbox("Display Settings", "The display adapter could not switch to that resolution.", MBI_ERROR, MBX_OK, NULL, NULL);
         }
         y += 36;
+        if (strstr(video_driver_name(), "WRLD Basic Display")) {
+            snprintf(b, sizeof b, "WRLD Basic Display keeps the firmware scanout at %d by %d and scales smaller desktops into it on the CPU; the GPU mode itself is not reprogrammed.", native_w, native_h);
+            draw_text_wrapped(s, FONT_SMALL, lx, y, sw, b, W7_TEXT, 2);
+            y += 38;
+        }
     } else {
-        draw_text_wrapped(s, FONT_UI, x, y, s->w - x - 30, "WRLD Basic Display keeps the firmware's current resolution. Choose a supported mode in firmware or Limine at boot. "
-            "It uses CPU rendering, not vendor GPU acceleration. Native QEMU/VirtualBox/VMware adapters can offer mode changes.", W7_TEXT, 2);
+        if (strstr(video_driver_name(), "WRLD Basic Display"))
+            snprintf(b, sizeof b, "WRLD Basic Display keeps the firmware scanout at %d by %d; no other standard desktop size on the list fits this display. It uses CPU rendering, not vendor GPU acceleration.", native_w, native_h);
+        else strlcpy(b, "This display adapter cannot change the desktop resolution. Choose a supported mode in firmware or Limine at boot. Native QEMU/VirtualBox/VMware adapters can offer mode changes.", sizeof b);
+        draw_text_wrapped(s, FONT_UI, x, y, s->w - x - 30, b, W7_TEXT, 2);
         y += 60;
     }
     snprintf(b, sizeof b, "Colour depth: %u-bit true colour", fb_info.bpp);

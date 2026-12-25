@@ -56,6 +56,23 @@ uintptr_t paging_map_framebuffer(uint64_t p,uint32_t n,bool *wc) { (void)n;if(wc
 uintptr_t paging_map_mmio(uint64_t p,uint32_t n) { (void)n;return (uintptr_t)p; }
 void gfx_refresh_framebuffer(void) { }
 void gpu3d_init(void) { }
+gpu_device_t *gpu_best_device(void) { return NULL; }
+bool gpu_set_mode(gpu_device_t *d, gpu_mode_t *m) { (void)d; (void)m; return false; }
+bool gpu_present(gpu_device_t *d, int x, int y, int w, int h) { (void)d; (void)x; (void)y; (void)w; (void)h; return false; }
+int gpudetect_probe_all(const pci_dev_t *d, int n) { (void)d; (void)n; return 0; }
+int gpudetect_summary(int i, char *b, int c) { (void)i; (void)b; (void)c; return 0; }
+bool amdgpu_cmdline_requested(void) { return false; }
+bool amdgpu_match(const pci_dev_t *p) { (void)p; return false; }
+bool amdgpu_probe(const pci_dev_t *p) { (void)p; return false; }
+bool amdgpu_available(void) { return false; }
+bool amdgpu_3d_stage_requested(void) { return false; }
+const char *amdgpu_status(void) { return ""; }
+void amdgpu_diagnostics(char *o, size_t c) { (void)o; (void)c; }
+bool nouveau_cmdline_requested(void) { return false; }
+bool nouveau_match(const pci_dev_t *p) { (void)p; return false; }
+bool nouveau_probe(const pci_dev_t *p) { (void)p; return false; }
+const char *nouveau_status(void) { return ""; }
+void nouveau_diagnostics(char *o, size_t c) { (void)o; (void)c; }
 bool virtgpu_match(const pci_dev_t *p) { (void)p;return false; }
 bool virtgpu_init(pci_dev_t *p,int w,int h,uintptr_t *a,uint32_t *pi,uint32_t *mw,uint32_t *mh,uint32_t *v) { (void)p;(void)w;(void)h;(void)a;(void)pi;(void)mw;(void)mh;(void)v;return false; }
 bool virtgpu_set_mode(int w,int h,uintptr_t *a,uint32_t *p) { (void)w;(void)h;(void)a;(void)p;return false; }
@@ -64,9 +81,12 @@ const driver_t drv_virtgpu = { "virtgpu", "stub", DC_DISPLAY, "PCI", NULL };
 static bool intel_stub_match,intel_stub_probe;
 static int intel_stub_calls;
 static const driver_t *last_claim_drv;
+static bool intel_stage_display, intel_stage_modeset;
 bool intelgpu_match(const pci_dev_t *p) { return intel_stub_match&&p&&p->vendor==0x8086&&p->device==0x1916; }
 bool intelgpu_probe(const pci_dev_t *p) { (void)p;intel_stub_calls++;return intel_stub_probe; }
 bool intelgpu_available(void) { return false; }
+bool intelgpu_stage_display_active(void) { return intel_stage_display; }
+bool intelgpu_stage_modeset_active(void) { return intel_stage_modeset; }
 const char *intelgpu_name(void) { return "Intel Skylake GT2"; }
 const char *intelgpu_status(void) { return "stub failure"; }
 const driver_t drv_intelgpu = { "intelgpu", "stub", DC_DISPLAY, "PCI", NULL };
@@ -92,6 +112,7 @@ static void reset(void) {
     drv=DRV_SVGA;max_w=2560;max_h=1600;vram=16u<<20;
     test_pci_count=config_writes=claims=0;memset(test_bars,0,sizeof test_bars);memset(test_pci,0,sizeof test_pci);memset(&bootinfo,0,sizeof bootinfo);
     intel_stub_match=intel_stub_probe=false;intel_stub_calls=0;last_claim_drv=NULL;boot_safe_mode=false;
+    intel_stage_display=intel_stage_modeset=false;
 }
 static void intel_selection(void) {
     reset();test_pci_count=1;
@@ -100,7 +121,7 @@ static void intel_selection(void) {
     intel_stub_match=intel_stub_probe=true;drv=DRV_NONE;
     video_init();
     check("Gen9 bring-up claims the boot display adapter",claims==1&&last_claim_drv==&drv_intelgpu&&intel_stub_calls==1);
-    check("Gen9 bring-up keeps firmware scanout and fixed mode",drv==DRV_NONE&&!video_can_set_mode()&&strstr(video_driver_name(),"Intel Skylake GT2"));
+    check("Gen9 bring-up keeps firmware scanout with Basic Display scaling",drv==DRV_NONE&&video_can_set_mode()&&video_mode_ok(1024,768)&&strstr(video_driver_name(),"Intel Skylake GT2"));
     reset();test_pci_count=1;
     test_pci[0]=(pci_dev_t){.bus=0,.dev=2,.fn=0,.cls=3,.vendor=0x8086,.device=0x1916};
     fb_info.width=1920;fb_info.height=1080;bootinfo.is_efi=true;
@@ -142,7 +163,36 @@ static void display_selection(void) {
     bootinfo.cmdline="xvideo=basic video=basic2";check("recovery requires whole token",!basic_requested());
     bootinfo.cmdline="video=basic";drv=DRV_NONE;svga_on=false;bootinfo.is_efi=true;
     video_init();check("forced Basic Display never initializes another GPU",drv==DRV_NONE&&config_writes==0&&!svga_on&&intel_stub_calls==0);
-    check("firmware fallback reports driver and fixed mode",strstr(video_driver_name(),"WRLD Basic Display Driver")&&!video_can_set_mode());
+    check("firmware fallback reports driver and software-scaled modes",strstr(video_driver_name(),"WRLD Basic Display Driver")&&video_can_set_mode()&&video_mode_ok(1024,768));
+}
+static void basic_scaling_tests(void) {
+    const uint64_t phys=0xE0000000ull; int w=0,h=0;
+    reset();drv=DRV_NONE;
+    fb_info=(fb_info_t){.addr=(uintptr_t)phys,.width=1920,.height=1080,.pitch=1920*4,.bpp=32,.physical=phys,
+        .red_pos=16,.red_bits=8,.green_pos=8,.green_bits=8,.blue_pos=0,.blue_bits=8};
+    video_init();
+    check("Basic Display exposes scaled standard desktop modes",video_can_set_mode()&&video_mode_ok(1024,768)&&video_mode_ok(640,480)&&video_mode_ok(1280,720)&&video_mode_ok(1920,1080));
+    check("Basic Display refuses modes beyond the firmware scanout",!video_mode_ok(1920,1200)&&!video_mode_ok(2560,1440)&&!video_mode_ok(320,200));
+    check("standard mode table is broad and ordered from 640x480",
+          video_mode_count()>=30&&video_mode_at(0,&w,&h)&&w==640&&h==480&&video_mode_at(video_mode_count()-1,&w,&h)&&w==3840&&h==2160&&!video_mode_at(-1,&w,&h));
+    check("native Basic mode keeps 1:1 scanout",video_set_mode(1920,1080)&&fb_info.width==1920&&fb_info.height==1080&&fb_info.out_width==0&&fb_info.out_height==0);
+    check("Basic Display identifies only smaller modes as software scaled",
+          !video_mode_scaled(1920,1080)&&video_mode_scaled(1024,768)&&video_mode_scaled(640,480));
+    check("Basic Display switches to a software-scaled mode",video_set_mode(1024,768)&&fb_info.width==1024&&fb_info.height==768&&fb_info.out_width==1920&&fb_info.out_height==1080&&fb_info.pitch==1920*4&&fb_info.bpp==32);
+    video_scanout_size(&w,&h);check("scanout size reports the firmware mode while scaled",w==1920&&h==1080);
+    check("switching back to native clears output scaling",video_set_mode(1920,1080)&&fb_info.out_width==0&&fb_info.out_height==0);
+    reset();drv=DRV_NONE;
+    fb_info=(fb_info_t){.addr=(uintptr_t)phys,.width=1024,.height=768,.pitch=1024*2,.bpp=16,.physical=phys,
+        .red_pos=11,.red_bits=5,.green_pos=5,.green_bits=6,.blue_pos=0,.blue_bits=5};
+    video_init();
+    check("scaled 16-bit firmware mode preserves bpp, masks and pitch",
+          video_set_mode(800,600)&&fb_info.bpp==16&&fb_info.red_pos==11&&fb_info.red_bits==5&&fb_info.green_pos==5&&fb_info.green_bits==6&&fb_info.blue_pos==0&&fb_info.blue_bits==5&&fb_info.pitch==1024*2&&fb_info.out_width==1024&&fb_info.out_height==768);
+    reset();intel_stage_display=true;drv=DRV_NONE;
+    fb_info=(fb_info_t){.addr=(uintptr_t)phys,.width=1920,.height=1080,.pitch=1920*4,.bpp=32,.physical=phys,
+        .red_pos=16,.red_bits=8,.green_pos=8,.green_bits=8,.blue_pos=0,.blue_bits=8};
+    video_init();
+    check("opt-in Intel display stage disables Basic software scaling",
+          !video_can_set_mode()&&!video_mode_ok(1024,768)&&video_mode_ok(1920,1080)&&!video_set_mode(1024,768));
 }
 int main(void) {
     const uint32_t update[]={1,10,20,30,40};
@@ -180,6 +230,7 @@ int main(void) {
     svga_caps=0x00200000u;video_svga_cpu_fallback();check("advertised trace fallback enabled",writes[45]==1&&registers[45]==1);
     display_selection();
     intel_selection();
+    basic_scaling_tests();
     printf("SVGA transport tests: %s (%d checks)\n",failures?"FAILED":"passed",checks);
     return failures?1:0;
 }

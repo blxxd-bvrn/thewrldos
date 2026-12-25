@@ -20,6 +20,10 @@
 #include "amdgpu.h"
 #include "nouveau.h"
 extern bool amdgpu_cmdline_requested(void);
+/* Firmware scanout geometry retained while Basic Display scales a smaller
+ * logical desktop into it. Lower resolutions never reprogram the GPU. */
+static uint32_t basic_phys_w, basic_phys_h, basic_phys_pitch;
+static bool basic_scale_available(void);
 
 bool video_boot_framebuffer(void) {
     basicfb_mode_t m = { bootinfo.fb_width, bootinfo.fb_height, bootinfo.fb_pitch, bootinfo.fb_bpp,
@@ -50,6 +54,7 @@ bool video_boot_framebuffer(void) {
     fb_info = (fb_info_t){ .addr = mapped, .pitch = m.pitch, .width = m.width, .height = m.height, .bpp = m.bpp,
         .physical = bootinfo.fb_addr, .red_pos = m.red_pos, .red_bits = m.red_bits, .green_pos = m.green_pos,
         .green_bits = m.green_bits, .blue_pos = m.blue_pos, .blue_bits = m.blue_bits, .write_combining = wc };
+    basic_phys_w = m.width; basic_phys_h = m.height; basic_phys_pitch = m.pitch;
     klog("basicdisplay: %s %ux%ux%u pitch=%u physical=%llx cache=%s", bootinfo.is_efi ? "UEFI GOP" : "VESA",
         m.width, m.height, m.bpp, m.pitch, (unsigned long long)bootinfo.fb_addr, wc ? "PAT WC (PA1)" : "uncached");
     klog("basicdisplay: RGB masks %u:%u %u:%u %u:%u; native CPU rendering", m.red_pos, m.red_bits, m.green_pos, m.green_bits, m.blue_pos, m.blue_bits);
@@ -210,6 +215,9 @@ static const pci_dev_t *boot_adapter(pci_dev_t *devs, int n) {
 }
 
 void video_init(void) {
+    if (fb_info.width && fb_info.height && !fb_info.out_width) {
+        basic_phys_w = fb_info.width; basic_phys_h = fb_info.height; basic_phys_pitch = fb_info.pitch;
+    }
     pci_dev_t *devs; int n = pci_list(&devs);
     const pci_dev_t *boot = boot_adapter(devs, n);
     bool basic = basic_requested();
@@ -293,12 +301,13 @@ void video_init(void) {
         if (!intel) {
             snprintf(name, sizeof name, "WRLD Basic Display Driver (%s)", bootinfo.is_efi ? "UEFI GOP" : "VESA");
             if (boot) { char nm[96]; snprintf(nm, sizeof nm, "WRLD Basic Display (%04x:%04x, %ux%u)", boot->vendor, boot->device, fb_info.width, fb_info.height); dev_claim(boot, &drv_basic_display, nm); }
-            klog("basicdisplay: %s; firmware mode retained, no vendor GPU register writes", basic ? "explicit recovery selection" : "automatic firmware fallback");
+            klog("basicdisplay: %s; firmware scanout retained, no vendor GPU register writes", basic ? "explicit recovery selection" : "automatic firmware fallback");
         } else {
-            klog("basicdisplay: firmware mode retained; Intel Gen9 bring-up owns MMIO/forcewake, scanout and CPU rendering stay active");
+            klog("basicdisplay: firmware scanout retained; Intel Gen9 bring-up owns MMIO/forcewake, scanout and CPU rendering stay active");
         }
     }
-    if (drv == DRV_NONE) klog("video: %s, firmware mode %ux%u; VRAM size unknown; CPU rendering", name, fb_info.width, fb_info.height);
+    if (drv == DRV_NONE) klog("video: %s, firmware scanout %ux%u; VRAM size unknown; CPU rendering%s", name, fb_info.width, fb_info.height,
+                              basic_scale_available() ? "; software-scaled desktop modes 640x480 up to scanout" : "");
     else klog("video: %s, max %ux%u, %u MB video memory", name, max_w, max_h, vram >> 20);
     /* Read-only inventory of non-Intel GPUs; no driver or mode change is implied. */
     int gpus = gpudetect_probe_all(devs, n);
@@ -352,14 +361,69 @@ bool video_svga_start(void) {
     return true;
 }
 const char *video_driver_name(void) { return name; }
-bool video_can_set_mode(void) { return drv != DRV_NONE; }
+static bool basic_scale_available(void) {
+    if (drv != DRV_NONE || !basic_phys_w || !basic_phys_h) return false;
+    /* Never overlay software scaling on an opt-in vendor display/modeset stage. */
+    if (intelgpu_stage_display_active() || intelgpu_stage_modeset_active()) return false;
+    return true;
+}
+bool video_can_set_mode(void) { return drv != DRV_NONE || basic_scale_available(); }
+/* Standard desktop sizes offered by Control Panel and `display`. Drivers and
+ * Basic Display's presenter decide through video_mode_ok() which fit. */
+static const struct { int w, h; } video_modes[] = {
+    { 640, 480 }, { 720, 480 }, { 720, 576 }, { 800, 480 }, { 800, 600 }, { 848, 480 },
+    { 960, 540 }, { 960, 600 }, { 1024, 600 }, { 1024, 768 }, { 1152, 864 },
+    { 1280, 720 }, { 1280, 768 }, { 1280, 800 }, { 1280, 960 }, { 1280, 1024 },
+    { 1360, 768 }, { 1366, 768 }, { 1400, 1050 }, { 1440, 900 }, { 1600, 900 },
+    { 1600, 1200 }, { 1680, 1050 }, { 1792, 1344 }, { 1856, 1392 },
+    { 1920, 1080 }, { 1920, 1200 }, { 1920, 1440 }, { 2048, 1152 }, { 2048, 1536 },
+    { 2560, 1080 }, { 2560, 1440 }, { 2560, 1600 }, { 3440, 1440 }, { 3840, 2160 },
+};
+int video_mode_count(void) { return (int)ARRAY_LEN(video_modes); }
+bool video_mode_at(int index, int *w, int *h) {
+    if (index < 0 || index >= (int)ARRAY_LEN(video_modes)) return false;
+    if (w) *w = video_modes[index].w;
+    if (h) *h = video_modes[index].h;
+    return true;
+}
 bool video_mode_ok(int w, int h) {
-    if (drv == DRV_NONE) return w == (int)fb_info.width && h == (int)fb_info.height;
+    if (drv == DRV_NONE) {
+        if (!basic_phys_w || !basic_phys_h) return w == (int)fb_info.width && h == (int)fb_info.height;
+        if (w <= 0 || h <= 0) return false;
+        if ((uint32_t)w == basic_phys_w && (uint32_t)h == basic_phys_h) return true;
+        if (!basic_scale_available()) return false;
+        /* WRLD Basic Display offers any standard desktop size up to the
+         * firmware scanout, scaled in the presenter (no GPU register writes). */
+        return w >= 640 && h >= 480 && w <= 8192 && h <= 8192 &&
+               (uint32_t)w <= basic_phys_w && (uint32_t)h <= basic_phys_h;
+    }
     return w >= 1024 && h >= 768 && (uint32_t)w <= max_w && (uint32_t)h <= max_h && (uint64_t)w * h * 4 <= vram;
+}
+bool video_mode_scaled(int w, int h) {
+    if (drv != DRV_NONE || !basic_phys_w || !basic_phys_h) return false;
+    return (uint32_t)w != basic_phys_w || (uint32_t)h != basic_phys_h;
+}
+void video_scanout_size(int *w, int *h) {
+    uint32_t sw = fb_info.out_width ? fb_info.out_width : fb_info.width;
+    uint32_t sh = fb_info.out_height ? fb_info.out_height : fb_info.height;
+    if (w) *w = (int)sw;
+    if (h) *h = (int)sh;
 }
 /* switch the hardware and update fb_info; the caller reallocates its buffers */
 bool video_set_mode(int w, int h) {
     if (!video_mode_ok(w, h)) return false;
+    if (drv == DRV_NONE) {
+        bool native = (uint32_t)w == basic_phys_w && (uint32_t)h == basic_phys_h;
+        if (!native && !basic_scale_available()) return false;
+        fb_info.width = (uint32_t)w; fb_info.height = (uint32_t)h;
+        fb_info.out_width = native ? 0 : basic_phys_w;
+        fb_info.out_height = native ? 0 : basic_phys_h;
+        fb_info.pitch = basic_phys_pitch;
+        if (native) klog("video: mode %dx%d (firmware scanout native, pitch %u)", w, h, fb_info.pitch);
+        else klog("video: mode %dx%d (software scaled to firmware scanout %ux%u, pitch %u)", w, h,
+                  basic_phys_w, basic_phys_h, fb_info.pitch);
+        return true;
+    }
     if (drv == DRV_BGA) {
         dw(D_ENABLE, 0);
         dw(D_XRES, w); dw(D_YRES, h); dw(D_BPP, 32);
@@ -407,6 +471,7 @@ bool video_set_mode(int w, int h) {
         fb_info.addr = mapped; fb_info.write_combining = wc;
     }
     fb_info.width = w; fb_info.height = h; fb_info.bpp = 32;
+    fb_info.out_width = fb_info.out_height = 0;
     fb_info.red_pos = 16; fb_info.green_pos = 8; fb_info.blue_pos = 0;
     fb_info.red_bits = fb_info.green_bits = fb_info.blue_bits = 8;
     klog("video: mode %dx%d, pitch %u", w, h, fb_info.pitch);

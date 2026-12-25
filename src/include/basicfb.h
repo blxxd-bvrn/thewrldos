@@ -6,8 +6,9 @@
 
 #define BASICFB_MAX_BYTES (256u * 1024 * 1024)
 typedef struct {
-    uint32_t width, height, pitch, bpp;
+    uint32_t width, height, pitch, bpp;   /* logical desktop size and physical pitch/depth */
     uint8_t red_pos, red_bits, green_pos, green_bits, blue_pos, blue_bits;
+    uint32_t out_width, out_height;       /* firmware scanout size; 0 = same as width/height (1:1) */
 } basicfb_mode_t;
 typedef void (*basicfb_damage_fn)(void *, int, int, int, int);
 typedef struct {

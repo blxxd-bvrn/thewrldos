@@ -297,6 +297,9 @@ typedef struct {
     uint64_t physical;
     uint8_t red_pos, red_bits, green_pos, green_bits, blue_pos, blue_bits;
     bool write_combining;
+    /* WRLD Basic Display may render a smaller logical desktop and scale it to
+     * the firmware scanout; out_width/out_height are 0 when scanout == desktop. */
+    uint32_t out_width, out_height;
 } fb_info_t;
 extern fb_info_t fb_info;
 bool video_boot_framebuffer(void);
@@ -306,6 +309,10 @@ const char *video_driver_name(void);
 bool video_can_set_mode(void);
 bool video_mode_ok(int w, int h);
 bool video_set_mode(int w, int h);
+int video_mode_count(void);                /* standard desktop-size candidates */
+bool video_mode_at(int index, int *w, int *h);
+bool video_mode_scaled(int w, int h);      /* Basic Display would software-scale this mode */
+void video_scanout_size(int *w, int *h);   /* physical scanout size of the active display */
 void video_update(int x, int y, int w, int h);
 extern uint8_t *initrd_data;
 extern uintptr_t w32_dll_area; extern uint32_t w32_dll_area_size;   /* x86: address range for Win32 DLLs (mm.c), or 0 */

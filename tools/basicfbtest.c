@@ -21,7 +21,8 @@ static int checks, fails, damages;
 static void check(const char *name, int good) { checks++; if (!good) { printf("FAIL %s\n", name); fails++; } }
 static void damage(void *ctx, int x, int y, int w, int h) {
     basicfb_mode_t *m = ctx; damages++;
-    check("bounded damage notification", x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= (int)m->width && y + h <= (int)m->height);
+    unsigned ow = m->out_width ? m->out_width : m->width, oh = m->out_height ? m->out_height : m->height;
+    check("bounded damage notification", x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= (int)ow && y + h <= (int)oh);
 }
 static uint32_t random_value = 1234567;
 static uint32_t next(void) { random_value = random_value * 1664525u + 1013904223u; return random_value; }
@@ -135,6 +136,120 @@ static void boot_tags(void) {
     memset(&bootinfo,0,sizeof bootinfo);parse_mb1((uintptr_t)legacy);
     check("MB1 RGB565 masks decoded",bootinfo.fb_rgb_valid&&bootinfo.fb_red_pos==11&&bootinfo.fb_green_bits==6);
 }
+static uint32_t raw_pixel(const uint8_t *base, uint32_t pitch, const basicfb_mode_t *m, int x, int y) {
+    uint32_t v = 0; unsigned bytes = (m->bpp + 7) / 8;
+    memcpy(&v, base + (size_t)y * pitch + (size_t)x * bytes, bytes);
+    return v & rgb_mask((basicfb_mode_t *)m);
+}
+static bool verify_scaled(const uint8_t *raw, size_t offset, const basicfb_mode_t *m, const uint32_t *src, uint32_t stride,
+                          int vx, int vy, int vw, int vh) {
+    unsigned bytes = (m->bpp + 7) / 8;
+    uint32_t OW = m->out_width, OH = m->out_height;
+    for (uint32_t y = 0; y < OH; y++) for (uint32_t x = 0; x < OW; x++) {
+        uint32_t got = raw_pixel(raw + offset, m->pitch, m, (int)x, (int)y);
+        uint32_t want = 0;
+        if ((int)x >= vx && (int)x < vx + vw && (int)y >= vy && (int)y < vy + vh) {
+            int sx = (int)(((uint64_t)((int)x - vx) * m->width) / (uint32_t)vw);
+            int sy = (int)(((uint64_t)((int)y - vy) * m->height) / (uint32_t)vh);
+            if (sx >= (int)m->width) sx = (int)m->width - 1;
+            if (sy >= (int)m->height) sy = (int)m->height - 1;
+            want = packed(src[(size_t)sy * stride + sx], (basicfb_mode_t *)m);
+        }
+        if (got != want) {
+            printf("scaled mismatch at %u,%u: got %08x want %08x\n", x, y, got, want);
+            return false;
+        }
+    }
+    /* pitch padding after the active output width is never touched */
+    for (uint32_t y = 0; y < OH; y++) for (uint32_t x = OW * bytes; x < m->pitch; x++)
+        if (raw[offset + (size_t)y * m->pitch + x] != 0xCD) return false;
+    return true;
+}
+static void scaled_modes(void) {
+    /* exact 2x nearest-neighbour upscale: 4x3 desktop -> 8x6 scanout */
+    basicfb_mode_t m = { 4, 3, 8 * 4, 32, 16, 8, 8, 8, 0, 8, 8, 6 };
+    uint32_t dst[8 * 6], history[4 * 3], src[4 * 3];
+    for (unsigned i = 0; i < 4 * 3; i++) src[i] = 0xFF000000u | (next() & 0xFFFFFFu);
+    memset(dst, 0xCD, sizeof dst);
+    basicfb_t f; damages = 0;
+    check("scaled mode binds with logical-size history", basicfb_bind(&f, dst, &m, history, sizeof history, false, damage, &m));
+    basicfb_present(&f, src, 4);
+    check("scaled 2x output matches nearest-neighbour samples",
+          verify_scaled((uint8_t *)dst, 0, &m, src, 4, 0, 0, 8, 6));
+    check("scaled first frame clears and paints the full scanout",
+          f.bytes_last == 2ull * 8 * 6 * 4 && damages == 1);
+    basicfb_present(&f, src, 4);
+    check("scaled unchanged frame writes nothing", f.bytes_last == 0 && damages == 1);
+    src[1 * 4 + 2] ^= 0x00FF00FFu;
+    basicfb_present(&f, src, 4);
+    check("scaled partial update repaints only the changed tile", f.tiles_last == 1 && f.bytes_last == 8 * 6 * 4);
+    check("scaled partial output remains pixel-exact",
+          verify_scaled((uint8_t *)dst, 0, &m, src, 4, 0, 0, 8, 6));
+
+    /* preserve aspect: 4x3 desktop in a 16x9 scanout is 12x9 centred at x=2 */
+    uint32_t pitch = 16 * 4 + 12;
+    size_t offset = 13, total = offset + (size_t)pitch * 9 + 37;
+    uint8_t *raw = malloc(total); memset(raw, 0xCD, total);
+    basicfb_mode_t l = { 4, 3, pitch, 32, 16, 8, 8, 8, 0, 8, 16, 9 };
+    uint32_t hist2[4 * 3]; damages = 0;
+    check("letterboxed scaled mode binds", basicfb_bind(&f, raw + offset, &l, hist2, sizeof hist2, false, damage, &l));
+    basicfb_present(&f, src, 4);
+    check("letterboxed 4:3 desktop is centred in 16:9 with black bars",
+          verify_scaled(raw, offset, &l, src, 4, 2, 0, 12, 9));
+    for (size_t i = 0; i < offset; i++) check("scaled output leading guard untouched", raw[i] == 0xCD);
+    for (size_t i = offset + (size_t)pitch * 9; i < total; i++) check("scaled output trailing guard untouched", raw[i] == 0xCD);
+    check("letterboxed damage is bounded to the output scanout", damages == 1);
+
+    /* direct partial write maps logical pixels through the scale and keeps history coherent */
+    uint32_t patch = 0xFF112233u;
+    src[2] = patch;
+    basicfb_write(&f, 2, 0, 1, 1, &patch, 1);
+    check("scaled direct write uploads the mapped output rectangle", f.bytes_last == 3 * 3 * 4 && f.regions_last == 1);
+    basicfb_present(&f, src, 4);
+    check("scaled direct write keeps logical history coherent", f.bytes_last == 0);
+    check("scaled direct write remains pixel-exact", verify_scaled(raw, offset, &l, src, 4, 2, 0, 12, 9));
+    free(raw);
+
+    /* non-integer scale remains exact at tile boundaries (3x2 desktop -> 8x5 in 8x6) */
+    basicfb_mode_t ni = { 3, 2, 8 * 4, 32, 16, 8, 8, 8, 0, 8, 8, 6 };
+    uint32_t nidst[8 * 6], nisrc[3 * 2];
+    for (unsigned i = 0; i < 6; i++) nisrc[i] = 0xFF000000u | (next() & 0xFFFFFFu);
+    memset(nidst, 0xCD, sizeof nidst); damages = 0;
+    check("non-integer scaled mode binds", basicfb_bind(&f, nidst, &ni, NULL, 0, false, damage, &ni));
+    basicfb_present(&f, nisrc, 3);
+    check("non-integer scale maps without gaps or drift", verify_scaled((uint8_t *)nidst, 0, &ni, nisrc, 3, 0, 0, 8, 5));
+
+    /* every physical RGB format converts correctly through the scaler */
+    const basicfb_mode_t formats[] = {
+        { 3, 2, 6 * 2, 16, 11, 5, 5, 6, 0, 5, 6, 4 },
+        { 3, 2, 6 * 3 + 5, 24, 16, 8, 8, 8, 0, 8, 6, 4 },
+        { 3, 2, 6 * 4 + 7, 32, 0, 8, 8, 8, 16, 8, 6, 4 },
+        { 3, 2, 6 * 4, 32, 20, 10, 10, 10, 0, 10, 6, 4 },
+    };
+    for (unsigned k = 0; k < ARRAY_LEN(formats); k++) {
+        basicfb_mode_t fm = formats[k];
+        size_t rawsz = (size_t)fm.pitch * fm.out_height + 32;
+        uint8_t *buf = malloc(rawsz); memset(buf, 0xCD, rawsz);
+        uint32_t s2[3 * 2]; for (unsigned i = 0; i < 6; i++) s2[i] = 0xFF000000u | (next() & 0xFFFFFFu);
+        basicfb_t sf; damages = 0;
+        bool ok = basicfb_bind(&sf, buf + 5, &fm, NULL, 0, true, damage, &fm);
+        if (ok) basicfb_present(&sf, s2, 3);
+        check("scaled format conversion", ok && verify_scaled(buf, 5, &fm, s2, 3, 0, 0, 6, 4));
+        free(buf);
+    }
+
+    /* validation of scaled descriptors */
+    const char *why = NULL;
+    basicfb_mode_t b = m; b.out_height = 0;
+    check("incomplete scaled output dimensions rejected", !basicfb_mode_valid(&b, &why) && why);
+    b = m; b.out_width = 8193;
+    check("oversized scaled output rejected", !basicfb_mode_valid(&b, NULL));
+    b = m; b.pitch = 8 * 4 - 1;
+    check("pitch must cover the output scanout width", !basicfb_mode_valid(&b, NULL));
+    b = m; b.out_width = 4; b.out_height = 3; b.pitch = 4 * 4;
+    check("scaled mode output may be smaller than logical desktop", basicfb_mode_valid(&b, NULL));
+}
+
 static void benchmark(void) {
     basicfb_mode_t m={1920,1080,1920*4,32,16,8,8,8,0,8};size_t bytes=(size_t)m.pitch*m.height;
     uint32_t *src=malloc(bytes),*dst=malloc(bytes),*history=malloc(bytes);
@@ -146,7 +261,7 @@ static void benchmark(void) {
     free(src);free(dst);free(history);
 }
 int main(int argc,char **argv) {
-    formats();regions();invalid_modes();boot_tags();
+    formats();regions();scaled_modes();invalid_modes();boot_tags();
     if(argc>1&&!strcmp(argv[1],"--bench"))benchmark();
     printf("Basic Display tests: %s (%d checks)\n",fails?"FAILED":"passed",checks);return fails?1:0;
 }

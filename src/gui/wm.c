@@ -1168,7 +1168,7 @@ extern void shell_restart_trampoline(void);
 void video_update(int x, int y, int w, int h);
 static void wd_banner(const char *a, const char *b) {
     static uint32_t pixels[760 * 50];
-    canvas_t c; int bw = MIN((int)fb_info.width, 760), bx = ((int)fb_info.width - bw) / 2;
+    canvas_t c; int bw = MIN(SCREEN_W, 760), bx = (SCREEN_W - bw) / 2;
     canvas_init(&c, pixels, bw, 50);
     fill_rect(&c, 0, 0, bw, 50, HEX(0x9C1C1C));
     draw_text_ellipsis(&c, FONT_UI_BOLD, 10, 6, bw - 20, a, WHITE);

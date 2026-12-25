@@ -115,7 +115,7 @@ def run_host_phase(timeout):
         result.reason = "C compiler (gcc/cc) not found"
         return result
 
-    cmd = [make, "check-intel", "check-modeset", "check-storage", "check-rtl8169"]
+    cmd = [make, "check-intel", "check-modeset", "check-storage", "check-rtl8169", "check-basic-display"]
     result.commands.append(" ".join(cmd))
     rc, output, timed_out = run_command(cmd, timeout=max(timeout, 300), cwd=REPO_ROOT)
     if timed_out:

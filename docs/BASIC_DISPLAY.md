@@ -21,9 +21,21 @@ unsupported in Device Manager, not be reported as accelerated because it was det
   above 4 GiB without letting application mappings shadow the framebuffer;
   x86 requires the entire aperture below 4 GiB. This maps display memory only: the
   ordinary heap still has its existing low-memory restrictions.
-- The firmware/bootloader chooses the active output and resolution. No vendor GPU
-  reset, firmware flashing, BAR-sizing writes, arbitrary connector initialization,
-  runtime physical-GPU mode setting, monitor hotplug or multi-monitor support is claimed.
+- The firmware/bootloader chooses the active output and physical scanout mode. Normal
+  Limine entries omit a fixed resolution so Limine selects the monitor's preferred EDID
+  mode (falling back to the firmware mode and then conservative modes); GRUB tries
+  native/high modes first. No vendor GPU reset, firmware flashing, BAR-sizing writes,
+  arbitrary connector initialization, runtime physical-GPU timing changes, monitor
+  hotplug or multi-monitor support is claimed.
+- **Scaled desktop resolutions:** Control Panel > Display and `display WIDTHxHEIGHT`
+  offer standard desktop sizes from 640x480 up to the firmware scanout (including 4K when
+  the firmware mode is 4K). The presenter renders the logical desktop in RAM and
+  uploads it with nearest-neighbour scaling into an aspect-preserving, centred viewport
+  (black bars where aspects differ). The GPU timing and monitor mode stay unchanged;
+  this is real CPU resolution scaling, not a claimed hardware modeset. Modes larger than
+  the firmware scanout are refused, and scaling is disabled while an opt-in vendor
+  display/modeset stage owns the scanout. The selected desktop size is saved in
+  `wrld.ini` like VM adapter modes and is restored when it still fits the firmware mode.
 - PCI ownership is matched conservatively using memory BAR bases, or the sole display
   adapter. Ambiguous multi-GPU systems retain a logical firmware display instead of
   switching/claiming the wrong GPU. Other supported drivers continue to be selected
@@ -99,16 +111,21 @@ No claim of "all computers/drivers supported" follows from these checks.
    before writing it; confirm its identity in your image-writing tool. Do not select
    an installed system disk. The unsigned loader does not support Secure Boot; have
    recovery keys/backups before changing firmware settings on an encrypted machine.
-2. Select the **Live / Basic Display** entry, not Setup/Install. If the firmware's
-   automatic handoff produces no image, use **forced 1024x768 firmware framebuffer**.
-   The fallback does not flash firmware, install a Windows driver or overwrite your
-   installed OS. Keep this first test at a known firmware-supported resolution, such
-   as 1024x768x32.
+2. Select the **Live / Basic Display** entry, not Setup/Install. Normal Limine entries
+   ask for the monitor's preferred EDID mode (falling back to the firmware mode); if the
+   firmware's automatic handoff produces no image, use the **WRLD Basic Display recovery**
+   or GRUB **forced 1024x768 firmware framebuffer** entry. The fallback does not flash
+   firmware, install a Windows driver or overwrite your installed OS. Keep a first test at
+   a known firmware-supported resolution, such as 1024x768x32.
 3. Check for correct colors and edges, move the cursor to all corners, drag/minimize/
    restore windows, open Start and the sidebar, switch light/dark mode and try the
-   software 3D samples. Basic Display keeping the boot resolution is expected.
+   software 3D samples. Try **Control Panel > Display** to switch to lower standard
+   desktop sizes (e.g. 1280x720, 1024x768, 800x600): the firmware scanout should stay at
+   the boot mode while the image is aspect-scaled/letterboxed, and the 15-second keep or
+   revert prompt should restore the previous size. `display` should report the scanout
+   and desktop sizes separately and mark scaled modes.
 4. Run `display` and `dmesg`. Photograph/copy the diagnostics and note the exact PC/GPU
-   model, firmware mode, monitor connection, resolution, RGB masks and cache mode.
+   model, firmware mode, monitor connection, resolution, scanout size, RGB masks and cache mode.
    `basicdisplay:` lines should describe the selected firmware path, not physical GPU
    3D acceleration. Test audio/network/input separately; this driver does not add their
    missing vendor support.

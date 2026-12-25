@@ -70,8 +70,13 @@ None of it has been verified on a physical machine by this project yet: a report
 
 ## Graphics, sound and network
 
-- **Graphics:** the firmware framebuffer on any card (no resolution change after boot, except in VMs
-  with a Bochs/VirtualBox/VMware adapter or a VirtIO GPU). On Intel Gen9 integrated graphics
+- **Graphics:** the firmware framebuffer on any card. Normal Limine entries now let the
+  bootloader select the monitor's preferred EDID mode (with firmware fallback) instead of
+  forcing 1024x768, and WRLD Basic Display offers runtime desktop sizes from 640x480 up to that
+  firmware scanout by CPU nearest-neighbour scaling (aspect-preserving, letterboxed when needed;
+  the GPU timing itself is not reprogrammed). The actual hardware mode can be changed at boot by
+  the firmware/GRUB mode list or in VMs with a Bochs/VirtualBox/VMware adapter or VirtIO GPU;
+  arbitrary hardware timing changes on real GPUs still need a vendor display driver. On Intel Gen9 integrated graphics
   (Skylake through Comet Lake, plus Apollo/Gemini Lake) the `intelgpu` driver defaults to a
   read-only PCI/BAR0/forcewake probe. Experimental opt-in stages via the kernel command line:
   `intelgpu=gtt` (display-safe GGTT allocation + PTE/GMADR self-test), `intelgpu=submit`

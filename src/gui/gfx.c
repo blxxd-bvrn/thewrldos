@@ -80,12 +80,15 @@ void gfx_refresh_framebuffer(void) {
         }
     }
     basicfb_mode_t m = { fb_info.width, fb_info.height, fb_info.pitch, fb_info.bpp,
-        fb_info.red_pos, fb_info.red_bits, fb_info.green_pos, fb_info.green_bits, fb_info.blue_pos, fb_info.blue_bits };
+        fb_info.red_pos, fb_info.red_bits, fb_info.green_pos, fb_info.green_bits, fb_info.blue_pos, fb_info.blue_bits,
+        fb_info.out_width, fb_info.out_height };
     if (!basicfb_bind(&display, (void *)fb_info.addr, &m, display_shadow, display_shadow_size, fb_info.write_combining, display_damage, NULL))
         panic("Invalid display-driver framebuffer layout");
     cur_x = cur_y = -100; cur_kind = CURSOR_ARROW;
-    klog("basicdisplay: presenter %s, %s, history %u KiB", display.streaming ? "SSE2 streaming / native packing" : "native word copies / packing",
-        display.shadow ? "32x16 changed-region tracking" : "full-copy low-memory fallback", (uint32_t)(display_shadow_size / 1024));
+    klog("basicdisplay: presenter %s, %s, history %u KiB%s%ux%u", display.streaming ? "SSE2 streaming / native packing" : "native word copies / packing",
+        display.shadow ? "32x16 changed-region tracking" : "full-copy low-memory fallback", (uint32_t)(display_shadow_size / 1024),
+        fb_info.out_width ? " scaled to " : " at ", fb_info.out_width ? fb_info.out_width : fb_info.width,
+        fb_info.out_height ? fb_info.out_height : fb_info.height);
 }
 bool gfx_set_resolution(int w, int h) {
     if (w == SCREEN_W && h == SCREEN_H) return true;
@@ -1392,9 +1395,12 @@ void gfx_emergency_present(canvas_t *c, int x, int y) {
     basicfb_write(&emergency, x, y, c->w, c->h, c->px, c->stride);
 }
 void gfx_display_diagnostics(char *out, size_t n) {
-    snprintf(out, n, "Firmware framebuffer: %llx, mapped %llx\nRGB masks: R%u:%u G%u:%u B%u:%u, pitch %u\nCache: %s; copies: %s\nDamage history: %u KiB; last present: %llu bytes in %u regions\nTotal presents: %llu; framebuffer bytes written: %llu\n",
+    snprintf(out, n, "Firmware framebuffer: %llx, mapped %llx\nRGB masks: R%u:%u G%u:%u B%u:%u, pitch %u\nScanout: %ux%u; desktop: %ux%u%s\nCache: %s; copies: %s\nDamage history: %u KiB; last present: %llu bytes in %u regions\nTotal presents: %llu; framebuffer bytes written: %llu\n",
         (unsigned long long)fb_info.physical, (unsigned long long)fb_info.addr, fb_info.red_pos, fb_info.red_bits, fb_info.green_pos, fb_info.green_bits,
-        fb_info.blue_pos, fb_info.blue_bits, fb_info.pitch, fb_info.write_combining ? "PAT write-combining (PA1)" : "uncached",
+        fb_info.blue_pos, fb_info.blue_bits, fb_info.pitch,
+        fb_info.out_width ? fb_info.out_width : fb_info.width, fb_info.out_height ? fb_info.out_height : fb_info.height,
+        fb_info.width, fb_info.height, fb_info.out_width ? " (software scaled)" : " (native)",
+        fb_info.write_combining ? "PAT write-combining (PA1)" : "uncached",
         display.streaming ? "SSE2 streaming" : "native word / pixel packing", (uint32_t)(display_shadow_size / 1024),
         (unsigned long long)display.bytes_last, display.regions_last, (unsigned long long)display.frames, (unsigned long long)display.bytes_written);
 }

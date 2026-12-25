@@ -13,9 +13,9 @@ align 4
     dd CHECKSUM
     dd 0, 0, 0, 0, 0        ; address fields (unused, ELF kernel)
     dd 0                    ; linear framebuffer
-    dd 1024                 ; width
-    dd 768                  ; height
-    dd 32                   ; depth
+    dd 0                    ; no preferred width: let firmware/EDID choose
+    dd 0                    ; no preferred height
+    dd 0                    ; no preferred depth
 
 ; Multiboot 2 header, used by GRUB on UEFI (and on BIOS just as happily).
 section .multiboot2
@@ -26,10 +26,11 @@ mb2_start:
     dd mb2_end - mb2_start                          ; header length
     dd -(0xE85250D6 + 0 + (mb2_end - mb2_start))    ; checksum
     ; WRLD Basic Display requires direct-RGB scanout. Make the framebuffer
-    ; request mandatory so GRUB cannot silently hand off an unusable text mode.
+    ; request mandatory, but leave width/height/depth 0 (no preference) so
+    ; GRUB uses gfxpayload/gfxmode and the monitor's preferred mode.
     dw 5, 0
     dd 20
-    dd 1024, 768, 32
+    dd 0, 0, 0
     dd 0                    ; tags are 8-byte aligned: pad this 20-byte tag
     ; end tag
     dw 0, 0

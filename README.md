@@ -41,7 +41,9 @@ category-style Control Panel, and it runs **Win32 `.exe` programs**, **`.sh` she
   refreshes the list after plugging in a device. Its **Default format** sets the sample rate
   (8000-96000 Hz) and bit depth (8-24-bit), and **Apply** saves the sound settings for the next start.
 - **Graphics:** drivers for the Bochs/QEMU, VirtualBox and VMware display adapters, so the
-  resolution can be changed at runtime (1024x768 up to 1920x1200 or more).
+  resolution can be changed at runtime (1024x768 up to 1920x1200 or more). On real hardware the
+  bootloader asks for the monitor's preferred firmware mode, and WRLD Basic Display can switch
+  the desktop between standard sizes from 640x480 up to that scanout by CPU scaling.
 - **Memory and CPU:** physical RAM is detected and reported up to 512 GB. The kernel heap stays in
   the low 4 GB window, where device DMA buffers are safe. The timer interrupts 250 times a second
   while still counting milliseconds, and idle processors halt until the next interrupt. Decoded
@@ -1166,11 +1168,16 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       VirGL/VirtIO GPU, **VirtIO GPU virgl** when the host advertises `VIRTIO_GPU_F_VIRGL`;
       see the 3D section below for the tested configuration and CPU fallbacks.
     - Resolution changes at runtime from Control Panel > Display, with an XP-style "keep these
-      settings?" countdown, and are saved in `wrld.ini`.
-    - On real hardware the bootloader asks for the display's preferred 32-bit mode (a
-      1920x1080x32-through-1024x768x32 list, then `auto`) and the kernel marks the framebuffer
-      write-combining, so a real GPU gets a native-resolution, faster surface; a 24-bit boot mode
-      is converted too. The Intel Gen9 bring-up driver above has opt-in GTT, RCS probe,
+      settings?" countdown, and are saved in `wrld.ini`. VM display adapters change the hardware
+      mode; WRLD Basic Display scales a chosen desktop size (640x480 up to the firmware scanout,
+      including 4K if firmware provides it) into the firmware framebuffer on the CPU, preserving
+      aspect ratio and reporting scaled sizes in Display Settings and `display`.
+    - On real hardware the bootloader asks for the monitor's preferred EDID mode (Limine's
+      fixed 1024x768 override is used only by explicit recovery/compatibility entries; GRUB
+      tries native/high modes first, then falls back to conservative 1024x768/800x600 modes)
+      and the kernel marks the framebuffer write-combining, so a real GPU gets a
+      native-resolution, faster surface; a 24-bit/16-bit boot mode is converted too. Basic
+      Display's lower desktop sizes do not reprogram GPU timing; the Intel Gen9 bring-up driver above has opt-in GTT, RCS probe,
       same-mode scanout-flip and host-tested full-modeset stages, but physical Intel
       validation is still pending; AMD has opt-in GCN1-4 VRAM/GART/PM4/DCE stages plus an
       experimental host-tested GCN SM3 subset/3D backend behind `amdgpu=3d` but no full
@@ -2661,8 +2668,10 @@ used to test every screen above, including a full install from a blank disk.
   - No GPU or 3D; the software rasteriser has paths, strokes and gradients but no filters,
     shadows or canvas, and CSS layout covers block and inline boxes, floats, positioning, flexbox, simple grids and tables; no transforms, animations, `position: sticky` behaviour or grid areas.
   - Sound is playback only (no recording).
-  - Resolution can only be changed on the display adapters listed above; otherwise it stays at
-    the boot loader's 1024×768. The minimum is 1024×768.
+  - VM display adapters change the actual hardware mode (minimum 1024x768). WRLD Basic Display
+    changes the logical desktop from 640x480 up to the firmware-selected scanout using CPU
+    nearest-neighbour scaling; it does not change the GPU's physical timing or monitor mode on
+    real hardware. Physical hardware validation of the Basic Display scaler is still pending.
   - Kernel tasks and device interrupts run on the boot processor. Up to 128 logical processors
     are started from the ACPI MADT and used as parallel compute workers for 3D (dual-socket
     64+64 included; `nosmp` disables them), and the online topology is reported to Linux
