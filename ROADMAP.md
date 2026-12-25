@@ -123,6 +123,12 @@ Already working, and not on the list below:
 
 ### 5. Memory
 
+- `fork` uses copy-on-write for private resident pages: parent and child share the page
+  read-only with a per-pool-page reference count, the parent's TLB is invalidated when its
+  PTEs become COW, and the first write in either process copies the page (or claims it in
+  place when it is the last owner). `MAP_SHARED` mappings of shared objects and files stay
+  shared. This replaces the earlier whole-address-space copy; `samples/linux/cow.c` checks
+  private mappings, heap/data/stack, multiple simultaneous sharers and shared pages.
 - Shared objects (`src/linux/shm.c`) are reference-counted page sets: a `MAP_SHARED` mapping of
   a memfd, a `/dev/shm` object or shared anonymous memory uses the object's own pages (marked so
   no address space frees them), and `fork` keeps them shared. `MAP_SHARED` of an ordinary file

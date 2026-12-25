@@ -29,7 +29,7 @@ static mut TOTAL: u32 = 0;
 /* Heap blocks that back the page pool (2 MiB, or 256 KiB at the fallback). They are
  * recorded so the whole pool can be returned to the kernel once the last Linux
  * process has gone: closing a web browser should not leave its 100+ MB resident. */
-struct PmmChunk { base: *mut u8, next: *mut PmmChunk }
+struct PmmChunk { base: *mut u8, bytes: usize, refs: *mut u32, next: *mut PmmChunk }
 static mut CHUNKS: *mut PmmChunk = null_mut();
 
 unsafe fn add_pages(c: *mut u8, bytes: usize) {
@@ -40,20 +40,24 @@ unsafe fn add_pages(c: *mut u8, bytes: usize) {
         o += 4096;
     }
 }
+unsafe fn pmm_add_chunk(bytes: usize, low: bool) -> bool {
+    let c = if low { kmalloc_aligned_low(bytes, 4096) } else { kmalloc_aligned(bytes, 4096) } as *mut u8;
+    if c.is_null() { return false; }
+    let npages = bytes / 4096;
+    let refs = kzalloc(npages * core::mem::size_of::<u32>()) as *mut u32;
+    if refs.is_null() { super::kfree_aligned(c as *mut c_void); return false; }
+    let ci = kmalloc(core::mem::size_of::<PmmChunk>()) as *mut PmmChunk;
+    if ci.is_null() { kfree(refs as *mut c_void); super::kfree_aligned(c as *mut c_void); return false; }
+    (*ci).base = c; (*ci).bytes = bytes; (*ci).refs = refs; (*ci).next = CHUNKS; CHUNKS = ci;
+    add_pages(c, bytes);
+    true
+}
 /// A 4 KiB page from the pool without clearing it. Only use this when the
 /// caller overwrites the whole page; pmm_alloc() is the safe default.
 unsafe fn pmm_grow() -> bool {
     if !FREE_LIST.is_null() { return true; }
-    let mut c = kmalloc_aligned_low(CHUNK, 4096) as *mut u8;
-    let mut bytes = CHUNK;
-    if c.is_null() { c = kmalloc_aligned_low(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
-    if c.is_null() { c = kmalloc_aligned(CHUNK, 4096) as *mut u8; bytes = CHUNK; }
-    if c.is_null() { c = kmalloc_aligned(256 * 1024, 4096) as *mut u8; bytes = 256 * 1024; }
-    if c.is_null() { return false; }
-    let ci = kmalloc(core::mem::size_of::<PmmChunk>()) as *mut PmmChunk;
-    if !ci.is_null() { (*ci).base = c; (*ci).next = CHUNKS; CHUNKS = ci; }
-    add_pages(c, bytes);
-    true
+    pmm_add_chunk(CHUNK, true) || pmm_add_chunk(256 * 1024, true) ||
+        pmm_add_chunk(CHUNK, false) || pmm_add_chunk(256 * 1024, false)
 }
 const RECLAIM_WATERMARK: u32 = 256;
 /* One reclaim scan can walk RECLAIM_SCAN_WORK PTEs, so under the watermark it
@@ -115,6 +119,44 @@ pub unsafe fn pmm_free(p: *mut u8) {
     (*f).next = FREE_LIST; FREE_LIST = f;
     USED = USED.wrapping_sub(1);
 }
+
+/* COW reference counts live beside each pool chunk: one u32 per 4 KiB page.
+ * 0 means a single owner (or a stale COW flag after the other sharers left),
+ * 2..n means n processes map the page. */
+unsafe fn page_ref_cell(p: *mut u8) -> *mut u32 {
+    let a = p as usize;
+    let mut c = CHUNKS;
+    while !c.is_null() {
+        let base = (*c).base as usize;
+        if a >= base && a < base.wrapping_add((*c).bytes) {
+            return (*c).refs.add((a - base) >> 12);
+        }
+        c = (*c).next;
+    }
+    null_mut()
+}
+/// Record one more owner of a private page. False when the page is not from
+/// the pool (the caller then falls back to copying it).
+unsafe fn page_ref_inc(p: *mut u8) -> bool {
+    let r = page_ref_cell(p);
+    if r.is_null() { return false; }
+    *r = if *r == 0 { 2 } else { *r + 1 };
+    true
+}
+/// Drop one owner's reference. True when it was the last reference and the
+/// caller should return the page to the pool.
+unsafe fn page_ref_drop(p: *mut u8) -> bool {
+    let r = page_ref_cell(p);
+    if r.is_null() { return true; }
+    let n = *r;
+    if n <= 1 { *r = 0; true }
+    else if n == 2 { *r = 0; false }              /* one owner remains */
+    else { *r = n - 1; false }
+}
+unsafe fn page_ref_shared(p: *mut u8) -> bool {
+    let r = page_ref_cell(p);
+    !r.is_null() && *r >= 2
+}
 pub fn pmm_used_pages() -> u32 { unsafe { USED } }
 /// Hand every pooled chunk back to the kernel heap when no pooled page is in use.
 /// Called when a Linux process exits; it is a no-op while any other process lives.
@@ -125,6 +167,7 @@ pub unsafe fn pmm_trim() {
     while !c.is_null() {
         let n = (*c).next;
         super::kfree_aligned((*c).base as *mut c_void);
+        kfree((*c).refs as *mut c_void);
         kfree(c as *mut c_void);
         c = n;
     }
@@ -267,6 +310,7 @@ const PTE_NX: u64 = 1 << 63;
 const PTE_SHARED: u64 = 1 << 9;                      /* software bit: a shared object's page, not ours to free */
 const PTE_SWAP: u64 = 1 << 10;                       /* non-present: low bits hold a swap slot (bits 12.. are the slot) */
 const PTE_DISK: u64 = 1 << 11;                       /* swap entry lives on the raw disk swap, not compressed RAM */
+const PTE_COW: u64 = 1 << 57;                        /* software bit: fork-shared private page, copy on write */
 pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 #[inline] fn addr(e: u64) -> u64 { e & ADDR_MASK }
 
@@ -431,9 +475,10 @@ pub unsafe fn pte_lookup(vm: *mut Uvm, va: u64) -> *mut u64 {
     if !e.is_null() && *e & PTE_P != 0 { e } else { null_mut() }
 }
 
-/// fork(): a private copy of every mapping, and of every page that is resident. Mappings of
-/// a shared object keep pointing at its pages, so parent and child go on sharing them.
-/// MAP_SHARED of an ordinary file maps the file's shared pages (locks.rs), so it is shared too.
+/// fork(): share every resident private page with the child read-only and copy it on
+/// the first write in either process (COW). Mapping and sharing a page costs no
+/// physical page; page tables and VMAs are still copied. Mappings of a shared object
+/// or a shared file keep pointing at their shared pages.
 pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
     let dst = uvm_new();
     if dst.is_null() { return null_mut(); }
@@ -475,24 +520,37 @@ pub unsafe fn uvm_clone(src: *mut Uvm) -> *mut Uvm {
             }
             let dp = pte_of(dst, va, true);
             if dp.is_null() { uvm_free(dst); return null_mut(); }
-            let pg = pmm_alloc_raw();
-            if pg.is_null() { uvm_free(dst); return null_mut(); }
-            /* pmm_alloc_raw may have reclaimed the source page we were about to
-             * copy; bring it back before reading its physical address. */
+            let cur = *sp;
+            let pg = addr(cur) as *mut u8;
+            if page_ref_inc(pg) {
+                /* Both PTE entries become read-only COW references to the same page.
+                 * Keeping the A/D and NX bits also keeps a clean file-backed page clean
+                 * until a write fault marks the private copy dirty. */
+                let shared = (cur & !PTE_W) | PTE_COW;
+                *sp = shared;
+                *dp = shared;
+                invlpg(va);                                  /* parent must not keep a stale writable TLB entry */
+                (*dst).pages += 1;
+                va += PAGE;
+                continue;
+            }
+            /* Defensive fallback for a page not from the pool: keep the old copy path. */
+            let npg = pmm_alloc_raw();
+            if npg.is_null() { uvm_free(dst); return null_mut(); }
             if *sp & PTE_P == 0 {
                 if *sp & PTE_SWAP != 0 {
                     let sv = uvm_find(src, va);
                     if sv.is_null() || !swap_in(src, va, sp, sv) {
-                        pmm_free(pg); uvm_free(dst); return null_mut();
+                        pmm_free(npg); uvm_free(dst); return null_mut();
                     }
                 } else if !uvm_fault(src, va, false) {
-                    pmm_free(pg); uvm_free(dst); return null_mut();
+                    pmm_free(npg); uvm_free(dst); return null_mut();
                 }
             }
             let cur = *sp;
-            if cur & PTE_P == 0 { pmm_free(pg); uvm_free(dst); return null_mut(); }
-            ptr::copy_nonoverlapping(addr(cur) as *const u8, pg, PAGE as usize);
-            *dp = pg as u64 | (cur & !ADDR_MASK);
+            if cur & PTE_P == 0 { pmm_free(npg); uvm_free(dst); return null_mut(); }
+            ptr::copy_nonoverlapping(addr(cur) as *const u8, npg, PAGE as usize);
+            *dp = npg as u64 | (cur & !ADDR_MASK & !PTE_COW);
             (*dst).pages += 1;
             /* Do not schedule mid-clone: dst is already on ALL_VMS and another task's
              * reclaim could mutate it while it is only partly populated. */
@@ -515,7 +573,11 @@ unsafe fn free_range_pages(vm: *mut Uvm, start: u64, end: u64) {
         if pte.is_null() { va = (va | 0x1F_FFFF).wrapping_add(PAGE); continue; }   /* no page table: skip its 2 MiB */
         let e = *pte;
         if e & PTE_P != 0 {
-            if e & PTE_SHARED == 0 { pmm_free(addr(e) as *mut u8); (*vm).pages = (*vm).pages.wrapping_sub(1); }
+            if e & PTE_SHARED == 0 {
+                let pg = addr(e) as *mut u8;
+                if page_ref_drop(pg) { pmm_free(pg); }
+                (*vm).pages = (*vm).pages.wrapping_sub(1);
+            }
             *pte = 0;
             invlpg(va);
         } else if e & PTE_SWAP != 0 {
@@ -534,7 +596,10 @@ unsafe fn free_tables(t: *mut u64, level: i32) {
             continue;
         }
         if level > 1 { free_tables(addr(e) as *mut u64, level - 1); }
-        else if e & PTE_SHARED == 0 { pmm_free(addr(e) as *mut u8); }
+        else if e & PTE_SHARED == 0 {
+            let pg = addr(e) as *mut u8;
+            if page_ref_drop(pg) { pmm_free(pg); }
+        }
     }
     /* Page tables come from pte_page() (kmalloc_aligned_low), not the page pool. */
     super::kfree_aligned(t as *mut c_void);
@@ -686,7 +751,9 @@ pub unsafe fn uvm_protect(vm: *mut Uvm, start: u64, len: u64, prot: c_int) -> i6
                     let dirty = old & PTE_D != 0;
                     let mut f = pte_flags(prot);
                     if dirty { f |= PTE_D; }
-                    f |= old & PTE_SHARED;
+                    f |= old & (PTE_SHARED | PTE_COW);
+                    /* a COW page stays read-only until a write fault splits or claims it */
+                    if old & PTE_COW != 0 { f &= !PTE_W; }
                     /* a clean file-backed private page stays read-only until written,
                      * so the first write fault marks it dirty */
                     if file_private && !dirty { f &= !PTE_W; }
@@ -737,6 +804,29 @@ pub unsafe fn uvm_fault(vm: *mut Uvm, a: u64, write: bool) -> bool {
         /* another thread got there first, or a write fault on a clean/write-protected page */
         if write && *pte & PTE_W == 0 {
             let old = *pte;
+            if old & PTE_COW != 0 {
+                let pg = addr(old) as *mut u8;
+                if !page_ref_shared(pg) {
+                    /* the other sharers are gone: claim the page in place */
+                    let mut f = pte_flags((*v).prot);
+                    f |= PTE_D | (old & PTE_SHARED);
+                    *pte = pg as u64 | f;
+                    invlpg(va);
+                    return true;
+                }
+                let npg = pmm_alloc_raw();
+                if npg.is_null() { return false; }
+                /* A shared COW page is never reclaimed, so it is still here; stay
+                 * defensive in case another path changed the PTE while allocating. */
+                if *pte & PTE_P == 0 || addr(*pte) != pg as u64 { pmm_free(npg); return uvm_fault(vm, a, write); }
+                ptr::copy_nonoverlapping(pg, npg, PAGE as usize);
+                let mut f = pte_flags((*v).prot);
+                f |= PTE_D | (old & PTE_SHARED);
+                *pte = npg as u64 | f;
+                invlpg(va);
+                page_ref_drop(pg);
+                return true;
+            }
             let mut f = pte_flags((*v).prot);
             f |= PTE_D | (old & PTE_SHARED);
             *pte = addr(old) | f;
@@ -814,7 +904,8 @@ pub unsafe fn uvm_dontneed(vm: *mut Uvm, start: u64, end: u64) {
                 let e = *pte;
                 if e & PTE_P != 0 {
                     if e & PTE_SHARED == 0 {
-                        pmm_free(addr(e) as *mut u8);
+                        let pg = addr(e) as *mut u8;
+                        if page_ref_drop(pg) { pmm_free(pg); }
                         *pte = 0;
                         (*vm).pages = (*vm).pages.saturating_sub(1);
                         invlpg(va);
@@ -884,6 +975,10 @@ unsafe fn reclaim_pte(vm: *mut Uvm, v: *mut Vma, pte: *mut u64, va: u64, force: 
         invlpg(va);
         return false;
     }
+    /* A shared COW page belongs to another process too; swapping or dropping it
+     * here would invalidate that process's reference. A sole-owner COW page
+     * (the other sharers already left) can be reclaimed normally. */
+    if e & PTE_COW != 0 && page_ref_shared(addr(e) as *mut u8) { return false; }
     /* File-backed pages keep their raw Vma.fdata backing pointer; do not drop them
      * here (an unlinked/replaced file could leave that pointer stale on refault). Anon
      * pages are still dropped when zero and everything else can be swapped out. */

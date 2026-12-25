@@ -1310,6 +1310,10 @@ The first step towards running WPE WebKit as a browser on THE WRLD OS: unmodifie
 programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Address space:** programs live above 512 GiB, so the kernel's identity map of the low
   4 GiB stays untouched; pages are allocated on first touch (`uvm.c`, `pmm.c`).
+- **Copy-on-write fork:** private resident pages (code/data, heap, stack and private
+  mappings) are shared read-only between parent and child and copied on the first write in
+  either process; per-page reference counts handle several sharers, and the parent's TLB is
+  invalidated when its PTEs become COW. `MAP_SHARED` mappings stay shared.
 - **Loading:** position-independent executables (the default on current distributions) and
   the dynamic loader they name, with a Linux start-up stack (argv, environment, auxv) (`proc.c`).
 - **Files:** `/` is `C:\Linux`, `/mnt/c` is `C:\`, `/lib`, `/bin` and so on follow the merged
@@ -1335,7 +1339,7 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - Type the program's path in the Command Prompt, for example
   `C:/Linux/usr/bin/hello` or `C:/Linux/usr/local/bin/signals`. The 64-bit ISO carries test
   programs from `samples/linux` (`hello`, `threads`, `ipc`, `procs`, `signals`, `socket`,
-  `sysinfo`); they are
+  `sysinfo`, `cow`); they are
   built against **musl** as static PIE when `musl-gcc` is installed, so nothing else is needed, or
   against the build machine's glibc (copied in) when only gcc is available.
 - Threads: `clone()` with the flags glibc's `pthread_create` uses (new TLS, child TID cleared
@@ -2608,9 +2612,11 @@ used to test every screen above, including a full install from a blank disk.
     hinting and web fonts are not implemented.
   - Text-heavy sites work best.
 - **Linux programs:**
-  - `fork` copies the whole address space (there is no copy-on-write); `MAP_SHARED` mappings of
-    shared memory and of ordinary files stay shared. `vfork` and `posix_spawn`
-    run the child in the parent's memory until it calls `execve`, as on Linux.
+  - `fork` uses copy-on-write: private pages (mappings, heap, data and stack) are shared
+    read-only with the child and copied on the first write in either process; only page tables
+    and mapping records are copied at fork time. `MAP_SHARED` mappings of shared memory and of
+    ordinary files stay shared. `vfork` and `posix_spawn` run the child in the parent's memory
+    until it calls `execve`, as on Linux.
   - The file system is case-insensitive, so a package with two files whose names differ only in
     case installs one of them.
   - Pipes hold at most 64 KiB; network sockets are IPv4 only, with no loopback interface and no

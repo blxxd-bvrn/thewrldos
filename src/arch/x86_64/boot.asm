@@ -121,10 +121,11 @@ _start:
     rdmsr
     or eax, 1 << 8
     wrmsr
-    ; paging on, FPU: EM off, MP and NE on
+    ; paging on, FPU: EM off, MP and NE on; WP makes supervisor writes honor
+    ; read-only PTEs, which copy-on-write fork relies on.
     mov eax, cr0
     and eax, ~(1 << 2)
-    or eax, (1 << 31) | (1 << 1) | (1 << 5)
+    or eax, (1 << 31) | (1 << 16) | (1 << 1) | (1 << 5)
     mov cr0, eax
     lgdt [gdt64_ptr]
     jmp 0x08:long_mode
