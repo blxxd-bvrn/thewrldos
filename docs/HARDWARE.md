@@ -91,10 +91,13 @@ None of it has been verified on a physical machine by this project yet: a report
   probe/DCE/VRAM/GART/PM4 stages plus an experimental `amdgpu=3d` SM3-subset compiler and
   minimal 2D-texture 3D backend (colour+depth self-test required, fail-closed CPU
   fallback) described in `docs/AMD_GCN.md`.
-  `make check-intel` runs the driver-mock, EU/SM3 compiler and Gen9 3D state/backend
-  checks; `make check-amd` additionally covers the AMD GCN1-4 shader/3D encoders and
-  mocked backend. **Physical Intel/AMD hardware validation is still required** before
-  relying on any opt-in stage.
+  Pre-GSP NVIDIA Pascal GP10x cards have an opt-in host-mocked VRAM/VMM/PFIFO
+  foundation (`nouveau=mem`, `nouveau=vm`, `nouveau=cmd`/`ring`, `nouveau=all`),
+  with no bound engine class or 3D yet; Turing+ still requires signed GSP boot.
+  `make check-intel` runs the driver-mock, EU/SM3 compiler, Gen9 3D state/backend
+  and NVIDIA Nouveau mocks; `make check-amd` additionally covers the AMD GCN1-4
+  shader/3D encoders and mocked backend. **Physical Intel/AMD/NVIDIA hardware
+  validation is still required** before relying on any opt-in stage.
 - **Sound:** Intel HD Audio, AC'97, C-Media CMI8738, Ensoniq AudioPCI, Sound Blaster 16, USB audio
   (class 1 and 2, stereo or a wider stream with the stereo mix in the first two channels). The
   class is detected from the streaming interface's protocol and cross-checked with the control

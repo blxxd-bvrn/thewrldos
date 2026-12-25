@@ -1062,8 +1062,14 @@ build64/amdgpu_3dtest: tools/amdgpu_3dtest.c src/kernel/amdgpu_3d_isa.c src/kern
 build64/nouveautest: tools/nouveautest.c src/kernel/nouveau.c src/include/nouveau.h src/include/nouveau_internal.h $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -DNOUVEAU_HOST_TEST -o $@ tools/nouveautest.c src/kernel/nouveau.c
-check-nouveau: build64/nouveautest
+# Pre-GSP Pascal VRAM/VMM/PFIFO foundation with mocked MMIO/VRAM and a mocked
+# channel processor (GET advances only when the mock CP is online).
+build64/nouveaucoretest: tools/nouveaucoretest.c src/kernel/nouveau_mem.c src/kernel/nouveau_cmd.c src/include/nouveau.h src/include/nouveau_internal.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -DNOUVEAU_HOST_TEST -o $@ tools/nouveaucoretest.c src/kernel/nouveau_mem.c src/kernel/nouveau_cmd.c
+check-nouveau: build64/nouveautest build64/nouveaucoretest
 	./build64/nouveautest
+	./build64/nouveaucoretest
 # GSP firmware loader/layout/RPC/boot-stage host tests (mock DMA/MMIO/files).
 build64/gsptest: tools/gsptest.c src/kernel/gsp.c src/kernel/gsp_fw.c src/include/gsp.h $(wildcard src/include/*.h)
 	@mkdir -p build64
@@ -1077,7 +1083,7 @@ check-amd: build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest bui
 	./build64/amdgpu_dcetest
 	./build64/amdgpu_coretest
 	./build64/amdgpu_3dtest
-check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest build64/gpudetecttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest build64/amdgpu_3dtest build64/nouveautest build64/gsptest
+check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/modesettest build64/gpudetecttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest build64/amdgpu_3dtest build64/nouveautest build64/nouveaucoretest build64/gsptest
 	./build64/intelgputest
 	./build64/intelgpu_eutest
 	./build64/intelgpu_3dtest
@@ -1089,6 +1095,7 @@ check-intel: build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtes
 	./build64/amdgpu_coretest
 	./build64/amdgpu_3dtest
 	./build64/nouveautest
+	./build64/nouveaucoretest
 	./build64/gsptest
 check-all: check-intel check-amd check-storage
 # Full host validation report (quick mode; requires python3)

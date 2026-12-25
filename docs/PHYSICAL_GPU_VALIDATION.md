@@ -169,3 +169,29 @@ firmware/BIOS version, kernel log containing the `AMD 3D:` diagnostics and
 and the same run with `amdgpu=off` as the CPU/Basic Display baseline.
 `amdgpu=3d` must leave CPU rendering active whenever the self-test or any later
 submit fails; a failed self-test is a valid fail-closed result, not a pass.
+
+## NVIDIA Pascal GP10x memory/PFIFO foundation validation (pending)
+
+`nouveau=mem`, `nouveau=vm` and `nouveau=cmd`/`ring` target pre-GSP Pascal GP10x
+only; `nouveau=all` enables `mem,vm,cmd`. They have been exercised only against
+host mocks (`build64/nouveaucoretest`, part of `make check-nouveau`). QEMU does
+not emulate a usable NVIDIA GPU. Treat the following as **outstanding**:
+
+- PFB topology/FBPA size decoding and rejection of mixed layouts on the target
+  GP10x board;
+- BAR0 `0x700000` instance-memory window ordering/coherency for page tables and
+  channel memory;
+- GP100 49-bit VMM page-tree entry layout, BAR1 `0x1704` commit and busy-wait
+  behavior;
+- gk104/gp100 RAMFC fields, PBDMA/runlist programming, channel kick and whether
+  an empty (zero-length) GPFIFO entry is accepted as a scheduler no-op;
+- GET-pointer advancement, timeout/wedge/pinning behavior and recovery after a
+  channel fault (no GPU reset path exists yet);
+- engine-class binding, copy/clear operations and 3D (not implemented).
+
+Required evidence before claiming physical validation: machine/GPU PCI ID
+(`10de:xxxx`), VBIOS/firmware version, serial log showing the `NVIDIA VRAM:`,
+`NVIDIA VMM:` and `NVIDIA PFIFO:` diagnostics and a failed-closed or passed
+self-test, plus a baseline `nouveau=off` boot proving firmware display and CPU
+fallback remain intact. A timed-out self-test with pinned VRAM is an expected
+fail-closed outcome, not a pass.

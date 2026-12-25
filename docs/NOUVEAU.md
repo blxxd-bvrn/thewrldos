@@ -1,9 +1,10 @@
 # NVIDIA / Nouveau bring-up
 
 This document describes the current NVIDIA bring-up work in THE WRLD OS. It has
-two backends under the shared GPU HAL: a conservative **legacy Nouveau scanout**
-stage and a **GSP firmware** adapter. Both retain the firmware/Basic Display
-fallback and fail closed rather than claiming unsupported acceleration.
+three opt-in parts under the shared GPU HAL: a conservative **legacy Nouveau
+scanout** stage, a pre-GSP **Pascal VRAM/VMM/PFIFO foundation**, and a **GSP
+firmware** adapter. All retain the firmware/Basic Display fallback and fail
+closed rather than claiming unsupported acceleration.
 
 ## Current status
 
@@ -16,9 +17,28 @@ What exists today:
 - **Diagnostics.** The probe reports the PCI vendor/device ID, matched generation,
   BAR0 base/mapping and the observed BOOT0/BOOT1 values, and exposes a status
   summary for `display`/diagnostic output.
-- **Host tests.** `make check-nouveau` builds and runs `build64/nouveautest`, which
-  exercises matching, generation classification, command-line handling, BAR0
-  mapping and failure paths with mocked PCI/MMIO. It is also included in
+- **Pre-GSP Pascal VRAM/VMM/PFIFO foundation** (`nouveau_mem.c`,
+  `nouveau_cmd.c`): opt-in, Pascal GP10x-only (`nouveau=mem|vm|cmd|ring|all`).
+  - `mem` discovers contiguous VRAM from PFB registers, rejects mixed/harvested
+    layouts, reserves low 64 MiB / high 16 MiB, allocates page-aligned VRAM
+    objects and accesses them through the BAR0 `0x700000` instance-memory window
+    (with a 2 MiB cross-window read/write self-test).
+  - `vm` builds a GP100 49-bit VMM page tree in VRAM using 2 MiB identity pages
+    for VRAM and programs BAR1's context object (with wait timeout and previous
+    `0x1704` register restore on failure).
+  - `cmd`/`ring` allocates channel user/RAMFC/runlist/GPFIFO/push-buffer pages in
+    VRAM, fills the gk104/gp100 RAMFC fields and VMM join, programs PFIFO/PBDMA,
+    runlist 0 (channel group + channel) and channel control, then submits an
+    empty GPFIFO entry self-test. Completion is only accepted when the mocked or
+    real PBDMA advances GPFIFO GET to PUT; timeouts mark the channel wedged and
+    pin all resident VRAM objects. The HAL does not advertise command/fence
+    capability yet: no engine class, copy/clear operation or 3D backend is bound,
+    so arbitrary HAL submission stays declined.
+- **Host tests.** `make check-nouveau` builds and runs `build64/nouveautest`
+  (probe/options/failure paths with mocked PCI/MMIO) and
+  `build64/nouveaucoretest` (mocked VRAM window, PFB topology, allocator, VMM
+  page-table/join contents, BAR1 rollback, RAMFC/runlist/PBDMA encoding, mocked
+  GPFIFO completion/timeout/pinning). Both are also included in
   `make check-intel`.
 - **GSP firmware foundation** (`gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`,
   `tools/gsptest.c`, `tools/gsp-firmware.py`): opt-in firmware bundle parsing
@@ -34,6 +54,10 @@ What exists today:
 - **GSP HAL adapter** (`gpu_gsp.c`): exposes DMA-backed memory and the existing
   firmware/RPC preparation/boot status to the shared GPU registry. Display and
   3D are not claimed until the corresponding GSP-RM RPCs are implemented.
+  **Nouveau HAL adapter** (`gpu_nouveau.c`) binds when a conservative legacy
+  scanout or Pascal memory/channel stage is ready; it advertises scanout/modeset
+  only for the legacy stage and does not expose command/fence capabilities until
+  an engine class/copy path exists.
 - **Safe fallback.** The firmware framebuffer, WRLD Basic Display and all CPU
   renderers remain in charge on every boot.
 
@@ -47,8 +71,12 @@ What does **not** exist yet:
 - No full MODESET: no display mode programming, PLL/clock/link training, plane commit,
   or runtime resolution change. The legacy stage supports only a same-mode base
   commit with rollback when the PCRTC handshake is recognized.
-- No 3D or gaming driver: no command submission, VRAM/GART/GTT allocation,
-  pushbuffer or channel management, MMU/fault handling, or shader compiler.
+- No 3D or gaming driver: the Pascal foundation has a host-tested VRAM
+  allocator, VMM page-tree builder and minimal PFIFO/GPFIFO channel, but there
+  is no engine class binding, copy/clear operation, GPU fault/recovery engine,
+  broader memory-object/kind support, shader compiler or 3D backend. The
+  channel self-test uses an empty GPFIFO entry and has never run on real
+  silicon.
 - No reclocking, power management, thermal control or HDMI audio.
 - **No physical NVIDIA validation.** Only host mocks have been run. QEMU has no
   emulated NVIDIA GPU that this probe can drive, so neither host tests nor QEMU
@@ -67,7 +95,7 @@ functions are not claimed.
 | --- | --- | --- | --- |
 | Kepler | GK104, GK107, GK110, GK208 | Read-only | No firmware load; BOOT0/BOOT1 only |
 | Maxwell | GM107, GM204, GM206 | Read-only | Same probe; no engine init |
-| Pascal | GP100, GP104, GP106, GP107, GP108 | Read-only | Same probe; no engine init |
+| Pascal | GP100, GP104, GP106, GP107, GP108 | Read-only + opt-in GP10x VRAM/VMM/PFIFO | Host-mocked memory/channel foundation (`nouveau=mem|vm|cmd`); no engine-class/3D yet, physical validation pending |
 | Volta | GV100, GV11B | Read-only | Same probe; no engine init |
 | Turing | TU102, TU104, TU106, TU116, TU117 | Read-only | **Requires signed GSP firmware** for any real initialization |
 | Ampere | GA100, GA102, GA103, GA104, GA106, GA107 | Read-only | **Requires GSP firmware** |
@@ -97,6 +125,10 @@ bring-up drivers.
 | `nouveau=gspdiag` | Loads/validates a user-supplied GSP firmware bundle and prepares the boot layout in RAM, reporting sizes/WPR layout. No MMIO writes. |
 | `nouveau=gsp` | Prepares the same layout and enters the boot-stage runner; the current real backend stops before hardware stages because VBIOS/FWSEC and SEC2 booter hooks are not implemented, with no GPU MMIO writes. |
 | `nouveau=modeset` | **Legacy only.** Enables the conservative same-mode PCRTC scanout stage on pre-GSP cards; rejected for GSP-required cards. No arbitrary mode/clock programming or 3D. |
+| `nouveau=mem` | **Pascal GP10x only.** Opt-in VRAM discovery/allocator, reserved scanout-safe head/tail ranges and BAR0-window read/write self-test. Rejected on GSP-required/non-Pascal cards. |
+| `nouveau=vm` | Implies `mem`; builds the GP100 49-bit 2 MiB-page VMM tree in VRAM and programs BAR1's context object with timeout/rollback. |
+| `nouveau=cmd` / `nouveau=ring` | Implies `mem,vm`; sets up a single Pascal PFIFO/GPFIFO channel, runlist 0 and an empty-GPFIFO GET self-test. Timeout wedges the channel and pins VRAM. |
+| `nouveau=all` | `mem,vm,cmd` (does not imply `modeset`, `gsp` or `validate`). |
 
 `video=basic`/`basicdisplay`, safe mode, and the absence of a matching device also
 skip the driver. Unknown options must not enable any mutating path.
@@ -110,10 +142,20 @@ nouveau: 10de:1c82 NVIDIA GP107 [GeForce GTX 1050 Ti] (Pascal): BAR0 0x... mappe
 nouveau: probe complete; firmware scanout unchanged; physical validation not performed
 ```
 
-With `nouveau=modeset`:
+With `nouveau=cmd` on a Pascal card (host-mock values shown; physical values will
+differ and are not yet validated):
 
 ```text
-nouveau: nouveau=modeset rejected: only the read-only probe is implemented
+nouveau: ... Pascal VRAM/VMM/PFIFO channel ready (physical validation pending; no 3D backend; firmware display retained)
+nouveau: NVIDIA VRAM: total=...M usable=...M live_objects=5 ... selftest=passed; ...
+nouveau: NVIDIA VMM: ready=1 root=... leaf_tables=...; NVIDIA VMM ready: ...
+nouveau: NVIDIA PFIFO: state=ready ch=0 pbdma=1 put=1 get=1 completed=0 failed_submits=0 pinned=0 selftest=passed; ...
+```
+
+With `nouveau=modeset` on a GSP-required card:
+
+```text
+nouveau: ... requires the GSP backend; use nouveau=gsp instead of legacy modeset
 ```
 
 With `nouveau=off`, the driver should be silent or log that it was disabled.
@@ -150,7 +192,10 @@ minimum:
 
 Each of these is a multi-person, multi-year effort in upstream Linux nouveau/NVK,
 and even then modern NVIDIA support is still maturing. THE WRLD OS currently has
-only the first read-only step.
+the read-only probe, GSP preparation/diagnostics, conservative legacy scanout
+and a host-mocked Pascal VRAM/VMM/PFIFO foundation; engine-class submission,
+copy/clear, shader compilation and real 3D remain unimplemented and physically
+unvalidated.
 
 ## Performance expectations
 
@@ -196,16 +241,27 @@ QEMU, or unvalidated hardware.
 
 ## Validation and testing checklist
 
-Host tests (mocked PCI/MMIO only):
+Host tests (mocked PCI/MMIO/VRAM and a mocked channel processor only):
 
 ```sh
-make check-nouveau     # build64/nouveautest
+make check-nouveau     # build64/nouveautest + build64/nouveaucoretest
 make check-intel       # includes check-nouveau alongside the other GPU host tests
 ```
 
-Check that the test covers device matching, generation classification,
-BOOT0/BOOT1 decoding, BAR0 mapping failures, `nouveau=off`, and rejection of
-`nouveau=modeset`.
+`nouveautest` covers device matching, generation classification,
+BOOT0/BOOT1 decoding, BAR0 mapping failures, `nouveau=off`, rejection of
+`nouveau=modeset`, and new option/stage gating. `nouveaucoretest` covers PFB
+topology/mixed-memory rejection, VRAM allocation/window access, GP100 VMM
+PDE/PTE contents and BAR1 rollback, RAMFC/runlist/PBDMA register encoding,
+mocked GPFIFO GET completion and timeout/wedge/pinning.
+
+Physical NVIDIA validation for the Pascal foundation is outstanding and must
+cover at least: BAR0 instance-window coherency/write ordering, PFB topology and
+memory-size decoding on the target GP10x board, BAR1 VMM acceptance, PFIFO/
+PBDMA runlist programming, whether an empty GPFIFO entry is accepted as a
+scheduler no-op, GPFIFO GET progression, and timeout/fault recovery. QEMU does
+not emulate a usable NVIDIA GPU, so host mocks and QEMU boots do not prove any
+of these.
 
 Physical NVIDIA testing (not yet performed):
 

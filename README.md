@@ -1136,8 +1136,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       `make check-intel` runs its matcher/summary tests. See
       [Validation](docs/VALIDATION.md) for the host/QEMU validation runner and the
       `gpuval` boot-time read-only GPU report.
-    - **NVIDIA Nouveau-style probe and GSP firmware foundation** (`nouveau`,
-      `src/kernel/nouveau.c`, `gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`, `src/include/gsp.h`):
+    - **NVIDIA Nouveau-style probe, pre-GSP Pascal foundation and GSP firmware**
+      (`nouveau`, `src/kernel/nouveau.c`, `nouveau_mem.c`, `nouveau_cmd.c`,
+      `gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`, `src/include/gsp.h`):
       identifies NVIDIA PCI display adapters and maps BAR0 to read BOOT0/BOOT1 for
       diagnostics only. It is **not a gaming, modeset or 3D driver** and does not modify
       the GPU by default. The default `nouveau=probe` is read-only; `nouveau=gspdiag`
@@ -1145,8 +1146,15 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       `gsp`, `bootloader`, `booter_load`, `booter_unload` files) and prepares the WPR/
       radix3/LIBOS/shared-queue layout in RAM with no MMIO writes; `nouveau=gsp` runs
       the same preparation and stops cleanly before hardware boot stages that still
-      need VBIOS/FWSEC and the SEC2 booter. Host tests cover the firmware parser,
-      layout, RPC framing/queues and stage ordering with mocks (`make check-gsp`);
+      need VBIOS/FWSEC and the SEC2 booter. On pre-GSP Pascal GP10x cards,
+      `nouveau=mem` adds a BAR0-window VRAM manager/self-test, `nouveau=vm` builds a
+      GP100 49-bit 2 MiB-page VMM tree and BAR1 context, and `nouveau=cmd`/`ring`
+      sets up a minimal PFIFO/GPFIFO channel and requires real GET-pointer completion
+      from an empty-GPFIFO self-test; `nouveau=all` = `mem,vm,cmd`. Timeouts wedge the
+      channel and pin VRAM; errors fall back to firmware display/CPU rendering.
+      Host tests cover the firmware parser, layout, RPC framing/queues and stage
+      ordering with mocks (`make check-gsp`) plus the Pascal memory/VMM/channel
+      foundation (`make check-nouveau`: `nouveautest` + `nouveaucoretest`);
       `tools/gsp-firmware.py` validates/installs firmware into the image source tree.
       No GSP blobs are bundled (NVIDIA-proprietary) and no physical NVIDIA validation
       has been performed. See [NVIDIA/Nouveau bring-up](docs/NOUVEAU.md) and
@@ -1166,8 +1174,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       same-mode scanout-flip and host-tested full-modeset stages, but physical Intel
       validation is still pending; AMD has opt-in GCN1-4 VRAM/GART/PM4/DCE stages plus an
       experimental host-tested GCN SM3 subset/3D backend behind `amdgpu=3d` but no full
-      display PLL/link driver or physical validation, NVIDIA has GSP preparation/diagnostics only,
-      WRLD Basic Display remains the universal scanout fallback, and
+      display PLL/link driver or physical validation, NVIDIA has GSP preparation/diagnostics
+      plus a host-tested pre-GSP Pascal VRAM/VMM/PFIFO channel foundation but no 3D or
+      physical validation, WRLD Basic Display remains the universal scanout fallback, and
       the display-engine half of HDMI audio still needs a
       full GPU display driver.
   - **Sound (`audio.c`):**
@@ -2073,9 +2082,11 @@ device manager's job is to say what the computer has and which driver runs it.
         (CDCLK/PLL/DDI/transcoder/watermarks/panel power), and physical-hardware
         validation of every stage. AMD has a parallel opt-in GCN1-4 SM3-subset compiler
         and minimal VS/PS + 2D-texture 3D backend (`amdgpu=3d`, SI/VI encodings, host-mock
-        tested, physical validation pending); NVIDIA still needs its own
-        PCI/MMIO/DMA/IOMMU/firmware/modeset and command-submission drivers. The backend
-        table in `gpu3d.c` is the integration point.
+        tested, physical validation pending); NVIDIA has an opt-in pre-GSP Pascal
+        VRAM/VMM/PFIFO channel foundation (`nouveau=mem|vm|cmd`, host-mocked, no engine
+        class/3D, physical validation pending) and GSP boot preparation, but still needs
+        GSP hardware boot, engine-class submission, shader/3D engines and physical
+        validation. The backend table in `gpu3d.c` is the integration point.
       - `C:\Samples\d3d10cube.exe` defaults to the original SM4 assembly; `--sm5` / `--sm6`
         select genuine FXC/DXC equivalents from `samples/d3d10cube.hlsl`. `--bench` draws four
         warm-up frames followed by 120 deterministic 480x360 frames, logging the elapsed

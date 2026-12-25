@@ -19,6 +19,8 @@ static bool dead_mmio;
 static char logs[8][512];
 static int log_calls;
 static int checks, failures;
+static bool mem_result = true, vm_result = true, cmd_result = true;
+static int mem_calls, vm_calls, cmd_calls, mem_diag_calls, vm_diag_calls, cmd_diag_calls;
 
 bootinfo_t bootinfo;
 
@@ -39,7 +41,47 @@ static void reset(void) {
     dead_mmio = false;
     log_calls = 0;
     memset(logs, 0, sizeof logs);
+    mem_result = vm_result = cmd_result = true;
+    mem_calls = vm_calls = cmd_calls = 0;
+    mem_diag_calls = vm_diag_calls = cmd_diag_calls = 0;
     memcpy(mmio_snapshot, mmio, sizeof mmio);
+}
+
+/* Weak stubs so nouveau.c can be linked without the core modules; the real
+ * nouveau_mem.c/nouveau_cmd.c paths are exercised in nouveaucoretest. */
+__attribute__((weak)) bool nouveau_legacy_init(void) { return false; }
+__attribute__((weak)) bool nouveau_mem_probe(void) { mem_calls++; return mem_result; }
+__attribute__((weak)) bool nouveau_vm_probe(void) { vm_calls++; return vm_result; }
+__attribute__((weak)) bool nouveau_cmd_probe(void) { cmd_calls++; return cmd_result; }
+__attribute__((weak)) const char *nouveau_mem_status(void) {
+    return mem_result ? "stub VRAM ready (not physically validated)" : "stub VRAM failed";
+}
+__attribute__((weak)) const char *nouveau_vm_status(void) {
+    return vm_result ? "stub VMM ready (not physically validated)" : "stub VMM failed";
+}
+__attribute__((weak)) const char *nouveau_cmd_status(void) {
+    return cmd_result ? "stub PFIFO ready (not physically validated)" : "stub PFIFO failed";
+}
+__attribute__((weak)) void nouveau_mem_diagnostics(char *out, size_t cap) {
+    mem_diag_calls++;
+    if (out && cap) snprintf(out, cap, "NVIDIA VRAM: stub diagnostics");
+}
+__attribute__((weak)) void nouveau_vm_diagnostics(char *out, size_t cap) {
+    vm_diag_calls++;
+    if (out && cap) snprintf(out, cap, "NVIDIA VMM: stub diagnostics");
+}
+__attribute__((weak)) void nouveau_cmd_diagnostics(char *out, size_t cap) {
+    cmd_diag_calls++;
+    if (out && cap) snprintf(out, cap, "NVIDIA PFIFO: stub diagnostics");
+}
+__attribute__((weak)) bool nouveau_mem_ready(void) { return mem_calls > 0 && mem_result; }
+__attribute__((weak)) bool nouveau_vm_ready(void) { return vm_calls > 0 && vm_result; }
+__attribute__((weak)) bool nouveau_cmd_ready(void) { return cmd_calls > 0 && cmd_result; }
+__attribute__((weak)) uint64_t nouveau_vm_root_addr(void) { return 0; }
+__attribute__((weak)) bool nouveau_cmd_wedged(void) { return false; }
+__attribute__((weak)) uint64_t nouveau_cmd_last_completed(void) { return 0; }
+__attribute__((weak)) bool nouveau_cmd_submit(const uint32_t *w, uint32_t n, uint32_t t, uint64_t *f) {
+    (void)w; (void)n; (void)t; if (f) *f = 0; return false;
 }
 
 uint32_t timer_ticks(void) { return 0; }
@@ -257,6 +299,71 @@ static void modeset_tests(void) {
     check("legacy PCRTC discovery accepts a plausible base",
           nouveau_probe(&old) && nouveau_available() &&
           strstr(nouveau_status(), "legacy") != NULL);
+
+    /* New pre-GSP memory/VMM/PFIFO option parsing with stage stubs. */
+    pci_dev_t pascal = dev(0x10DE, 0x1C82, 0x03); /* GP107 */
+    reset(); bootinfo.cmdline = "nouveau=mem";
+    check("nouveau=mem probes and runs only the VRAM stage",
+          nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 0 && cmd_calls == 0 &&
+          strstr(nouveau_stage_summary(), "VRAM foundation") != NULL &&
+          strstr(nouveau_status(), "physical validation pending") != NULL);
+    reset(); bootinfo.cmdline = "nouveau=vm";
+    check("nouveau=vm implies mem and runs the VMM stage",
+          nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 1 && cmd_calls == 0 &&
+          strstr(nouveau_stage_summary(), "VMM foundation") != NULL);
+    reset(); bootinfo.cmdline = "nouveau=cmd";
+    check("nouveau=cmd implies mem+vm and runs PFIFO",
+          nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 1 && cmd_calls == 1 &&
+          strstr(nouveau_stage_summary(), "PFIFO channel foundation") != NULL);
+    reset(); bootinfo.cmdline = "nouveau=ring";
+    check("nouveau=ring alias runs mem+vm+cmd",
+          nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 1 && cmd_calls == 1);
+    reset(); bootinfo.cmdline = "nouveau=all";
+    check("nouveau=all runs mem+vm+cmd (not modeset/gsp)",
+          nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 1 && cmd_calls == 1 &&
+          memcmp(mmio, mmio_snapshot, sizeof mmio) == 0);
+    reset(); bootinfo.cmdline = "nouveau=mem,off";
+    check("nouveau=mem,off clears the memory stage request",
+          !nouveau_cmdline_requested());
+    bootinfo.cmdline = "nouveau=off,mem";
+    check("nouveau=off,mem re-enables the memory stage request",
+          nouveau_cmdline_requested());
+    reset(); bootinfo.cmdline = "nouveau=cmd"; mem_result = false;
+    check("failed VRAM stage stops VMM/PFIFO and falls back",
+          !nouveau_probe(&pascal) && !nouveau_available() &&
+          mem_calls == 1 && vm_calls == 0 && cmd_calls == 0 &&
+          strstr(nouveau_status(), "stub VRAM failed") &&
+          strstr(nouveau_status(), "CPU fallback") != NULL);
+    reset(); bootinfo.cmdline = "nouveau=cmd"; vm_result = false;
+    check("failed VMM stage skips PFIFO",
+          !nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 1 && cmd_calls == 0 &&
+          strstr(nouveau_status(), "stub VMM failed"));
+    reset(); bootinfo.cmdline = "nouveau=cmd"; cmd_result = false;
+    check("failed PFIFO stage fails the probe cleanly",
+          !nouveau_probe(&pascal) && mem_calls == 1 && vm_calls == 1 && cmd_calls == 1 &&
+          strstr(nouveau_status(), "stub PFIFO failed"));
+    reset(); bootinfo.cmdline = "nouveau=mem";
+    check("GSP card rejects pre-GSP memory stage before BAR map",
+          !nouveau_probe(&p) && !nouveau_available() &&
+          strstr(nouveau_status(), "requires the GSP backend") &&
+          enable_calls == 0 && map_calls == 0 && cfg_write_calls == 0 &&
+          memcmp(mmio, mmio_snapshot, sizeof mmio) == 0);
+    reset(); bootinfo.cmdline = "nouveau=cmd";
+    check("GSP card rejects PFIFO stage before BAR map",
+          !nouveau_probe(&p) && !nouveau_available() &&
+          strstr(nouveau_status(), "requires the GSP backend") &&
+          enable_calls == 0 && map_calls == 0);
+    reset(); bootinfo.cmdline = "nouveau=cmd";
+    check("successful core-stage probe appends stage diagnostics",
+          nouveau_probe(&pascal) && mem_diag_calls >= 1 && vm_diag_calls >= 1 &&
+          cmd_diag_calls >= 1);
+    char stage_diag[1200];
+    nouveau_diagnostics(stage_diag, sizeof stage_diag);
+    check("diagnostics include VRAM/VMM/PFIFO stage lines",
+          strstr(stage_diag, "NVIDIA VRAM: stub") &&
+          strstr(stage_diag, "NVIDIA VMM: stub") &&
+          strstr(stage_diag, "NVIDIA PFIFO: stub") &&
+          strstr(stage_diag, "physical validation not performed"));
 }
 
 static void failure_tests(void) {

@@ -1,5 +1,7 @@
-/* NVIDIA Nouveau-style bring-up (read-only probe and diagnostics).
- * No driver, modeset, GSP firmware or 3D path is claimed. */
+/* NVIDIA Nouveau-style bring-up.  Default probe is read-only; opt-in stages
+ * cover conservative legacy scanout, a host-tested pre-GSP Pascal GP10x
+ * VRAM/VMM/PFIFO channel foundation and GSP firmware preparation.  No 3D path
+ * or full driver is claimed; physical validation is outstanding. */
 #ifndef NOUVEAU_H
 #define NOUVEAU_H
 #include "kernel.h"

@@ -82,6 +82,7 @@ static const nvidia_id_t nvidia_ids[] = {
 
 typedef struct {
     bool requested, off, probe, validate, modeset, gsp, gspdiag;
+    bool mem, vm, cmd;
 } nouveau_opts_t;
 
 static uintptr_t mapped_bar;
@@ -103,7 +104,7 @@ static const nvidia_id_t *lookup(uint16_t device) {
 }
 
 static nouveau_opts_t parse_options(void) {
-    nouveau_opts_t o = { false, false, false, false, false, false, false };
+    nouveau_opts_t o = { false, false, false, false, false, false, false, false, false, false };
     const char *p = bootinfo.cmdline;
     while (p && *p) {
         while (*p == ' ' || *p == '\t') p++;
@@ -122,6 +123,7 @@ static nouveau_opts_t parse_options(void) {
                     if (l == 3 && !strncmp(v, "off", 3)) {
                         o.off = true; o.requested = false;
                         o.probe = o.validate = o.modeset = o.gsp = o.gspdiag = false;
+                        o.mem = o.vm = o.cmd = false;
                     } else if (l == 5 && !strncmp(v, "probe", 5)) {
                         o.requested = true; o.probe = true; o.off = false;
                     } else if (l == 8 && !strncmp(v, "validate", 8)) {
@@ -132,6 +134,17 @@ static nouveau_opts_t parse_options(void) {
                         o.requested = true; o.probe = true; o.gsp = true; o.off = false;
                     } else if (l == 6 && !strncmp(v, "gspdiag", 6)) {
                         o.requested = true; o.probe = true; o.gspdiag = true; o.off = false;
+                    } else if (l == 3 && !strncmp(v, "mem", 3)) {
+                        o.requested = true; o.probe = true; o.mem = true; o.off = false;
+                    } else if (l == 2 && !strncmp(v, "vm", 2)) {
+                        o.requested = true; o.probe = true; o.mem = true; o.vm = true; o.off = false;
+                    } else if ((l == 3 && !strncmp(v, "cmd", 3)) ||
+                               (l == 4 && !strncmp(v, "ring", 4))) {
+                        o.requested = true; o.probe = true;
+                        o.mem = o.vm = o.cmd = true; o.off = false;
+                    } else if (l == 3 && !strncmp(v, "all", 3)) {
+                        o.requested = true; o.probe = true;
+                        o.mem = o.vm = o.cmd = true; o.off = false;
                     }
                     v = c < end ? c + 1 : end;
                 }
@@ -211,6 +224,18 @@ bool nouveau_probe(const pci_dev_t *p) {
     probed_pci = *p;
     snprintf(name, sizeof name, "%s", detected->name);
 
+    if (detected->gsp && (active_opts.modeset || active_opts.mem ||
+                          active_opts.vm || active_opts.cmd)) {
+        if (active_opts.modeset) {
+            set_status("%s: %s requires the GSP backend; use nouveau=gsp instead of legacy modeset", name, detected->generation);
+            snprintf(summary, sizeof summary, "GSP GPU: legacy modeset not selected (use nouveau=gsp)");
+        } else {
+            set_status("%s: %s requires the GSP backend; pre-GSP memory/PFIFO stages are unavailable", name, detected->generation);
+            snprintf(summary, sizeof summary, "GSP GPU: pre-GSP memory/PFIFO stages not selected (use nouveau=gsp)");
+        }
+        return false;
+    }
+
     bool is_io = true;
     uint64_t bar = pci_bar64(p, 0, &is_io);
     if (is_io || !bar || bar + NOUVEAU_BAR0_BYTES < bar) {
@@ -256,12 +281,46 @@ bool nouveau_probe(const pci_dev_t *p) {
         return gsp_ok;
 #endif
     }
-    if (active_opts.modeset) {
-        if (detected->gsp) {
-            set_status("%s: %s requires the GSP backend; use nouveau=gsp instead of legacy modeset", name, detected->generation);
-            snprintf(summary, sizeof summary, "GSP GPU: legacy modeset not selected (use nouveau=gsp)");
+    if (active_opts.mem || active_opts.vm || active_opts.cmd) {
+        const char *failed = NULL;
+        bool ok = nouveau_mem_probe();
+        if (!ok) failed = nouveau_mem_status();
+        if (ok && (active_opts.vm || active_opts.cmd)) {
+            ok = nouveau_vm_probe();
+            if (!ok) failed = nouveau_vm_status();
+        }
+        if (ok && active_opts.cmd) {
+            ok = nouveau_cmd_probe();
+            if (!ok) failed = nouveau_cmd_status();
+        }
+        if (!ok) {
+            ready = false;
+            set_status("%s: %s; firmware display and CPU fallback retained", name,
+                       failed ? failed : "pre-GSP Pascal memory/PFIFO stage failed");
+            snprintf(summary, sizeof summary, "pre-GSP Pascal memory/PFIFO stage unavailable (firmware display retained)");
+            klog("nouveau: %s", status);
             return false;
         }
+        if (active_opts.cmd) {
+            snprintf(summary, sizeof summary, "Pascal VRAM/VMM/PFIFO channel foundation active (host-mocked; physical validation pending)");
+            set_status("%s: Pascal VRAM/VMM/PFIFO channel ready (physical validation pending; no 3D backend; firmware display retained)",
+                       name);
+        } else if (active_opts.vm) {
+            snprintf(summary, sizeof summary, "Pascal VRAM/VMM foundation active (host-mocked; physical validation pending)");
+            set_status("%s: Pascal VRAM/VMM ready (physical validation pending; no command channel or 3D; firmware display retained)",
+                       name);
+        } else {
+            snprintf(summary, sizeof summary, "Pascal VRAM foundation active (host-mocked; physical validation pending)");
+            set_status("%s: Pascal VRAM ready (physical validation pending; no VMM/channel or 3D; firmware display retained)",
+                       name);
+        }
+        klog("nouveau: %s", status);
+        char diag[1024];
+        nouveau_diagnostics(diag, sizeof diag);
+        klog("nouveau: %s", diag);
+        return true;
+    }
+    if (active_opts.modeset) {
         if (nouveau_legacy_init()) {
             set_status("%s: legacy %s scanout stage active; same-mode PCRTC base commits only, no clock/link training; Basic Display compositor retained", name, detected->generation);
             snprintf(summary, sizeof summary, "legacy Nouveau PCRTC scanout stage (conservative; physical validation pending)");
@@ -294,6 +353,33 @@ void nouveau_diagnostics(char *out, size_t cap) {
     if (!out || !cap) return;
     if (!detected) {
         snprintf(out, cap, "NVIDIA Nouveau: not probed (%s); read-only probe path; no driver, no modeset, no 3D, no GSP firmware loading; physical validation not performed", status);
+        return;
+    }
+    if (active_opts.mem || active_opts.vm || active_opts.cmd) {
+        snprintf(out, cap,
+            "NVIDIA Nouveau %04x:%04x %s: generation=%s, GSP=%s, BAR0 phys=%llx mapped=%llx, BOOT0=%08x BOOT1=%08x; "
+            "opt-in Pascal memory/PFIFO foundation; physical validation not performed; stages: %s",
+            probed_pci.vendor, probed_pci.device, name, detected->generation,
+            detected->gsp ? "required" : "not required",
+            (unsigned long long)bar_phys, (unsigned long long)mapped_bar, probe_boot0, probe_boot1, summary);
+        if (active_opts.mem) {
+            char m[320];
+            nouveau_mem_diagnostics(m, sizeof m);
+            size_t l = strlen(out);
+            if (l + 2 < cap) snprintf(out + l, cap - l, "; %s", m);
+        }
+        if (active_opts.vm || active_opts.cmd) {
+            char v[320];
+            nouveau_vm_diagnostics(v, sizeof v);
+            size_t l = strlen(out);
+            if (l + 2 < cap) snprintf(out + l, cap - l, "; %s", v);
+        }
+        if (active_opts.cmd) {
+            char cdiag[420];
+            nouveau_cmd_diagnostics(cdiag, sizeof cdiag);
+            size_t l = strlen(out);
+            if (l + 2 < cap) snprintf(out + l, cap - l, "; %s", cdiag);
+        }
         return;
     }
     snprintf(out, cap,

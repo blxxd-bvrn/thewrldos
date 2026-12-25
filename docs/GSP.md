@@ -129,7 +129,7 @@ the `0x100ce0` lmag/lsca encoding on Turing, unless the caller supplies
 | `nouveau=probe` (default) | Existing read-only PCI/BAR0 BOOT0/BOOT1 probe. No GSP loading, no MMIO writes. |
 | `nouveau=gspdiag` | Loads and validates the firmware bundle, reads FB/VGA registers, prepares the complete boot layout in RAM and prints a diagnostic report. **No MMIO writes.** |
 | `nouveau=gsp` | Same preparation, then starts the boot-stage runner. In the current real backend it stops before the first hardware stage because VBIOS/FWSEC and SEC2 booter hooks are not implemented; it performs **no GPU MMIO writes** in that case. |
-| `nouveau=modeset` | Still rejected. |
+| `nouveau=modeset` | Rejected on GSP-required cards; see [NOUVEAU.md](NOUVEAU.md) for the conservative pre-GSP legacy scanout and Pascal `mem`/`vm`/`cmd` stages. |
 
 On Fermi/Kepler/Maxwell/Pascal/Volta cards, `nouveau=gsp`/`gspdiag` reports
 that GSP firmware is not required and leaves the read-only probe path.

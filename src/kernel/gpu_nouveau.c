@@ -18,13 +18,18 @@ static int legacy_match(const gpu_device_info_t *info) {
     return nouveau_match(&p) ? 95 : 0;
 }
 static bool legacy_init(gpu_device_t *dev) {
-    if (!dev || legacy_bound || !nouveau_available() || !nouveau_legacy_init()) return false;
+    if (!dev || legacy_bound || !nouveau_available()) return false;
+    bool have_mem = nouveau_mem_ready();
+    bool have_cmd = nouveau_cmd_ready();
+    bool have_legacy = nouveau_legacy_available();
+    if (!have_mem && !have_cmd && !have_legacy) have_legacy = nouveau_legacy_init();
+    if (!have_mem && !have_cmd && !have_legacy) return false;
     const pci_dev_t *p = nouveau_pci();
     if (!p || p->bus != dev->pci.bus || p->dev != dev->pci.dev || p->fn != dev->pci.fn) return false;
     legacy_bound = true;
     snprintf(dev->info.name, sizeof dev->info.name, "%s", nouveau_name());
     dev->info.capabilities = GPU_CAP_PROBE | GPU_CAP_CPU_READBACK | GPU_CAP_DMA;
-    dev->info.capabilities |= GPU_CAP_2D_SCANOUT | GPU_CAP_MODESET;
+    if (have_legacy) dev->info.capabilities |= GPU_CAP_2D_SCANOUT | GPU_CAP_MODESET;
     dev->info.current_mode.framebuffer = fb_info.addr;
     dev->info.current_mode.dma_address = fb_info.physical;
     return true;
@@ -67,14 +72,28 @@ static bool legacy_present(gpu_device_t *dev, int x, int y, int w, int h) {
     return nouveau_legacy_present(x, y, w, h);
 }
 static bool legacy_submit(gpu_device_t *dev, const void *commands, size_t bytes, uint64_t *fence) {
-    (void)dev; (void)fence;
+    (void)dev;
+    if (fence) *fence = 0;
     if (!commands || !bytes || (bytes & 3u)) return false;
+    /* No engine class/copy engine is bound yet, so arbitrary HAL command
+     * submission is declined even when the PFIFO GET self-test passed. */
     return nouveau_legacy_submit((const uint32_t *)commands, (uint32_t)(bytes / 4u));
 }
 static void legacy_diag(gpu_device_t *dev, char *out, size_t cap) {
     (void)dev;
     if (!out || !cap) return;
-    nouveau_legacy_diagnostics(out, cap);
+    char legacy[768];
+    legacy[0] = 0;
+    nouveau_legacy_diagnostics(legacy, sizeof legacy);
+    if (nouveau_mem_ready()) {
+        char mem[384], vm[320], cmd[420];
+        nouveau_mem_diagnostics(mem, sizeof mem);
+        nouveau_vm_diagnostics(vm, sizeof vm);
+        nouveau_cmd_diagnostics(cmd, sizeof cmd);
+        snprintf(out, cap, "%s\n%s\n%s\n%s", legacy, mem, vm, cmd);
+    } else {
+        snprintf(out, cap, "%s", legacy);
+    }
 }
 static const gpu_device_ops_t legacy_ops = {
     legacy_alloc, legacy_free, legacy_map, legacy_set_mode, legacy_present,
