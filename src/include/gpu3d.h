@@ -54,6 +54,10 @@ typedef struct gpu3d_backend {
 } gpu3d_backend_t;
 extern const gpu3d_backend_t gpu3d_svga_backend, gpu3d_virgl_backend, gpu3d_intel_backend;
 void gpu3d_init(void);
+/* Initialize through the shared GPU registry while retaining gpu3d_backend_t.
+ * The returned name is the HAL device, distinct from the legacy backend name. */
+bool gpu3d_hal_init(void);
+const char *gpu3d_hal_device_name(void);
 bool gpu3d_available(void);
 bool gpu3d_float_depth(void);
 const char *gpu3d_name(void);

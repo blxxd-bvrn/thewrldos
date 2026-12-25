@@ -983,6 +983,15 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
 - **Devices:**
   - PIT timer (1 kHz), CMOS RTC, PS/2 keyboard and wheel mouse.
   - **Display (`video.c`):**
+    - **Shared GPU HAL** (`src/include/gpu.h`, `src/kernel/gpu.c`, `gpu_virtio.c`, `gpu_svga.c`,
+      `gpu_intel.c`, `gpu_amd.c`): a fail-closed device/driver registry, common memory/DMA
+      objects, modeset and damage presentation, backend-native 3D submission and fence
+      interfaces. It does not reset or claim arbitrary PCI hardware: video.c and the vendor
+      drivers retain discovery and register ownership. Paravirtual adapters are preferred,
+      then Intel, then AMD, with the generic record and CPU renderer left in charge otherwise.
+      Existing gpu3d backend selection remains virgl → SVGA3D → opt-in Intel; `display` prints
+      the registry and per-adapter diagnostics. This is a shared abstraction with vendor
+      backends, not a single universal register-level driver.
     - **WRLD Basic Display Driver** (`wrldbasic`, `src/gui/basicfb.c`): a native,
       vendor-neutral fallback for the direct-color framebuffer set up by BIOS/VESA or
       UEFI GOP. This is the basic-display-driver approach, **not universal GPU-accelerated
