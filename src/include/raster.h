@@ -38,8 +38,14 @@ void raster_fill(canvas_t *c, const raster_path_t *p, uint32_t color, bool eveno
 void raster_fill_gradient(canvas_t *c, const raster_path_t *p,
                           int x0, int y0, int x1, int y1,
                           uint32_t c0, uint32_t c1, bool radial, bool evenodd);
+/* ARGB-preserving compositing for drawing surfaces that themselves hold alpha (GDI+ bitmaps). */
+void raster_fill_argb(canvas_t *c, const raster_path_t *p, uint32_t color, bool evenodd);
+void raster_fill_gradient_argb(canvas_t *c, const raster_path_t *p,
+                               int x0, int y0, int x1, int y1,
+                               uint32_t c0, uint32_t c1, bool radial, bool evenodd);
 
 /* Round joins and caps, `width` pixels wide. */
 void raster_stroke(canvas_t *c, const raster_path_t *p, int width, uint32_t color);
+void raster_stroke_argb(canvas_t *c, const raster_path_t *p, int width, uint32_t color);
 
 #endif

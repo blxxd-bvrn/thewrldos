@@ -237,7 +237,7 @@ static uint32_t grad_color(uint32_t c0, uint32_t c1, int x, int y,
 
 static void fill_path(canvas_t *c, const raster_path_t *p, uint32_t color,
                       int has_grad, int x0, int y0, int x1, int y1,
-                      uint32_t c0, uint32_t c1, int radial, bool evenodd)
+                      uint32_t c0, uint32_t c1, int radial, bool evenodd, bool keep_alpha)
 {
     if (!c || !p || p->ns <= 0) return;
     int ne = 0, ecap = 256;
@@ -308,8 +308,19 @@ static void fill_path(canvas_t *c, const raster_path_t *p, uint32_t color,
             if (v <= 0) continue;
             if (v > 255) v = 255;
             uint32_t colr = has_grad ? grad_color(c0, c1, left + col, row, x0, y0, x1, y1, radial) : color;
-            int a = (int)(v * C_A(colr) / 255);
-            if (a) blend_pixel(c, (int)left + col, row, colr, a);
+            int x = (int)left + col;
+            int sa = (int)(v * C_A(colr) / 255);
+            if (!sa) continue;
+            if (!keep_alpha) { blend_pixel(c, x, row, colr, sa); continue; }
+            if (!canvas_in_clip(c, x, row)) continue;
+            uint32_t *dp = &c->px[row * c->stride + x];
+            uint32_t d = *dp;
+            int da = C_A(d), oa = sa + da * (255 - sa) / 255;
+            if (oa <= 0) { *dp = 0; continue; }
+            int r = (C_R(colr) * sa + C_R(d) * da * (255 - sa) / 255) / oa;
+            int g = (C_G(colr) * sa + C_G(d) * da * (255 - sa) / 255) / oa;
+            int b = (C_B(colr) * sa + C_B(d) * da * (255 - sa) / 255) / oa;
+            *dp = (uint32_t)oa << 24 | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
         }
     }
     kfree(acc); kfree(cr); kfree(e);
@@ -317,14 +328,26 @@ static void fill_path(canvas_t *c, const raster_path_t *p, uint32_t color,
 
 void raster_fill(canvas_t *c, const raster_path_t *p, uint32_t color, bool evenodd)
 {
-    fill_path(c, p, color, 0, 0, 0, 0, 0, 0, 0, 0, evenodd);
+    fill_path(c, p, color, 0, 0, 0, 0, 0, 0, 0, 0, evenodd, false);
 }
 
 void raster_fill_gradient(canvas_t *c, const raster_path_t *p,
                           int x0, int y0, int x1, int y1,
                           uint32_t c0, uint32_t c1, bool radial, bool evenodd)
 {
-    fill_path(c, p, 0, 1, x0, y0, x1, y1, c0, c1, radial, evenodd);
+    fill_path(c, p, 0, 1, x0, y0, x1, y1, c0, c1, radial, evenodd, false);
+}
+
+void raster_fill_argb(canvas_t *c, const raster_path_t *p, uint32_t color, bool evenodd)
+{
+    fill_path(c, p, color, 0, 0, 0, 0, 0, 0, 0, 0, evenodd, true);
+}
+
+void raster_fill_gradient_argb(canvas_t *c, const raster_path_t *p,
+                               int x0, int y0, int x1, int y1,
+                               uint32_t c0, uint32_t c1, bool radial, bool evenodd)
+{
+    fill_path(c, p, 0, 1, x0, y0, x1, y1, c0, c1, radial, evenodd, true);
 }
 
 /* ---------------- stroke ---------------- */
@@ -357,7 +380,7 @@ static void add_quad(raster_path_t *r, int32_t ax, int32_t ay, int32_t bx, int32
     }
 }
 
-void raster_stroke(canvas_t *c, const raster_path_t *p, int width, uint32_t color)
+static void stroke_path(canvas_t *c, const raster_path_t *p, int width, uint32_t color, bool keep_alpha)
 {
     if (!c || !p || width <= 0) return;
     raster_path_t *s = raster_path_new();
@@ -383,6 +406,16 @@ void raster_stroke(canvas_t *c, const raster_path_t *p, int width, uint32_t colo
             }
         }
     }
-    raster_fill(c, s, color, false);
+    if (keep_alpha) raster_fill_argb(c, s, color, false); else raster_fill(c, s, color, false);
     raster_path_free(s);
+}
+
+void raster_stroke(canvas_t *c, const raster_path_t *p, int width, uint32_t color)
+{
+    stroke_path(c, p, width, color, false);
+}
+
+void raster_stroke_argb(canvas_t *c, const raster_path_t *p, int width, uint32_t color)
+{
+    stroke_path(c, p, width, color, true);
 }
