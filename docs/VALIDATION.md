@@ -43,6 +43,24 @@ with mocked DMA/MMIO and synthetic firmware containers (see
 If `make` or a host compiler is absent, `tools/validate.py` records the host
 phase as **SKIPPED** rather than failing the whole run.
 
+### Paravirtual virgl/SVGA3D validation status
+
+`build64/virgltest` (part of `make check-shaders`) exercises the real
+`src/kernel/gpu3d_virgl.c` translator and encoder through a mocked virtio-gpu
+transport: SM3 to TGSI translation (structured `IFC`/`ELSE`/`ENDIF` flow
+control, all six comparison mappings and `TEX`/`TXL`), sampler wrap/border/
+filter state, colour/depth upload and readback row transposition, command
+cleanup, and fail-closed rejection of malformed shaders, unsupported address
+modes and transport failures. `build64/d3d10test` also checks arbitrary
+sampler border colours through the D3D10 GPU draw path and its CPU fallback.
+These are host/mock results only.
+
+QEMU `virtio-vga-gl` requires a GL display backend (`-display egl-headless,gl=on`,
+`gtk,gl=on` or `sdl,gl=on`); in the current Windows test kit all three abort
+with access violations, so virgl host-GPU pixel execution has not been
+validated under QEMU. Physical Intel/AMD/NVIDIA validation remains outstanding
+as described in [PHYSICAL_GPU_VALIDATION.md](PHYSICAL_GPU_VALIDATION.md).
+
 ## QEMU validation runner
 
 `tools/validate.py` is a cross-platform Python 3 script using only the standard

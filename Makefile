@@ -1016,6 +1016,9 @@ build64/d3d10test: tools/d3d10test.c tools/shadertest.c src/win32/d3d10.c $(SHAD
 build64/shadergputest: tools/shadergputest.c tools/shadertest.c $(SHADER_CORE) $(SHADER_HEADERS) $(wildcard tools/shaders/*)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -Wl,--gc-sections -o $@ tools/shadergputest.c $(SHADER_CORE) -lpthread -ldl -lm
+build64/virgltest: tools/virgltest.c src/kernel/gpu3d_virgl.c src/include/gpu3d.h src/include/virtgpu.h $(wildcard src/include/*.h)
+	@mkdir -p build64
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -DVIRGL_HOST_TEST -o $@ tools/virgltest.c src/kernel/gpu3d_virgl.c
 build64/svgatest: tools/svgatest.c src/kernel/video.c src/kernel/pci_resource.c src/gui/basicfb.c $(wildcard src/include/*.h)
 	@mkdir -p build64
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -o $@ tools/svgatest.c src/kernel/pci_resource.c src/gui/basicfb.c
@@ -1052,7 +1055,7 @@ build64/amdgpu_dcetest: tools/amdgpu_dcetest.c src/kernel/amdgpu_dce.c src/kerne
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -DAMDGPU_HOST_TEST -o $@ tools/amdgpu_dcetest.c src/kernel/amdgpu_dce.c src/kernel/modeset.c
 build64/amdgpu_coretest: tools/amdgpu_coretest.c src/kernel/amdgpu_mem.c src/kernel/amdgpu_cmd.c $(wildcard src/include/*.h)
 	@mkdir -p build64
-	$(HOSTCC) $(SHADER_HOST_FLAGS) -DAMDGPU_HOST_TEST -o $@ tools/amdgpu_coretest.c src/kernel/amdgpu_mem.c src/kernel/amdgpu_cmd.c
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -no-pie -DAMDGPU_HOST_TEST -o $@ tools/amdgpu_coretest.c src/kernel/amdgpu_mem.c src/kernel/amdgpu_cmd.c
 # AMD GCN shader compiler/3D state+PM4 builder/backend front end, host mock only.
 build64/amdgpu_3dtest: tools/amdgpu_3dtest.c src/kernel/amdgpu_3d_isa.c src/kernel/amdgpu_3d_backend.c $(wildcard src/include/*.h)
 	@mkdir -p build64
@@ -1120,10 +1123,11 @@ build64/storagetest: tools/storagetest.c src/kernel/blk.c src/include/disk.h $(w
 	$(HOSTCC) $(SHADER_HOST_FLAGS) -DSTORAGE_HOST_TEST -o $@ tools/storagetest.c src/kernel/blk.c
 check-storage: build64/storagetest
 	./build64/storagetest
-check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/svgatest build64/hdatest build64/acpitest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest build64/amdgpu_3dtest
+check-shaders: build64/shadertest build64/d3d10test build64/shadergputest build64/virgltest build64/svgatest build64/hdatest build64/acpitest build64/intelgputest build64/intelgpu_eutest build64/intelgpu_3dtest build64/parttest build64/gpuvaltest build64/amdgputest build64/amdgpu_dcetest build64/amdgpu_coretest build64/amdgpu_3dtest
 	./build64/shadertest
 	./build64/d3d10test
 	./build64/shadergputest
+	./build64/virgltest
 	./build64/svgatest
 	./build64/hdatest
 	./build64/acpitest

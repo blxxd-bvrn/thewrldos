@@ -23,10 +23,17 @@ void blit_scaled_alpha(canvas_t *d, rect_t r, canvas_t *s, int a) { (void)d; (vo
 void task_yield(void) { }
 static bool mock_gpu_available, mock_gpu_success, mock_gpu_float=true;
 static int mock_gpu_calls;
+static int mock_tex_count, mock_tex_linear;
+static uint32_t mock_tex_border, mock_tex_au, mock_tex_av;
 bool gpu3d_available(void) { return mock_gpu_available; }
 bool gpu3d_float_depth(void) { return mock_gpu_available&&mock_gpu_float; }
 bool gpu3d_draw(const gpu3d_draw_t *d) {
     mock_gpu_calls++;
+    mock_tex_count = (int)d->ntextures;
+    if (d->ntextures) {
+        mock_tex_border = d->texture[0].border; mock_tex_au = d->texture[0].address_u;
+        mock_tex_av = d->texture[0].address_v; mock_tex_linear = d->texture[0].linear;
+    }
     check("GPU adapter expanded inputs/indices",d->nvertices==6&&d->nindices==6&&d->input_slots==3&&d->indices[5]==5);
     check("GPU adapter immutable shader/constants",d->vs.words&&d->ps.words&&d->vs.nconstants==256&&d->vs.constants[255][0]==-1.0f/d->vw);
     if(mock_gpu_success){d->color[0]=7;d->color[1]=11;d->color[2]=13;d->color[3]=17;return true;}
@@ -226,6 +233,53 @@ static void gpu_fallback_cases(void) {
     destroy_device(&t);mock_gpu_available=mock_gpu_success=false;
     mock_gpu_float=true;
 }
+static void gpu_texture_sampler_cases(void) {
+    mock_gpu_available = true; mock_gpu_success = true; mock_gpu_calls = 0;
+    mock_tex_count = mock_tex_linear = 0; mock_tex_border = mock_tex_au = mock_tex_av = 0;
+    test_device_t t = test_device(F_RGBA8);
+    sampler_desc_t sd = {0};
+    sd.filter = 0x15; sd.au = 4; sd.av = 4;
+    sd.border[0] = 2.0f; sd.border[1] = -1.0f; sd.border[2] = 0.5f; sd.border[3] = 1.5f;
+    sampler_t *smp = NULL;
+    check("create arbitrary border sampler", CreateSamplerState(t.d, &sd, &smp) == S_OK);
+    uint8_t pixels[16] = { 255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255 };
+    tex2d_desc_t td = { 2, 2, 1, 1, F_RGBA8, 1, 0, 0, 0x20, 0, 0 };
+    subres_t init = { pixels, 8, 0 };
+    tex_t *tex = NULL; view_t *view = NULL;
+    check("create sampled texture", CreateTexture2D(t.d, &td, &init, &tex) == S_OK);
+    check("create sampled SRV", CreateShaderResourceView(t.d, tex, NULL, &view) == S_OK);
+    bind_program(&t, "vertex", 5, "texture_level", 5);
+    PSSetShaderResources(t.d, 0, 1, &view);
+    PSSetSamplers(t.d, 0, 1, &smp);
+    float color[] = { 1, 1, 1, 1 };
+    clear_test(&t, 0, 0, 0, 0, 1); rectangle(&t, color);
+    check("D3D10 GPU path accepts arbitrary border colour",
+          mock_gpu_calls == 1 && t.d->gpu_draws == 1 && mock_tex_count == 1 &&
+          mock_tex_border == 0xFFFF0080u && mock_tex_au == 4 && mock_tex_av == 4 && mock_tex_linear == 1);
+    /* Failed GPU submission retries the CPU sampler with the same border. */
+    mock_gpu_success = false;
+    test_vertex_t v[6] = {
+        { { -1, -1, .5f, 1 }, { 1, 1, 1, 1 }, { -1, -1 } },
+        { { -1, 1, .5f, 1 }, { 1, 1, 1, 1 }, { -1, 1 } },
+        { { 1, 1, .5f, 1 }, { 1, 1, 1, 1 }, { 1, 1 } },
+        { { -1, -1, .5f, 1 }, { 1, 1, 1, 1 }, { -1, -1 } },
+        { { 1, 1, .5f, 1 }, { 1, 1, 1, 1 }, { 1, 1 } },
+        { { 1, -1, .5f, 1 }, { 1, 1, 1, 1 }, { 1, -1 } }
+    };
+    clear_test(&t, 0, 0, 0, 0, 1);
+    bind_vertices(&t, v, 6); Draw(t.d, 6, 0);
+    uint8_t *p = texel(t.color, 20, 20);
+    check("D3D10 CPU fallback samples arbitrary border colour",
+          mock_gpu_calls == 2 && p[0] == 255 && p[1] == 0 && p[2] == 128 && p[3] == 255 &&
+          t.d->cpu_draws == 1);
+    view_t *no_view = NULL; sampler_t *no_smp = NULL;
+    PSSetShaderResources(t.d, 0, 1, &no_view); PSSetSamplers(t.d, 0, 1, &no_smp);
+    destroy_device(&t);
+    if (view) Release(&view->c); if (tex) Release(&tex->c); if (smp) Release(&smp->c);
+    mock_gpu_available = mock_gpu_success = false; mock_gpu_float = true;
+    mock_tex_count = mock_tex_linear = 0; mock_tex_border = mock_tex_au = mock_tex_av = 0;
+}
+
 int main(void) {
     for (int model = 4; model <= 6; model++) coverage_cases(model);
     for (int vm = 4; vm <= 6; vm++) for (int pm = 4; pm <= 6; pm++) packed_link_cases(vm, pm);
@@ -233,6 +287,7 @@ int main(void) {
     for (int model = 5; model <= 6; model++) { integer_target_cases(model, F_RGBA8_UINT); integer_target_cases(model, F_R32_UINT); }
     sampling_cases();
     gpu_fallback_cases();
+    gpu_texture_sampler_cases();
     check("renderer allocations released", live_allocations == 0);
     printf("D3D10 framebuffer tests: %s (%d checks, %d diagnostics)\n", failures ? "FAILED" : "passed", checks, diagnostics);
     return failures ? 1 : 0;

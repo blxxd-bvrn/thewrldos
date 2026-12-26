@@ -162,11 +162,13 @@ make check-intel        # includes the AMD host tests alongside Intel/modeset te
 make check-shaders      # includes the AMD host tests in the broader shader/hardware list
 ```
 
-The test binaries are `build64/amdgputest` (45 checks),
-`build64/amdgpu_dcetest` (75 checks, DCE6/8/10/11),
+The test binaries are `build64/amdgputest` (34 checks),
+`build64/amdgpu_dcetest` (41 checks, DCE6/8/10/11),
 `build64/amdgpu_coretest` (89 checks, VRAM/GART/PM4/ring/reset/wedge) and
 `build64/amdgpu_3dtest` (117 checks, GCN1-4 shader encodings/compiler/3D
-state/PM4 and mocked backend front end).
+state/PM4 and mocked backend front end). `amdgpu_coretest` is linked `-no-pie`
+so its static low-address GART backing mock remains below the 1 TiB DMA limit
+on PIE-default toolchains.
 Passing these tests validates host-side logic with mocked hardware only; it
 does **not** constitute physical AMD hardware validation.
 

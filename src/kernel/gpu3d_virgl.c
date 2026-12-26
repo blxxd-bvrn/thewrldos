@@ -137,6 +137,9 @@ typedef struct {
     int pos_temp;                      /* vertex position scratch TEMP */
     int corr_row;                      /* vertex viewport/depth correction CONST row */
     bool uses_c255;                    /* shader_gpu half-pixel constant present */
+    bool uses_flow;                    /* IFC/ELSE/ENDIF structured flow present */
+    int branch_temp;                   /* scratch TEMP for IFC condition results */
+    int flow_depth; bool flow_else[24];
     int input_semantic[16];            /* fragment: SM3 input slot -> generic semantic */
     int ps_sem_reg[16];                /* fragment: generic semantic -> TGSI IN index */
     int output_semantic[16];           /* vertex: SM3 output reg -> generic semantic */
@@ -255,7 +258,8 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
             if (rt != SMR_CONST || idx >= VIRGL_MAX_CONST) return false;
             memcpy(cbuf[idx], w + pc + 2, 16);
         } else if (op == SMO_IFC || op == SMO_ELSE || op == SMO_ENDIF) {
-            return false;                                      /* flow control stays on the CPU */
+            if (op == SMO_IFC && n != 2) return false;
+            if ((op == SMO_ELSE || op == SMO_ENDIF) && n != 0) return false;
         }
         pc += 1u + (uint32_t)n;
     }
@@ -264,6 +268,35 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
     for (uint32_t pc = 1; pc < nw - 1;) {
         uint32_t t = w[pc]; int op = sm3_op(t), n = sm3_nops(t);
         if (op == 0xFFFF) break;
+        if (op == SMO_IFC || op == SMO_ELSE || op == SMO_ENDIF) {
+            if (pc + 1u + (uint32_t)n > nw - 1u) return false;
+            if (op == SMO_IFC) {
+                if (n != 2 || ti->flow_depth >= 24) return false;
+                ti->uses_flow = true;
+                ti->flow_else[ti->flow_depth++] = false;
+                for (int i = 0; i < 2; i++) {
+                    uint32_t a = w[pc + 1 + (uint32_t)i];
+                    int rt = sm3_rtype(a), idx = (int)(a & 0x7FFu);
+                    if (rt == SMR_TEMP) { if (idx >= VIRGL_MAX_TEMPS) return false; if ((uint32_t)idx > max_temp) max_temp = (uint32_t)idx; }
+                    else if (rt == SMR_CONST) {
+                        if (idx >= VIRGL_MAX_CONST) return false;
+                        if (idx > ti->max_const) ti->max_const = idx;
+                        if (idx == 255) ti->uses_c255 = true;
+                    } else if (rt == SMR_INPUT) {
+                        if (vertex) { if (idx >= 16) return false; if (idx > ti->max_input) ti->max_input = idx; ti->input_decl[idx] = true; }
+                        else if (idx >= 16 || ti->input_semantic[idx] < 0) return false;
+                    } else return false;
+                }
+            } else if (op == SMO_ELSE) {
+                if (n != 0 || !ti->flow_depth || ti->flow_else[ti->flow_depth - 1]) return false;
+                ti->flow_else[ti->flow_depth - 1] = true;
+            } else {
+                if (n != 0 || !ti->flow_depth) return false;
+                ti->flow_depth--;
+            }
+            pc += 1u + (uint32_t)n;
+            continue;
+        }
         if (op != SMO_DCL && op != SMO_DEF) {
             int need = -1;
             switch (op) {
@@ -300,6 +333,7 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
         }
         pc += 1u + (uint32_t)n;
     }
+    if (ti->flow_depth) return false;
     bool any_temp = max_temp > 0;
     for (uint32_t pc = 1; pc < nw - 1;) {
         uint32_t t = w[pc]; int op = sm3_op(t), n = sm3_nops(t);
@@ -329,6 +363,12 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
         ti->pos_temp = ntemps + 1;
         if (ti->pos_temp >= VIRGL_MAX_TEMPS) return false;
         ntemps = ti->pos_temp;
+    }
+    ti->branch_temp = -1;
+    if (ti->uses_flow) {
+        int bt = ntemps + 1;
+        if (bt >= VIRGL_MAX_TEMPS) return false;
+        ti->branch_temp = bt; ntemps = bt;
     }
     ti->ntemps = ntemps;
     /* Assign compact TGSI input registers for fragment semantics. */
@@ -365,6 +405,19 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
         uint32_t t = w[pc]; int op = sm3_op(t), n = sm3_nops(t);
         if (op == 0xFFFF) break;
         if (op == SMO_DCL || op == SMO_DEF) { pc += 1u + (uint32_t)n; continue; }
+        if (op == SMO_IFC) {
+            int cmp = (int)((t >> 16) & 255u);
+            const char *cname = cmp == 1 ? "SGT" : cmp == 2 ? "SEQ" : cmp == 3 ? "SGE" :
+                                cmp == 4 ? "SLT" : cmp == 5 ? "SNE" : cmp == 6 ? "SLE" : NULL;
+            if (!cname || ti->branch_temp < 0) return false;
+            char a[64], b[64];
+            if (!fmt_src(w[pc + 1], vertex, ti, a, sizeof a) || !fmt_src(w[pc + 2], vertex, ti, b, sizeof b)) return false;
+            str_fmt(out, "  %s TEMP[%d].x, %s, %s\n", cname, ti->branch_temp, a, b);
+            str_fmt(out, "  IF TEMP[%d].xxxx\n", ti->branch_temp);
+            pc += 1u + (uint32_t)n; continue;
+        }
+        if (op == SMO_ELSE) { str_put(out, "  ELSE\n"); pc += 1u + (uint32_t)n; continue; }
+        if (op == SMO_ENDIF) { str_put(out, "  ENDIF\n"); pc += 1u + (uint32_t)n; continue; }
         char dst[64]; int mask = 0; bool sat = false;
         if (!fmt_dst(w[pc + 1], vertex, ti, dst, sizeof dst, &mask, &sat)) return false;
         if (!mask) { pc += 1u + (uint32_t)n; continue; }
@@ -386,7 +439,8 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
         case SMO_EXP: mn = "EX2"; nsrc = 1; break;
         case SMO_LOG: mn = "LG2"; nsrc = 1; break;
         case SMO_FRC: mn = "FRC"; nsrc = 1; break;
-        case SMO_TEX: case SMO_TEXL: mn = "TEX"; nsrc = 2; break;
+        case SMO_TEX: mn = "TEX"; nsrc = 2; break;
+        case SMO_TEXL: mn = "TXL"; nsrc = 2; break;
         default: return false;
         }
         if (sat && !(op == SMO_MOV || op == SMO_ADD || op == SMO_SUB || op == SMO_MUL || op == SMO_MAD ||
@@ -397,6 +451,8 @@ static bool sm3_to_tgsi(const uint32_t *w, uint32_t nw, bool vertex, int vw, int
             if (!fmt_src(w[pc + 2], vertex, ti, coord, sizeof coord)) return false;
             uint32_t st = w[pc + 3]; int slot = (int)(st & 0x7FFu);
             if (sm3_rtype(st) != SMR_SAMPLER || vertex || slot < 0 || slot >= 8 || !ti->sampler_used[slot]) return false;
+            /* TGSI TEX/TXL both take (dst, coord, sampler, target); TXL reads
+             * the explicit LOD from coord.w, which shader_gpu places there. */
             str_fmt(out, ", %s, SAMP[%d], 2D\n", coord, slot);
         } else {
             for (int i = 0; i < nsrc; i++) {
@@ -458,12 +514,35 @@ static void emit_sampler_view(vcmd_t *b, uint32_t handle, uint32_t res, uint32_t
     cmd_dw(b, handle); cmd_dw(b, res); cmd_dw(b, format | (VIRGL_PIPE_TEXTURE_2D << 24));
     cmd_dw(b, 0); cmd_dw(b, 0); cmd_dw(b, 0x688u);           /* identity swizzle X,Y,Z,W */
 }
-static void emit_sampler_state(vcmd_t *b, uint32_t handle, bool linear) {
-    int minf = linear ? 1 : 0, magf = linear ? 1 : 0;
-    uint32_t s0 = 2u | (2u << 3) | (2u << 6) | ((uint32_t)minf << 9) | (2u << 11) | ((uint32_t)magf << 13);
+/* D3D/SVGA3D address modes (1 wrap, 2 mirror, 3 clamp, 4 border) to
+ * Gallium/virgl PIPE_TEX_WRAP values. Unknown modes are rejected by draw
+ * validation before encoding. */
+static int map_pipe_wrap(uint32_t d3d_address) {
+    switch (d3d_address) {
+    case 1u: return 0;   /* PIPE_TEX_WRAP_REPEAT */
+    case 2u: return 4;   /* PIPE_TEX_WRAP_MIRROR_REPEAT */
+    case 3u: return 2;   /* PIPE_TEX_WRAP_CLAMP_TO_EDGE */
+    case 4u: return 3;   /* PIPE_TEX_WRAP_CLAMP_TO_BORDER */
+    default: return -1;
+    }
+}
+static void emit_sampler_state(vcmd_t *b, uint32_t handle, const gpu3d_texture_t *t) {
+    int ws = map_pipe_wrap(t->address_u), wt = map_pipe_wrap(t->address_v);
+    if (ws < 0) ws = 2;
+    if (wt < 0) wt = 2;
+    int minf = t->linear ? 1 : 0, magf = t->linear ? 1 : 0;
+    /* S0: wrap_s/t/r, min image filter, mip filter, mag image filter.
+     * PIPE_TEX_MIPFILTER_NONE is 2 in Gallium (these textures have one level). */
+    uint32_t s0 = (uint32_t)ws | ((uint32_t)wt << 3) | ((uint32_t)ws << 6) |
+                  ((uint32_t)minf << 9) | (2u << 11) | ((uint32_t)magf << 13);
+    uint32_t p = t->border;
+    float r = (float)((p >> 16) & 255u) / 255.0f;
+    float g = (float)((p >> 8) & 255u) / 255.0f;
+    float bl = (float)(p & 255u) / 255.0f;
+    float a = (float)((p >> 24) & 255u) / 255.0f;
     cmd_hdr(b, VIRGL_CCMD_CREATE_OBJECT, VIRGL_OBJ_SAMPLER_STATE, 9);
     cmd_dw(b, handle); cmd_dw(b, s0); cmd_f(b, 0.0f); cmd_f(b, 0.0f); cmd_f(b, 1000.0f);
-    cmd_dw(b, 0); cmd_dw(b, 0); cmd_dw(b, 0); cmd_dw(b, 0);
+    cmd_f(b, r); cmd_f(b, g); cmd_f(b, bl); cmd_f(b, a);
 }
 static void emit_vertex_elements(vcmd_t *b, uint32_t handle, int slots) {
     cmd_hdr(b, VIRGL_CCMD_CREATE_OBJECT, VIRGL_OBJ_VERTEX_ELEMENTS, 1 + slots * 4);
@@ -557,6 +636,7 @@ static bool virgl_draw(const gpu3d_draw_t *d) {
     for (uint32_t i = 0; i < d->ntextures; i++) {
         const gpu3d_texture_t *t = &d->texture[i];
         if (!t->data || !t->width || !t->height || t->width > 2048 || t->height > 2048 || t->pitch < t->width * 4) return false;
+        if (t->address_u < 1u || t->address_u > 4u || t->address_v < 1u || t->address_v > 4u) return false;
     }
     int W = (int)d->width, H = (int)d->height;
     bool need_depth = d->depth != NULL;
@@ -626,7 +706,7 @@ static bool virgl_draw(const gpu3d_draw_t *d) {
         samps[i] = obj_new(&objs, VIRGL_OBJ_SAMPLER_STATE);
         uint32_t tf = d->texture[i].bgra ? VIRGL_FORMAT_B8G8R8A8_UNORM : VIRGL_FORMAT_R8G8B8A8_UNORM;
         emit_sampler_view(&b, views[i], tex[i].id, tf);
-        emit_sampler_state(&b, samps[i], d->texture[i].linear);
+        emit_sampler_state(&b, samps[i], &d->texture[i]);
     }
     if (d->ntextures) {
         cmd_hdr(&b, VIRGL_CCMD_SET_SAMPLER_VIEWS, 0, 2 + (int)d->ntextures);
@@ -677,6 +757,74 @@ fail:
     if (done) vg_draws++;
     return done;
 }
+
+#ifdef VIRGL_HOST_TEST
+/* Host-only test hooks: exercise the real TGSI translator and sampler-state
+ * encoder without a virtio-gpu transport. */
+bool virgl_test_translate(const uint32_t *words, uint32_t nwords, bool vertex, int vw, int vh,
+                          const float (*constants)[4], int nconstants, char *out_text, int out_cap);
+int virgl_test_wrap(uint32_t d3d_address);
+bool virgl_test_sampler(uint32_t *out, int cap, int *nwords, uint32_t handle, bool linear,
+                        uint32_t address_u, uint32_t address_v, uint32_t border);
+int virgl_test_ntemps(const uint32_t *words, uint32_t nwords, bool vertex, int vw, int vh,
+                      const float (*constants)[4], int nconstants);
+bool virgl_test_translate(const uint32_t *words, uint32_t nwords, bool vertex, int vw, int vh,
+                          const float (*constants)[4], int nconstants, char *out_text, int out_cap) {
+    if (!words || !out_text || out_cap <= 0) return false;
+    out_text[0] = 0;
+    if (nconstants < 0) nconstants = 0;
+    if (nconstants > 256) nconstants = 256;
+    float (*cbuf)[4] = kmalloc(256 * 16);
+    if (!cbuf) return false;
+    memset(cbuf, 0, 256 * 16);
+    if (constants && nconstants) memcpy(cbuf, constants, (size_t)nconstants * 16);
+    char *tmp = kmalloc(16384);
+    if (!tmp) { kfree(cbuf); return false; }
+    str_t t = { tmp, 0, 16384, false };
+    tinfo_t ti;
+    memset(&ti, 0, sizeof ti);
+    bool ok = sm3_to_tgsi(words, nwords, vertex, vw, vh, cbuf, &t, &ti) && ti.ok && !t.bad;
+    if (ok) {
+        int i = 0;
+        for (; tmp[i] && i < out_cap - 1; i++) out_text[i] = tmp[i];
+        out_text[i] = 0;
+    }
+    kfree(tmp); kfree(cbuf);
+    return ok;
+}
+int virgl_test_wrap(uint32_t d3d_address) { return map_pipe_wrap(d3d_address); }
+bool virgl_test_sampler(uint32_t *out, int cap, int *nwords, uint32_t handle, bool linear,
+                        uint32_t address_u, uint32_t address_v, uint32_t border) {
+    if (!out || cap < 10) return false;
+    gpu3d_texture_t t;
+    memset(&t, 0, sizeof t);
+    t.linear = linear; t.address_u = address_u; t.address_v = address_v; t.border = border;
+    vcmd_t b = { out, 0, cap, false };
+    emit_sampler_state(&b, handle, &t);
+    if (b.bad) return false;
+    if (nwords) *nwords = b.n;
+    return true;
+}
+int virgl_test_ntemps(const uint32_t *words, uint32_t nwords, bool vertex, int vw, int vh,
+                      const float (*constants)[4], int nconstants) {
+    if (!words) return -1;
+    if (nconstants < 0) nconstants = 0;
+    if (nconstants > 256) nconstants = 256;
+    float (*cbuf)[4] = kmalloc(256 * 16);
+    if (!cbuf) return -1;
+    memset(cbuf, 0, 256 * 16);
+    if (constants && nconstants) memcpy(cbuf, constants, (size_t)nconstants * 16);
+    char *tmp = kmalloc(16384);
+    if (!tmp) { kfree(cbuf); return -1; }
+    str_t t = { tmp, 0, 16384, false };
+    tinfo_t ti;
+    memset(&ti, 0, sizeof ti);
+    bool ok = sm3_to_tgsi(words, nwords, vertex, vw, vh, cbuf, &t, &ti) && ti.ok && !t.bad;
+    int n = ok ? ti.ntemps : -1;
+    kfree(tmp); kfree(cbuf);
+    return n;
+}
+#endif
 
 const gpu3d_backend_t gpu3d_virgl_backend = {
     "VirtIO GPU virgl 3D", virgl_init, virgl_available, virgl_float_depth, virgl_completed_draws, virgl_draw

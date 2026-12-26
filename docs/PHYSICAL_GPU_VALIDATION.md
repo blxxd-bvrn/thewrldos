@@ -195,3 +195,25 @@ Required evidence before claiming physical validation: machine/GPU PCI ID
 self-test, plus a baseline `nouveau=off` boot proving firmware display and CPU
 fallback remain intact. A timed-out self-test with pinned VRAM is an expected
 fail-closed outcome, not a pass.
+
+## Paravirtual virgl / VirtIO GPU 3D validation status
+
+`gpu3d_virgl.c` is host-tested through a mocked virtio-gpu transport
+(`build64/virgltest`, included in `make check-shaders`). This proves SM3 to
+TGSI translation (flow control, comparisons, `TEX`/`TXL`), sampler-state
+encoding, command construction, row transposition and fail-closed cleanup
+against mocks, not host GPU execution. End-to-end virgl pixels require
+QEMU/another host with `VIRTIO_GPU_F_VIRGL` and a working virglrenderer GL
+context. In this environment QEMU's `virtio-vga-gl` with
+`-display egl-headless,gl=on`, `gtk,gl=on` and `sdl,gl=on` aborts with access
+violations, so the following remain outstanding:
+
+- shader compilation and pixel results on a real virglrenderer host;
+- wrap/mirror/clamp/border sampler rendering, including RGBA border colours and
+  `TEX`/`TXL` sampling;
+- colour/depth readback orientation and precision against a real GL host;
+- performance and broader state coverage (mipmaps, cube/3D textures).
+
+Emulated or mocked results must not be reported as physical GPU validation.
+VMware SVGA3D validation (README) used VMware Workstation's host renderer, not
+a physical guest GPU driver.

@@ -224,7 +224,7 @@ probe succeeded (`gpu3d.c` checks `intelgpu_option_3d()` and calls the backend's
   payloads, ALU/DP3/DP4/MAD lowering, PLN varying prolog, TEX/TEXL sampler SEND
   lowering and payload order, sampler metadata, unsupported flow-control/TEX control
   rejection and capacity/malformed-input failures), and `tools/intelgpu_3dtest.c`:
-  **290 checks** for the 3D state/backend encoder (command headers/lengths, state-base
+  **278 checks** for the 3D state/backend encoder (command headers/lengths, state-base
   addresses, render-target and texture surface/sampler/binding state, 3DSTATE_PS
   sampler counts, blend/depth/viewport/scissor/packet layouts, shader alignment,
   staged draw validation, textured draw upload/state/batch/cache paths, border

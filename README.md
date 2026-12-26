@@ -2074,25 +2074,35 @@ device manager's job is to say what the computer has and which driver runs it.
           transfers and window presentation, not just shader time, and are not comparable
           to QEMU TCG figures or a general physical-GPU performance claim.
       - **VirtIO GPU virgl 3D** (`src/kernel/virtgpu.c`, `src/kernel/gpu3d_virgl.c`): the
-        VirtIO GPU control queue now negotiates `VIRTIO_GPU_F_VIRGL` when the host offers it
+        VirtIO GPU control queue negotiates `VIRTIO_GPU_F_VIRGL` when the host offers it
         and carries `CTX_CREATE`, 3D resource creation/backing, `TRANSFER_TO/FROM_HOST_3D`
         and `SUBMIT_3D`. The backend emits TGSI vertex/fragment shaders from the shader_gpu/
-        WRLD 3D SM3 subset, vertex elements, rasterizer/blend/depth state, sampler views and
-        states, and draws, with row-flipped colour/depth readback. Unsupported SM3 operations
-        or failed commands fall back per draw to the CPU. A host-side mock validated the
-        generated TGSI and virgl command stream; end-to-end pixels still require a host with
-        virglrenderer.
+        WRLD 3D SM3 subset, including structured `IFC`/`ELSE`/`ENDIF` flow control with all
+        six SM3 comparisons and `TEX`/`TXL` texture lookups, plus vertex elements,
+        rasterizer/blend/depth state, sampler views and sampler states (point/linear
+        filtering, wrap/mirror/clamp/border address modes and RGBA float border colours),
+        and draws, with row-flipped colour/depth readback. Unsupported SM3 operations,
+        address modes or failed commands fall back per draw to the CPU without modifying
+        caller buffers. Host-side mock tests (`build64/virgltest`, part of
+        `make check-shaders`) validate the generated TGSI, sampler-state encoding, full
+        command stream and fail-closed cleanup; end-to-end pixels still require a working
+        host virglrenderer and have not been validated here (QEMU `virtio-vga-gl` with the
+        GL display backends listed in [Validation](docs/VALIDATION.md) aborts on this host).
+      - **D3D10/D3D11 GPU borders:** the D3D10/D3D11 GPU draw paths forward sampler
+        wrap/mirror/clamp/border modes and arbitrary float border colours packed to clamped
+        8-bit ARGB for GPU backends; a backend that cannot represent the requested colour
+        rejects the draw and the CPU sampler uses the original float border instead.
       - **Still needed for GPU acceleration:** guest-backed SVGA3D objects and resident/
         batched SVGA3D resources that avoid per-draw transfers, broader virgl shader/state
-        coverage, scissored/sub-viewport GPU draws, broader real-device validation, and native
-        physical GPU drivers. The **Intel Gen9 bring-up driver** now has opt-in
+        coverage (mipmaps, cube/3D textures), scissored/sub-viewport GPU draws, broader
+        real-device validation, and native physical GPU drivers. The **Intel Gen9 bring-up driver** now has opt-in
         display-safe GTT allocation/self-test, an RCS execlist submission/reset probe and
         persistent batch executor, a same-mode WRLD GGTT scanout flip, and a Gen9 EU/SM3
         compiler plus 3D state/backend (with minimal 2D RGBA8/BGRA8 textures, nearest/
         bilinear filtering and SM3 TEX/TEXL) behind `gpu3d_backend_t` in addition
         to the default forcewake probe. The LRC context now initializes the canonical Gen9
         MOCS/L3CC tables and backend init runs a deterministic colour+depth self-test;
-        still ahead: mipmaps/border-colour samplers, hardware validation/performance tuning
+        still ahead: mipmaps, hardware validation/performance tuning
         for the 3D path, full runtime modeset
         (CDCLK/PLL/DDI/transcoder/watermarks/panel power), and physical-hardware
         validation of every stage. AMD has a parallel opt-in GCN1-4 SM3-subset compiler

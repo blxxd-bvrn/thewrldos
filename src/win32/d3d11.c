@@ -1209,7 +1209,8 @@ static bool draw_gpu(pipe_t *P, uint32_t count, const void *idx, int idx32, int3
         if (!v || !v->tex || v->tex == P->rt || v->tex == P->ds || (v->tex->d.format != F_RGBA8 && v->tex->d.format != F_BGRA8)) return false;
         if (sm) {
             if ((sm->d.filter != 0 && sm->d.filter != 0x15) || sm->d.au < 1 || sm->d.au > 4 || sm->d.av < 1 || sm->d.av > 4) return false;
-            for (int c = 0; c < 4; c++) if (!(sm->d.border[c] >= 0 && sm->d.border[c] <= 1)) return false;
+            /* Border colours are packed to 8-bit clamped ARGB below; backends
+             * that cannot represent arbitrary border colours reject the draw. */
         }
     }
     typedef struct { gpu3d_draw_t draw; float vs_const[256][4], ps_const[224][4]; } data_t;
