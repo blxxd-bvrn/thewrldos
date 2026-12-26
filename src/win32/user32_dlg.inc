@@ -1312,10 +1312,49 @@ static BOOL WINAPI GetMonitorInfoA(HANDLE m, void *mi) { RECT32 *r = (RECT32 *)(
 static HANDLE WINAPI MonitorFromPoint(LONG x, LONG y, DWORD f) { return 0x30001; }
 static HANDLE WINAPI MonitorFromRect(const RECT32 *r, DWORD f) { return 0x30001; }
 static BOOL WINAPI MessageBeep2(UINT t) { return 1; }
-static BOOL WINAPI GetUpdateRect(HWND h, RECT32 *r, BOOL erase) { w32win_t *w = W(h); if (r) { r->l = r->t = 0; r->r = w ? w->w : 0; r->b = w ? w->h : 0; } return w && w->need_paint; }
-static int WINAPI GetUpdateRgn(HWND h, HANDLE rgn, BOOL erase) { return 1; }
-static BOOL WINAPI InvalidateRgn(HWND h, HANDLE rgn, BOOL erase) { return InvalidateRect(h, NULL, erase); }
-static BOOL WINAPI ValidateRgn(HWND h, HANDLE rgn) { return ValidateRect(h, NULL); }
+static BOOL WINAPI GetUpdateRect(HWND h, RECT32 *r, BOOL erase) {
+    w32win_t *w = W(h);
+    if (!w) { if (r) memset(r, 0, sizeof *r); return 0; }
+    if (w->full_update || (w->need_paint && !w->update.n)) {
+        if (r) { r->l = r->t = 0; r->r = w->w; r->b = w->h; }
+        if (erase) w->erase = true;
+        return 1;
+    }
+    if (w->update.n) {
+        if (r) { r->l = w->update.l; r->t = w->update.t; r->r = w->update.r; r->b = w->update.b; }
+        if (erase) w->erase = true;
+        return 1;
+    }
+    if (r) memset(r, 0, sizeof *r);
+    return 0;
+}
+static int WINAPI GetUpdateRgn(HWND h, HANDLE rgn, BOOL erase) {
+    w32win_t *w = W(h); rgn_t *g = RGN(rgn);
+    if (!w || !g) return 0;
+    rgn_free_data(g);
+    if (w->full_update || (w->need_paint && !w->update.n)) {
+        rgn_set_rect(g, 0, 0, w->w, w->h);
+        if (erase) w->erase = true;
+    } else if (w->update.n) {
+        if (!rgn_copy(g, &w->update)) return 0;
+        if (erase) w->erase = true;
+    }
+    return rgn_kind(g);
+}
+static BOOL WINAPI InvalidateRgn(HWND h, HANDLE rgn, BOOL erase) {
+    w32win_t *w = W(h); if (!w) return 0;
+    if (!rgn) { win_invalidate_rect(w, NULL, erase); return 1; }
+    rgn_t *g = RGN(rgn); if (!g) return 0;
+    win_invalidate_rgn(w, g, erase);
+    return 1;
+}
+static BOOL WINAPI ValidateRgn(HWND h, HANDLE rgn) {
+    w32win_t *w = W(h); if (!w) return 0;
+    if (!rgn) { win_validate_rect(w, NULL); return 1; }
+    rgn_t *g = RGN(rgn); if (!g) return 0;
+    win_validate_rgn(w, g);
+    return 1;
+}
 static BOOL WINAPI EndDeferWindowPos(HANDLE h) { return 1; }
 static HANDLE WINAPI DeferWindowPos(HANDLE d, HWND h, HWND a, int x, int y, int cx, int cy, UINT f) { SetWindowPos(h, a, x, y, cx, cy, f); return d; }
 static BOOL WINAPI OpenIcon(HWND h) { return ShowWindow(h, 9); }

@@ -18,7 +18,7 @@ static int cur_x = -100, cur_y = -100, cur_kind;
 static void display_damage(void *unused, int x, int y, int w, int h) { (void)unused; video_update(x, y, w, h); }
 
 /* ---------------- canvas ---------------- */
-void canvas_init(canvas_t *c, uint32_t *px, int w, int h) { c->px = px; c->w = w; c->h = h; c->stride = w; c->clip = R(0, 0, w, h); }
+void canvas_init(canvas_t *c, uint32_t *px, int w, int h) { c->px = px; c->w = w; c->h = h; c->stride = w; c->clip = R(0, 0, w, h); c->clip_rgn = NULL; c->clip_rgn_n = 0; }
 /* NULL when memory runs out (the drawing functions ignore a NULL canvas) */
 canvas_t *canvas_new(int w, int h) {
     if (w < 1) w = 1; if (h < 1) h = 1;
@@ -57,8 +57,8 @@ rect_t rect_intersect(rect_t a, rect_t b) {
     if (x1 <= x0 || y1 <= y0) return R(x0, y0, 0, 0);
     return R(x0, y0, x1 - x0, y1 - y0);
 }
-void canvas_set_clip(canvas_t *c, rect_t r) { if (!c) return; c->clip = rect_intersect(r, R(0, 0, c->w, c->h)); }
-void canvas_reset_clip(canvas_t *c) { if (!c) return; c->clip = R(0, 0, c->w, c->h); }
+void canvas_set_clip(canvas_t *c, rect_t r) { if (!c) return; c->clip = rect_intersect(r, R(0, 0, c->w, c->h)); c->clip_rgn = NULL; c->clip_rgn_n = 0; }
+void canvas_reset_clip(canvas_t *c) { if (!c) return; c->clip = R(0, 0, c->w, c->h); c->clip_rgn = NULL; c->clip_rgn_n = 0; }
 rect_t canvas_push_clip(canvas_t *c, rect_t r) { if (!c) return r; rect_t old = c->clip; c->clip = rect_intersect(old, r); return old; }
 
 void gfx_init(void) {
@@ -157,8 +157,15 @@ uint32_t color_adjust(uint32_t c, int sat, int light) {
 }
 
 /* ---------------- primitives ---------------- */
-void gfx_clear(canvas_t *c, uint32_t col) { if (!c) return; for (int y = 0; y < c->h; y++) memset32(c->px + y * c->stride, col, c->w); }
-void put_pixel(canvas_t *c, int x, int y, uint32_t col) { if (!c) return; if (pt_in(c->clip, x, y)) c->px[y * c->stride + x] = col; }
+void gfx_clear(canvas_t *c, uint32_t col) { if (!c) return;
+    if (c->clip_rgn && c->clip_rgn_n > 0) { fill_rect(c, 0, 0, c->w, c->h, col); return; }
+    if (c->clip.x == 0 && c->clip.y == 0 && c->clip.w == c->w && c->clip.h == c->h) {
+        for (int y = 0; y < c->h; y++) memset32(c->px + y * c->stride, col, c->w);
+        return;
+    }
+    fill_rect(c, 0, 0, c->w, c->h, col);
+}
+void put_pixel(canvas_t *c, int x, int y, uint32_t col) { if (!c) return; if (canvas_in_clip(c, x, y)) c->px[y * c->stride + x] = col; }
 uint32_t get_pixel(canvas_t *c, int x, int y) { if (!c) return 0; if (x < 0 || y < 0 || x >= c->w || y >= c->h) return 0; return c->px[y * c->stride + x]; }
 static inline uint32_t blend(uint32_t d, uint32_t s, int a) {
     uint32_t rb = ((s & 0xFF00FF) * a + (d & 0xFF00FF) * (255 - a)) >> 8;
@@ -166,17 +173,31 @@ static inline uint32_t blend(uint32_t d, uint32_t s, int a) {
     return 0xFF000000u | (rb & 0xFF00FF) | (g & 0x00FF00);
 }
 void blend_pixel(canvas_t *c, int x, int y, uint32_t col, int a) { if (!c) return;
-    if (!pt_in(c->clip, x, y) || a <= 0) return;
+    if (!canvas_in_clip(c, x, y) || a <= 0) return;
     uint32_t *p = &c->px[y * c->stride + x];
     *p = a >= 255 ? (col | 0xFF000000u) : blend(*p, col, a);
 }
-void fill_rect(canvas_t *c, int x, int y, int w, int h, uint32_t col) { if (!c) return;
-    rect_t r = rect_intersect(R(x, y, w, h), c->clip);
+static void fill_rect_part(canvas_t *c, rect_t r, uint32_t col) {
     for (int j = 0; j < r.h; j++) memset32(c->px + (r.y + j) * c->stride + r.x, col, r.w);
 }
-void blend_rect(canvas_t *c, int x, int y, int w, int h, uint32_t col, int a) { if (!c) return;
-    rect_t r = rect_intersect(R(x, y, w, h), c->clip);
+static void blend_rect_part(canvas_t *c, rect_t r, uint32_t col, int a) {
     for (int j = 0; j < r.h; j++) { uint32_t *p = c->px + (r.y + j) * c->stride + r.x; for (int i = 0; i < r.w; i++) p[i] = blend(p[i], col, a); }
+}
+void fill_rect(canvas_t *c, int x, int y, int w, int h, uint32_t col) { if (!c) return;
+    rect_t req = R(x, y, w, h);
+    if (!c->clip_rgn || c->clip_rgn_n <= 0) { rect_t r = rect_intersect(req, c->clip); fill_rect_part(c, r, col); return; }
+    for (int i = 0; i < c->clip_rgn_n; i++) {
+        rect_t r = rect_intersect(rect_intersect(req, c->clip_rgn[i]), c->clip);
+        if (r.w > 0 && r.h > 0) fill_rect_part(c, r, col);
+    }
+}
+void blend_rect(canvas_t *c, int x, int y, int w, int h, uint32_t col, int a) { if (!c) return;
+    rect_t req = R(x, y, w, h);
+    if (!c->clip_rgn || c->clip_rgn_n <= 0) { rect_t r = rect_intersect(req, c->clip); blend_rect_part(c, r, col, a); return; }
+    for (int i = 0; i < c->clip_rgn_n; i++) {
+        rect_t r = rect_intersect(rect_intersect(req, c->clip_rgn[i]), c->clip);
+        if (r.w > 0 && r.h > 0) blend_rect_part(c, r, col, a);
+    }
 }
 void hline(canvas_t *c, int x, int y, int w, uint32_t col) { fill_rect(c, x, y, w, 1, col); }
 void vline(canvas_t *c, int x, int y, int h, uint32_t col) { fill_rect(c, x, y, 1, h, col); }
@@ -293,8 +314,7 @@ void bevel_deep(canvas_t *c, int x, int y, int w, int h, bool raised) { if (!c) 
         hline(c, x + 1, y + h - 2, w - 2, T.face); vline(c, x + w - 2, y + 1, h - 2, T.face);
     }
 }
-void blit(canvas_t *dst, int dx, int dy, canvas_t *src, int sx, int sy, int w, int h) { if (!dst || !src) return;
-    rect_t r = rect_intersect(R(dx, dy, w, h), dst->clip);
+static void blit_part(canvas_t *dst, int dx, int dy, canvas_t *src, int sx, int sy, rect_t r) {
     for (int j = 0; j < r.h; j++) {
         int syy = sy + (r.y - dy) + j, sxx = sx + (r.x - dx);
         if (syy < 0 || syy >= src->h) continue;
@@ -303,32 +323,58 @@ void blit(canvas_t *dst, int dx, int dy, canvas_t *src, int sx, int sy, int w, i
         memcpy(dst->px + (r.y + j) * dst->stride + r.x, src->px + syy * src->stride + sxx, n * 4);
     }
 }
-void blit_alpha(canvas_t *dst, int dx, int dy, canvas_t *src, int alpha) { if (!dst || !src) return;
-    if (alpha <= 0) return;
-    if (alpha >= 255) { blit(dst, dx, dy, src, 0, 0, src->w, src->h); return; }
-    rect_t r = rect_intersect(R(dx, dy, src->w, src->h), dst->clip);
+static void blit_alpha_part(canvas_t *dst, int dx, int dy, canvas_t *src, int alpha, rect_t r) {
     for (int j = 0; j < r.h; j++) {
         uint32_t *d = dst->px + (r.y + j) * dst->stride + r.x;
         uint32_t *s = src->px + (r.y - dy + j) * src->stride + (r.x - dx);
         for (int i = 0; i < r.w; i++) d[i] = blend(d[i], s[i], alpha);
     }
 }
+void blit(canvas_t *dst, int dx, int dy, canvas_t *src, int sx, int sy, int w, int h) { if (!dst || !src) return;
+    rect_t req = R(dx, dy, w, h);
+    if (!dst->clip_rgn || dst->clip_rgn_n <= 0) {
+        blit_part(dst, dx, dy, src, sx, sy, rect_intersect(req, dst->clip));
+        return;
+    }
+    for (int i = 0; i < dst->clip_rgn_n; i++) {
+        rect_t r = rect_intersect(rect_intersect(req, dst->clip_rgn[i]), dst->clip);
+        if (r.w > 0 && r.h > 0) blit_part(dst, dx, dy, src, sx, sy, r);
+    }
+}
+void blit_alpha(canvas_t *dst, int dx, int dy, canvas_t *src, int alpha) { if (!dst || !src) return;
+    if (alpha <= 0) return;
+    if (alpha >= 255) { blit(dst, dx, dy, src, 0, 0, src->w, src->h); return; }
+    rect_t req = R(dx, dy, src->w, src->h);
+    if (!dst->clip_rgn || dst->clip_rgn_n <= 0) {
+        blit_alpha_part(dst, dx, dy, src, alpha, rect_intersect(req, dst->clip));
+        return;
+    }
+    for (int i = 0; i < dst->clip_rgn_n; i++) {
+        rect_t r = rect_intersect(rect_intersect(req, dst->clip_rgn[i]), dst->clip);
+        if (r.w > 0 && r.h > 0) blit_alpha_part(dst, dx, dy, src, alpha, r);
+    }
+}
 void flood_fill(canvas_t *c, int x, int y, uint32_t col) { if (!c) return;
     if (x < 0 || y < 0 || x >= c->w || y >= c->h) return;
+    if (!canvas_in_clip(c, x, y)) return;
     uint32_t target = c->px[y * c->stride + x];
     if (target == col) return;
+    int x0 = MAX(0, c->clip.x), y0 = MAX(0, c->clip.y);
+    int x1 = MIN(c->w, c->clip.x + c->clip.w), y1 = MIN(c->h, c->clip.y + c->clip.h);
     int cap = c->w * c->h;
     int *stack = kmalloc(cap * sizeof(int) < 4 * 1024 * 1024 ? cap * sizeof(int) : 4 * 1024 * 1024);
     int max = (cap * sizeof(int) < 4 * 1024 * 1024 ? cap : 1024 * 1024), sp = 0;
     stack[sp++] = y * c->w + x;
     while (sp) {
         int p = stack[--sp], px = p % c->w, py = p / c->w;
-        int l = px; while (l > 0 && c->px[py * c->stride + l - 1] == target) l--;
-        int r = px; while (r < c->w - 1 && c->px[py * c->stride + r + 1] == target) r++;
+        if (!canvas_in_clip(c, px, py)) continue;
+        int l = px; while (l > x0 && c->px[py * c->stride + l - 1] == target) l--;
+        int r = px; while (r < x1 - 1 && c->px[py * c->stride + r + 1] == target) r++;
         for (int i = l; i <= r; i++) {
+            if (!canvas_in_clip(c, i, py)) continue;
             c->px[py * c->stride + i] = col;
-            if (py > 0 && c->px[(py - 1) * c->stride + i] == target && sp < max) stack[sp++] = (py - 1) * c->w + i;
-            if (py < c->h - 1 && c->px[(py + 1) * c->stride + i] == target && sp < max) stack[sp++] = (py + 1) * c->w + i;
+            if (py > y0 && canvas_in_clip(c, i, py - 1) && c->px[(py - 1) * c->stride + i] == target && sp < max) stack[sp++] = (py - 1) * c->w + i;
+            if (py < y1 - 1 && canvas_in_clip(c, i, py + 1) && c->px[(py + 1) * c->stride + i] == target && sp < max) stack[sp++] = (py + 1) * c->w + i;
         }
     }
     kfree(stack);
@@ -883,8 +929,7 @@ static int ttf_draw(canvas_t *c, int font, int x, int y, const char *s, int n, u
         if (!gc) continue;
         int gx = x + g[i].x + gc->xoff;
         int gy = base - g[i].y + gc->yoff;
-        if (gc->w > 0 && gx + gc->w > c->clip.x && gx < c->clip.x + c->clip.w &&
-            gy + gc->h > c->clip.y && gy < c->clip.y + c->clip.h) {
+        if (gc->w > 0 && canvas_clip_hits(c, R(gx, gy, gc->w, gc->h))) {
             for (int j = 0; j < gc->h; j++) {
                 const uint8_t *row = gc->cov + j * gc->w;
                 for (int k = 0; k < gc->w; k++) {
@@ -953,7 +998,7 @@ int draw_text_n(canvas_t *c, int font, int x, int y, const char *s, int n, uint3
         if (g->w) {
             int gx = x + g->xoff, gy = base + g->yoff;
             const uint8_t *bm = f->data + g->off;
-            if (gx + g->w > c->clip.x && gx < c->clip.x + c->clip.w && gy + g->h > c->clip.y && gy < c->clip.y + c->clip.h) {
+            if (canvas_clip_hits(c, R(gx, gy, g->w, g->h))) {
                 for (int j = 0; j < g->h; j++)
                     for (int k = 0; k < g->w; k++) {
                         int a = bm[j * g->w + k];
@@ -1498,6 +1543,7 @@ void draw_globe(canvas_t *c, int x, int y, int size, int rot) { if (!c) return;
         for (int i = 0; i < S; i++) {
             int px = x + i;
             if (px < c->clip.x || px >= c->clip.x + c->clip.w) continue;
+            if (c->clip_rgn && c->clip_rgn_n > 0 && !canvas_in_clip(c, px, py)) continue;
             uint32_t e = g->lut[j * S + i], ov = g->ov[j * S + i];
             uint32_t *d = &c->px[py * c->stride + px];
             int a = (e >> 25) * 2 + ((e >> 25) >> 6);
@@ -1577,7 +1623,8 @@ void blur_rect(canvas_t *c, int x, int y, int w, int h, int rad) { if (!c) retur
         uint32_t r = 0, g = 0, b = 0;
         for (int k = y0 - rad; k <= y0 + rad; k++) { int kk = CLAMP(k, ey0, ey1 - 1) - ey0; uint32_t p = tmp[kk * w + xx]; r += C_R(p); g += C_G(p); b += C_B(p); }
         for (int yy = y0; yy < y1; yy++) {
-            c->px[yy * c->stride + x0 + xx] = RGB((r * avg_mul) >> 20, (g * avg_mul) >> 20, (b * avg_mul) >> 20);
+            if (!c->clip_rgn || c->clip_rgn_n <= 0 || canvas_in_clip(c, x0 + xx, yy))
+                c->px[yy * c->stride + x0 + xx] = RGB((r * avg_mul) >> 20, (g * avg_mul) >> 20, (b * avg_mul) >> 20);
             uint32_t pa = tmp[(CLAMP(yy - rad, ey0, ey1 - 1) - ey0) * w + xx], pb = tmp[(CLAMP(yy + rad + 1, ey0, ey1 - 1) - ey0) * w + xx];
             r += C_R(pb) - C_R(pa); g += C_G(pb) - C_G(pa); b += C_B(pb) - C_B(pa);
         }

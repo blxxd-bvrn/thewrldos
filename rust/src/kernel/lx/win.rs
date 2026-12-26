@@ -16,7 +16,7 @@ use core::ptr::{self, null_mut};
 
 /// canvas_t
 #[repr(C)]
-pub struct Canvas { px: *mut u32, w: c_int, h: c_int, stride: c_int, clip: [c_int; 4] }
+pub struct Canvas { px: *mut u32, w: c_int, h: c_int, stride: c_int, clip: [c_int; 4], clip_rgn: *const [c_int; 4], clip_rgn_n: c_int }
 /// key_event_t
 #[repr(C)]
 pub struct KeyEvent { key: c_int, ch: c_char, pressed: CBool, mods: c_int }

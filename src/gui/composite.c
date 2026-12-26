@@ -21,6 +21,7 @@ void blit_scaled_bilinear(canvas_t *dst, rect_t r, canvas_t *src, int alpha) {
         const uint32_t *s1 = src->px + (size_t)sy1 * src->stride;
         uint32_t *d = dst->px + y * dst->stride;
         for (int x = x0; x < x1; x++) {
+            if (dst->clip_rgn && dst->clip_rgn_n > 0 && !canvas_in_clip(dst, x, y)) continue;
             float sx = (float)(x - r.x) * sxscale;
             int sx0 = (int)sx; if (sx0 < 0) sx0 = 0; if (sx0 > src->w - 1) sx0 = src->w - 1;
             int sx1 = sx0 + 1; if (sx1 > src->w - 1) sx1 = src->w - 1;
@@ -57,6 +58,7 @@ void blit_scaled_alpha(canvas_t *dst, rect_t r, canvas_t *src, int alpha) {
         uint32_t *d = dst->px + y * dst->stride;
         int sx = sx0, error = error0;
         for (int x = x0; x < x1; x++) {
+            if (dst->clip_rgn && dst->clip_rgn_n > 0 && !canvas_in_clip(dst, x, y)) continue;
             uint32_t col = s[sx];
             sx += step; error += rem;
             if (error >= r.w) { sx++; error -= r.w; }

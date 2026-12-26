@@ -21,7 +21,7 @@ use core::ptr::null_mut;
 
 /// canvas_t (src/include/gfx.h)
 #[repr(C)]
-pub struct Canvas { px: *mut u32, w: c_int, h: c_int, stride: c_int, clip: Rect }
+pub struct Canvas { px: *mut u32, w: c_int, h: c_int, stride: c_int, clip: Rect, clip_rgn: *const Rect, clip_rgn_n: c_int }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Rect { x: c_int, y: c_int, w: c_int, h: c_int }

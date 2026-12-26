@@ -24,6 +24,192 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_MOVE = 3, WM_SIZE = 5, WM_ACTIVATE = 6,
 #define DCMAGIC 0x48444321
 #define OBJMAGIC 0x4F424A21
 
+/* ---------------- regions: canonical lists of disjoint rectangles ----------------
+ * A region can contain any number of disjoint rectangles. Coordinates are pixels in the
+ * owning canvas / client. Result regions are normalized as horizontal bands with merged
+ * x intervals, so arbitrary unions, intersections, differences and clips are exact for
+ * rectangular regions (including ellipses approximated as rectangles) without losing
+ * multiple areas to a single bounding box. */
+typedef struct rgn {
+    rect_t *rects;
+    int n, cap;
+    int l, t, r, b;                 /* bounding box, empty when n == 0 */
+    bool complex;                   /* a non-rectangular shape was requested */
+} rgn_t;
+typedef struct { int l, r; } xint_t;
+static void rgn_free_data(rgn_t *g) { if (!g) return; if (g->rects) kfree(g->rects); memset(g, 0, sizeof *g); }
+static void rgn_recalc(rgn_t *g) {
+    if (!g->n) { g->l = g->t = g->r = g->b = 0; return; }
+    int l = g->rects[0].x, t = g->rects[0].y, r = l + g->rects[0].w, b = t + g->rects[0].h;
+    for (int i = 1; i < g->n; i++) { rect_t q = g->rects[i]; l = MIN(l, q.x); t = MIN(t, q.y); r = MAX(r, q.x + q.w); b = MAX(b, q.y + q.h); }
+    g->l = l; g->t = t; g->r = r; g->b = b;
+}
+static int rgn_kind(const rgn_t *g) { return !g || !g->n ? 1 : (g->n == 1 && !g->complex ? 2 : 3); }
+static void rgn_clear(rgn_t *g) { if (g) { rgn_free_data(g); } }
+static bool rgn_reserve(rgn_t *g, int extra) {
+    if (g->n + extra <= g->cap) return true;
+    int nc = g->cap ? g->cap * 2 : 8;
+    while (nc < g->n + extra) nc *= 2;
+    rect_t *p = krealloc(g->rects, (size_t)nc * sizeof(rect_t));
+    if (!p) return false;
+    g->rects = p; g->cap = nc;
+    return true;
+}
+static bool rgn_push(rgn_t *g, int x, int y, int w, int h, bool merge) {
+    if (w <= 0 || h <= 0) return true;
+    if (merge && g->n) {
+        rect_t *last = &g->rects[g->n - 1];
+        if (last->x == x && last->w == w && last->y + last->h == y) { last->h += h; return true; }
+    }
+    if (!rgn_reserve(g, 1)) return false;
+    g->rects[g->n++] = R(x, y, w, h);
+    return true;
+}
+static void rgn_set_rect(rgn_t *g, int l, int t, int r, int b) {
+    rgn_free_data(g);
+    if (r < l) { int q = l; l = r; r = q; }
+    if (b < t) { int q = t; t = b; b = q; }
+    if (r <= l || b <= t) return;
+    if (!rgn_reserve(g, 1)) return;
+    g->rects[0] = R(l, t, r - l, b - t); g->n = 1;
+    g->l = l; g->t = t; g->r = r; g->b = b;
+}
+static bool rgn_copy(rgn_t *dst, const rgn_t *src) {
+    if (dst == src) return true;
+    rgn_free_data(dst);
+    if (!src || !src->n) return true;
+    dst->rects = kmalloc((size_t)src->n * sizeof(rect_t));
+    if (!dst->rects) return false;
+    memcpy(dst->rects, src->rects, (size_t)src->n * sizeof(rect_t));
+    dst->n = src->n; dst->cap = src->n; dst->l = src->l; dst->t = src->t; dst->r = src->r; dst->b = src->b; dst->complex = src->complex;
+    return true;
+}
+static void rgn_move(rgn_t *dst, rgn_t *src) { if (!dst || !src) return; kfree(dst->rects); *dst = *src; memset(src, 0, sizeof *src); }
+static void sort_ints(int *a, int n) {
+    for (int i = 1; i < n; i++) { int v = a[i], j = i - 1; while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j--; } a[j + 1] = v; }
+}
+static int rgn_intervals(xint_t *out, int max, const rgn_t *g, int y0, int y1) {
+    int n = 0;
+    for (int i = 0; g && i < g->n && n < max; i++) {
+        rect_t q = g->rects[i];
+        if (q.y <= y0 && q.y + q.h >= y1) { out[n].l = q.x; out[n].r = q.x + q.w; n++; }
+    }
+    for (int i = 1; i < n; i++) { xint_t v = out[i]; int j = i - 1; while (j >= 0 && out[j].l > v.l) { out[j + 1] = out[j]; j--; } out[j + 1] = v; }
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (m && out[i].l <= out[m - 1].r) { if (out[i].r > out[m - 1].r) out[m - 1].r = out[i].r; }
+        else out[m++] = out[i];
+    }
+    return m;
+}
+static bool interval_has(const xint_t *v, int n, int x) { for (int i = 0; i < n; i++) if (x >= v[i].l && x < v[i].r) return true; return false; }
+static bool rgn_combine(rgn_t *dst, const rgn_t *a, const rgn_t *b, int mode) {
+    if (!dst || mode < 1 || mode > 5) return false;
+    rgn_t out; memset(&out, 0, sizeof out);
+    if (mode == 5) {                                              /* RGN_COPY */
+        if (!rgn_copy(&out, a)) return false;
+        rgn_move(dst, &out); return true;
+    }
+    int na = a ? a->n : 0, nb = b ? b->n : 0;
+    if (!na && !nb) { rgn_move(dst, &out); return true; }
+    if (mode == 1) { if (!na || !nb) { rgn_move(dst, &out); return true; } }                  /* AND */
+    else if (mode == 2) { if (!na) { if (!rgn_copy(&out, b)) return false; rgn_move(dst, &out); return true; }
+                          if (!nb) { if (!rgn_copy(&out, a)) return false; rgn_move(dst, &out); return true; } }
+    else if (mode == 4) { if (!na) { rgn_move(dst, &out); return true; }                        /* DIFF */
+                          if (!nb) { if (!rgn_copy(&out, a)) return false; rgn_move(dst, &out); return true; } }
+    else if (mode == 3) { if (!na) { if (!rgn_copy(&out, b)) return false; rgn_move(dst, &out); return true; }
+                          if (!nb) { if (!rgn_copy(&out, a)) return false; rgn_move(dst, &out); return true; } }
+    int ycap = 2 * (na + nb) + 2;
+    int *ys = kmalloc((size_t)ycap * sizeof(int));
+    xint_t *xa = kmalloc((size_t)(na + 2) * sizeof(xint_t));
+    xint_t *xb = kmalloc((size_t)(nb + 2) * sizeof(xint_t));
+    xint_t *ox = kmalloc((size_t)(2 * (na + nb) + 4) * sizeof(xint_t));
+    int *xs = kmalloc((size_t)ycap * 2 * sizeof(int));
+    bool ok = ys && xa && xb && ox && xs;
+    int ny = 0;
+    if (ok) {
+        for (int i = 0; i < na; i++) { ys[ny++] = a->rects[i].y; ys[ny++] = a->rects[i].y + a->rects[i].h; }
+        for (int i = 0; i < nb; i++) { ys[ny++] = b->rects[i].y; ys[ny++] = b->rects[i].y + b->rects[i].h; }
+        sort_ints(ys, ny);
+        int u = 0; for (int i = 0; i < ny; i++) if (!u || ys[i] != ys[u - 1]) ys[u++] = ys[i]; ny = u;
+        int xcap = 2 * (na + nb) + 4;
+        for (int k = 0; k + 1 < ny && ok; k++) {
+            int y0 = ys[k], y1 = ys[k + 1]; if (y1 <= y0) continue;
+            int ca = rgn_intervals(xa, na + 2, a, y0, y1);
+            int cb = rgn_intervals(xb, nb + 2, b, y0, y1);
+            int nx = 0;
+            for (int i = 0; i < ca && nx < xcap; i++) { xs[nx++] = xa[i].l; xs[nx++] = xa[i].r; }
+            for (int i = 0; i < cb && nx < xcap; i++) { xs[nx++] = xb[i].l; xs[nx++] = xb[i].r; }
+            sort_ints(xs, nx);
+            int ux = 0; for (int i = 0; i < nx; i++) if (!ux || xs[i] != xs[ux - 1]) xs[ux++] = xs[i]; nx = ux;
+            int no = 0;
+            for (int m = 0; m + 1 < nx; m++) {
+                int x0 = xs[m], x1 = xs[m + 1]; if (x1 <= x0) continue;
+                bool ina = interval_has(xa, ca, x0), inb = interval_has(xb, cb, x0);
+                bool keep = mode == 1 ? (ina && inb) : mode == 2 ? (ina || inb) : mode == 4 ? (ina && !inb) : (ina != inb);
+                if (!keep) continue;
+                if (no && ox[no - 1].r == x0) ox[no - 1].r = x1;
+                else if (no < xcap) { ox[no].l = x0; ox[no].r = x1; no++; }
+            }
+            for (int i = 0; i < no && ok; i++) if (!rgn_push(&out, ox[i].l, y0, ox[i].r - ox[i].l, y1 - y0, true)) ok = false;
+        }
+    }
+    if (ys) kfree(ys); if (xa) kfree(xa); if (xb) kfree(xb); if (ox) kfree(ox); if (xs) kfree(xs);
+    if (!ok) { rgn_free_data(&out); return false; }
+    out.complex = out.n > 1 || (out.n > 0 && ((a && a->complex) || (b && b->complex)));
+    rgn_recalc(&out);
+    rgn_move(dst, &out);
+    return true;
+}
+static bool rgn_add_rect(rgn_t *g, int l, int t, int r, int b) {
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    if (r <= l || b <= t) return true;
+    rect_t one = R(l, t, r - l, b - t); rgn_t tmp = { &one, 1, 1, l, t, r, b, false };
+    return rgn_combine(g, g, &tmp, 2);
+}
+static bool rgn_sub_rect(rgn_t *g, int l, int t, int r, int b) {
+    if (!g || !g->n) return true;
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    if (r <= l || b <= t) return true;
+    if (r <= g->l || l >= g->r || b <= g->t || t >= g->b) return true;
+    rect_t one = R(l, t, r - l, b - t); rgn_t tmp = { &one, 1, 1, l, t, r, b, false };
+    return rgn_combine(g, g, &tmp, 4);
+}
+static bool rgn_intersect_rect(rgn_t *g, int l, int t, int r, int b) {
+    if (!g || !g->n) return true;
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    if (r <= l || b <= t) { rgn_free_data(g); return true; }
+    rect_t one = R(l, t, r - l, b - t); rgn_t tmp = { &one, 1, 1, l, t, r, b, false };
+    return rgn_combine(g, g, &tmp, 1);
+}
+static bool rgn_offset(rgn_t *g, int dx, int dy) {
+    if (!g) return true;
+    for (int i = 0; i < g->n; i++) { g->rects[i].x += dx; g->rects[i].y += dy; }
+    g->l += dx; g->r += dx; g->t += dy; g->b += dy;
+    return true;
+}
+static bool rgn_point_in(const rgn_t *g, int x, int y) {
+    if (!g || x < g->l || x >= g->r || y < g->t || y >= g->b) return false;
+    for (int i = 0; i < g->n; i++) if (pt_in(g->rects[i], x, y)) return true;
+    return false;
+}
+static bool rgn_rect_hits(const rgn_t *g, int l, int t, int r, int b) {
+    if (!g || !g->n || r <= l || b <= t) return false;
+    rect_t q = R(l, t, r - l, b - t);
+    for (int i = 0; i < g->n; i++) { rect_t z = rect_intersect(q, g->rects[i]); if (z.w > 0 && z.h > 0) return true; }
+    return false;
+}
+static bool rgn_equal(const rgn_t *a, const rgn_t *b) {
+    if (!a || !b) return a == b;
+    if (a->n != b->n) return false;
+    for (int i = 0; i < a->n; i++) {
+        rect_t x = a->rects[i], y = b->rects[i];
+        if (x.x != y.x || x.y != y.y || x.w != y.w || x.h != y.h) return false;
+    }
+    return true;
+}
+static rgn_t *RGN(HGDIOBJ h);
+
 enum { CTL_NONE, CTL_BUTTON, CTL_STATIC, CTL_EDIT, CTL_LISTBOX, CTL_COMBO, CTL_TREE, CTL_SCROLLBAR,
        CTL_TOOLBAR = 20, CTL_STATUS, CTL_REBAR, CTL_PROGRESS, CTL_TRACKBAR, CTL_UPDOWN, CTL_TAB, CTL_LISTVIEW, CTL_HEADER, CTL_QUIET, CTL_TOOLTIP };   /* comctl.inc */
 typedef struct w32cls { char name[64]; void *proc; uintptr_t brush; uint32_t style; w32_proc_t *owner; struct w32cls *next; int wnd_extra; bool unicode;
@@ -41,6 +227,9 @@ typedef struct w32win {
     uint32_t style, exstyle; uintptr_t id, userdata;
     void *wndproc;
     bool need_paint, erase, visible, enabled, destroyed;
+    bool full_update;               /* the whole client is invalid (update may be empty) */
+    rgn_t update;                   /* pending WM_PAINT region, in client coordinates */
+    rgn_t wregion;                  /* SetWindowRgn shape, in window coordinates */
     bool pressed, hot, checked;
     int caret;
     uintptr_t font;
@@ -75,6 +264,7 @@ static void key_set(int vk, bool down) {
 }
 static uint8_t key_char[256];                /* vk -> the character of its last key press */
 static w32win_t *focus_win;
+static void win_invalidate_full(w32win_t *w, BOOL erase);
 
 static w32win_t *W(uintptr_t h) { w32win_t *w = (w32win_t *)h; if (!h || h < 0x100000 || h & 3) return NULL; for (w32win_t *x = all_wins; x; x = x->all_next) if (x == w) return w->destroyed ? NULL : w; return NULL; }
 static w32win_t *top_of(w32win_t *w) { while (w && w->parent) w = w->parent; return w; }
@@ -92,10 +282,13 @@ typedef struct { uint32_t magic; int type; uint32_t color; int width, style; boo
 static gdiobj_t stock[20];
 typedef struct {
     uint32_t magic; w32win_t *win; canvas_t *surf; int ox, oy; rect_t clip;
+    rgn_t clip_rgn;                 /* exact clip (surface coords); clip_rgn.n == 0 means clip rect */
+    const rect_t *saved_rgn[8]; int saved_rgn_n[8]; int clip_depth;
     gdiobj_t *pen, *brush, *font, *bitmap;
     uint32_t text, bk; int bkmode; int cx, cy; bool memdc; uint32_t align;
 } dc_t;
 static gdiobj_t default_bitmap;
+static void dcx_forget(dc_t *d);
 static gdiobj_t *OBJ(uintptr_t h) {
     if (h >= 1 && h <= 31) { /* system colour brush (COLOR_x + 1) */
         static gdiobj_t sys[32];
@@ -152,7 +345,7 @@ static HGDIOBJ WINAPI SelectObject(HDC h, HGDIOBJ obj) {
     case OBJ_PEN: old = d->pen; d->pen = o; break;
     case OBJ_BRUSH: old = d->brush; d->brush = o; break;
     case OBJ_FONT: old = d->font; d->font = o; break;
-    case OBJ_BITMAP: old = d->bitmap; d->bitmap = o; if (d->memdc && o->bmp) { d->surf = o->bmp; d->clip = R(0, 0, o->bmp->w, o->bmp->h); } break;
+    case OBJ_BITMAP: old = d->bitmap; d->bitmap = o; if (d->memdc && o->bmp) { d->surf = o->bmp; rgn_free_data(&d->clip_rgn); d->clip = R(0, 0, o->bmp->w, o->bmp->h); } break;
     }
     return (HGDIOBJ)old;
 }
@@ -163,6 +356,25 @@ static int WINAPI GetObjectA(HGDIOBJ h, int n, void *out) {
 }
 
 /* ---------------- DCs ---------------- */
+static void win_region_to_surface(w32win_t *w, int ox, int oy, rgn_t *out) {
+    memset(out, 0, sizeof *out);
+    if (!w || !w->wregion.n) return;
+    int fx = 0, fy = 0;
+    if (!w->parent && w->top) { rect_t cr = wm_client_rect(w->top); fx = cr.x - w->top->x; fy = cr.y - w->top->y; }
+    for (int i = 0; i < w->wregion.n; i++) {
+        rect_t q = w->wregion.rects[i];
+        int l = ox + q.x - fx, t = oy + q.y - fy;
+        rgn_add_rect(out, l, t, l + q.w, t + q.h);
+    }
+}
+static void win_dc_clip_to_region(w32win_t *w, dc_t *d) {
+    if (!w || !d || !w->wregion.n) return;
+    rgn_t wr; win_region_to_surface(w, d->ox, d->oy, &wr);
+    rgn_intersect_rect(&wr, d->clip.x, d->clip.y, d->clip.x + d->clip.w, d->clip.y + d->clip.h);
+    rgn_free_data(&d->clip_rgn);
+    if (wr.n) { d->clip_rgn = wr; d->clip = R(wr.l, wr.t, wr.r - wr.l, wr.b - wr.t); }
+    else { rgn_free_data(&wr); d->clip = R(0, 0, 0, 0); }
+}
 static dc_t *newdc(w32win_t *w) {
     dc_t *d = w32_alloc(P, sizeof(dc_t)); memset(d, 0, sizeof *d);
     d->magic = DCMAGIC; d->win = w;
@@ -173,6 +385,7 @@ static dc_t *newdc(w32win_t *w) {
             d->surf = t->top->surf;
             abs_origin(w, &d->ox, &d->oy);
             d->clip = w->parent ? R(d->ox, d->oy, w->w, w->h) : R(0, 0, d->surf->w, d->surf->h);
+            win_dc_clip_to_region(w, d);
         }
     }
     return d;
@@ -180,9 +393,9 @@ static dc_t *newdc(w32win_t *w) {
 static HDC WINAPI GetDC(HWND h) { w32win_t *w = W(h); if (h && !w) return 0; if (!w) { dc_t *d = newdc(NULL); d->surf = &screen; d->clip = R(0, 0, SCREEN_W, SCREEN_H); return (HDC)d; } return (HDC)newdc(w); }
 static HDC WINAPI GetWindowDC(HWND h) { return GetDC(h); }
 static HWND WINAPI WindowFromDC(HDC hdc) { dc_t *d = DC(hdc); return d && d->win ? (HWND)d->win : 0; }
-static int WINAPI ReleaseDC(HWND h, HDC hdc) { dc_t *d = DC(hdc); if (!d) return 0; d->magic = 0; w32_free(P, d); wm_need_redraw = true; return 1; }
+static int WINAPI ReleaseDC(HWND h, HDC hdc) { dc_t *d = DC(hdc); if (!d) return 0; dcx_forget(d); rgn_free_data(&d->clip_rgn); d->magic = 0; w32_free(P, d); wm_need_redraw = true; return 1; }
 static HDC WINAPI CreateCompatibleDC(HDC h) { dc_t *d = newdc(NULL); d->memdc = true; static canvas_t one; static uint32_t px; canvas_init(&one, &px, 1, 1); d->surf = &one; d->clip = R(0, 0, 1, 1); return (HDC)d; }
-static BOOL WINAPI DeleteDC(HDC h) { dc_t *d = DC(h); if (!d) return 0; d->magic = 0; w32_free(P, d); return 1; }
+static BOOL WINAPI DeleteDC(HDC h) { dc_t *d = DC(h); if (!d) return 0; dcx_forget(d); rgn_free_data(&d->clip_rgn); d->magic = 0; w32_free(P, d); return 1; }
 static HGDIOBJ WINAPI CreateCompatibleBitmap(HDC h, int w, int ht) {
     gdiobj_t *o = newobj(OBJ_BITMAP);
     o->bmp = canvas_new(MAX(1, w), MAX(1, ht));
@@ -197,8 +410,20 @@ static HGDIOBJ WINAPI CreateBitmap(int w, int h, UINT planes, UINT bpp, const vo
 }
 static void dib_in(gdiobj_t *o);   /* user32_more.inc: a DIB section's bits to its canvas, and back */
 static void dib_out(gdiobj_t *o);
-static void dc_begin(dc_t *d, rect_t *save) { if (d->bitmap && d->bitmap->dib && d->memdc) dib_in(d->bitmap); *save = d->surf->clip; d->surf->clip = rect_intersect(R(0, 0, d->surf->w, d->surf->h), d->clip); }
-static void dc_end(dc_t *d, rect_t save) { d->surf->clip = save; if (d->bitmap && d->bitmap->dib && d->memdc) dib_out(d->bitmap); if (!d->memdc) wm_need_redraw = true; }
+static void dc_begin(dc_t *d, rect_t *save) {
+    if (d->bitmap && d->bitmap->dib && d->memdc) dib_in(d->bitmap);
+    *save = d->surf->clip;
+    if (d->clip_depth < 8) { d->saved_rgn[d->clip_depth] = d->surf->clip_rgn; d->saved_rgn_n[d->clip_depth] = d->surf->clip_rgn_n; d->clip_depth++; }
+    d->surf->clip = rect_intersect(R(0, 0, d->surf->w, d->surf->h), d->clip);
+    d->surf->clip_rgn = d->clip_rgn.n ? d->clip_rgn.rects : NULL;
+    d->surf->clip_rgn_n = d->clip_rgn.n;
+}
+static void dc_end(dc_t *d, rect_t save) {
+    d->surf->clip = save;
+    if (d->clip_depth > 0) { int i = --d->clip_depth; d->surf->clip_rgn = d->saved_rgn[i]; d->surf->clip_rgn_n = d->saved_rgn_n[i]; }
+    if (d->bitmap && d->bitmap->dib && d->memdc) dib_out(d->bitmap);
+    if (!d->memdc) wm_need_redraw = true;
+}
 static void dc_src(dc_t *s) { if (s && s->memdc && s->bitmap && s->bitmap->dib) dib_in(s->bitmap); }
 static int WINAPI SetBkMode(HDC h, int m) { dc_t *d = DC(h); if (!d) return 0; int o = d->bkmode; d->bkmode = m; return o; }
 static COLORREF WINAPI SetBkColor(HDC h, COLORREF c) { dc_t *d = DC(h); if (!d) return 0; d->bk = cref(c); return 0; }
@@ -338,7 +563,10 @@ static BOOL WINAPI StretchBlt(HDC dst, int x, int y, int w, int h, HDC src, int 
         if (syy < 0 || syy >= sc->h) continue;
         const uint32_t *srow = sc->px + (size_t)syy * sc->stride;
         uint32_t *drow = dc->px + (size_t)py * dc->stride;
-        for (int px = x0; px < x1; px++) { int sxx = map[px - x0]; if ((unsigned)sxx < (unsigned)sc->w) drow[px] = srow[sxx]; }
+        for (int px = x0; px < x1; px++) {
+            if (dc->clip_rgn && dc->clip_rgn_n > 0 && !canvas_in_clip(dc, px, py)) continue;
+            int sxx = map[px - x0]; if ((unsigned)sxx < (unsigned)sc->w) drow[px] = srow[sxx];
+        }
     }
     kfree(map);
     dc_end(d, sv);
@@ -457,7 +685,7 @@ static void draw_control(w32win_t *c) {
 static void draw_children(w32win_t *w) {
     for (w32win_t *c = w->child; c; c = c->next) {
         if (!c->visible || c->destroyed) continue;
-        if (c->ctl) draw_control(c); else c->need_paint = true;
+        if (c->ctl) draw_control(c); else win_invalidate_full(c, false);
         draw_children(c);
     }
 }
@@ -465,7 +693,7 @@ void w32_theme_changed(void) {
     /* Repaint on each application's own message loop; do not call PE window
      * procedures on the shell's stack. Explicit GDI drawing colours stay put. */
     for (w32win_t *w = all_wins; w; w = w->all_next)
-        if (!w->destroyed && !w->parent) { w->need_paint = true; w->erase = true; }
+        if (!w->destroyed && !w->parent) win_invalidate_full(w, true);
 }
 static LRESULT WINAPI ctl_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 static bool ctl_mouse_ext(w32win_t *c, window_t *win, int type, int lx, int ly, int btn);
@@ -635,11 +863,63 @@ static void wm_key_cb(window_t *win, key_event_t *e) {
         w32_post(f->proc, (uintptr_t)f, e->pressed ? WM_KEYDOWN : WM_KEYUP, vk, lp);
     }
 }
+static void win_update_clear(w32win_t *w) { if (w) { rgn_free_data(&w->update); w->full_update = false; } }
+static void win_invalidate_full(w32win_t *w, BOOL erase) {
+    if (!w || w->destroyed) return;
+    if (w->ctl) { draw_control(w); return; }
+    rgn_free_data(&w->update);
+    w->full_update = true;
+    w->need_paint = true;
+    if (erase) w->erase = true;
+}
+static void win_invalidate_rect(w32win_t *w, const RECT32 *r, BOOL erase) {
+    if (!w || w->destroyed) return;
+    if (w->ctl) { draw_control(w); return; }
+    if (!r) { win_invalidate_full(w, erase); return; }
+    if (w->full_update) { if (erase) w->erase = true; return; }
+    int l = MAX(r->l, 0), t = MAX(r->t, 0), rgt = MIN(r->r, w->w), b = MIN(r->b, w->h);
+    if (rgt <= l || b <= t) return;
+    if (!rgn_add_rect(&w->update, l, t, rgt, b)) {
+        win_invalidate_full(w, erase);
+        return;
+    }
+    w->need_paint = w->update.n > 0;
+    if (erase) w->erase = true;
+}
+static void win_invalidate_rgn(w32win_t *w, const rgn_t *g, BOOL erase) {
+    if (!w || w->destroyed) return;
+    if (w->ctl) { draw_control(w); return; }
+    if (!g) { win_invalidate_full(w, erase); return; }
+    if (!g->n) return;
+    if (w->full_update) { if (erase) w->erase = true; return; }
+    for (int i = 0; i < g->n; i++) {
+        rect_t q = g->rects[i];
+        RECT32 rr = { q.x, q.y, q.x + q.w, q.y + q.h };
+        win_invalidate_rect(w, &rr, erase);
+    }
+}
+static void win_validate_rect(w32win_t *w, const RECT32 *r) {
+    if (!w) return;
+    if (!r) { w->full_update = false; rgn_free_data(&w->update); w->need_paint = false; w->erase = false; return; }
+    if (w->full_update) { w->full_update = false; rgn_set_rect(&w->update, 0, 0, w->w, w->h); }
+    rgn_sub_rect(&w->update, r->l, r->t, r->r, r->b);
+    w->need_paint = w->update.n > 0;
+    if (!w->need_paint) w->erase = false;
+}
+static void win_validate_rgn(w32win_t *w, const rgn_t *g) {
+    if (!w) return;
+    if (!g) { w->full_update = false; rgn_free_data(&w->update); w->need_paint = false; w->erase = false; return; }
+    if (!g->n) return;
+    if (w->full_update) { w->full_update = false; rgn_set_rect(&w->update, 0, 0, w->w, w->h); }
+    for (int i = 0; i < g->n; i++) { rect_t q = g->rects[i]; rgn_sub_rect(&w->update, q.x, q.y, q.x + q.w, q.y + q.h); }
+    w->need_paint = w->update.n > 0;
+    if (!w->need_paint) w->erase = false;
+}
 static bool wm_close_cb(window_t *win) { w32win_t *t = win->w32; if (!t) return true; w32_post(t->proc, (uintptr_t)t, WM_CLOSE, 0, 0); return false; }
 static void wm_resized_cb(window_t *win) {
     w32win_t *t = win->w32; if (!t) return;
     t->w = win->surf->w; t->h = win->surf->h;
-    t->need_paint = true; t->erase = true;
+    win_invalidate_full(t, true);
     w32_post(t->proc, (uintptr_t)t, WM_SIZE, 0, (t->w & 0xFFFF) | (t->h << 16));
 }
 static void wm_destroy_cb(window_t *win) { w32win_t *t = win->w32; if (t && W((uintptr_t)t)) t->top = NULL; }
@@ -743,7 +1023,7 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
         gfx_clear(tw->surf, T.window_bg);
         win->top = tw; win->w = tw->surf->w; win->h = tw->surf->h;
         win->visible = (style & WS_VISIBLE) != 0;
-        win->need_paint = true; win->erase = true;
+        win_invalidate_full(win, true);
         if (!menu && cls && (cls->menu_id || cls->menu_name[0])) {      /* the class's menu */
             extern HANDLE WINAPI w32_load_menu(HINSTANCE, uintptr_t);
             menu = w32_load_menu(cls->inst, cls->menu_id ? cls->menu_id : (uintptr_t)cls->menu_name);
@@ -759,7 +1039,7 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
     if (win->parent || (style & WS_VISIBLE)) { win->sent_size = true; send(win, WM_SIZE, 0, (win->w & 0xFFFF) | (win->h << 16)); }
     if (ctl >= CTL_TOOLBAR) cc_created(win);
     if (win->parent && win->ctl) draw_control(win);
-    else if (win->parent) win->need_paint = true;
+    else if (win->parent) win_invalidate_full(win, false);
     return (HWND)win;
 }
 static void destroy_rec(w32win_t *w) {
@@ -767,6 +1047,8 @@ static void destroy_rec(w32win_t *w) {
     send(w, WM_DESTROY, 0, 0);
     for (w32win_t *c = w->child; c; c = c->next) destroy_rec(c);
     send(w, WM_NCDESTROY, 0, 0);
+    rgn_free_data(&w->update);
+    rgn_free_data(&w->wregion);
     w->destroyed = true;
     if (focus_win == w) focus_win = NULL;
     if (hot_ctl == w) hot_ctl = NULL;
@@ -778,7 +1060,7 @@ BOOL WINAPI DestroyWindow(HWND h) {
     destroy_rec(w);
     if (w->parent) {
         for (w32win_t **pp = &w->parent->child; *pp; pp = &(*pp)->next) if (*pp == w) { *pp = w->next; break; }
-        w32win_t *t = top_of(w->parent); if (t) t->need_paint = true;
+        w32win_t *t = top_of(w->parent); if (t) win_invalidate_full(t, false);
     }
     if (top) { top->w32 = NULL; w->top = NULL; wm_destroy(top); }
     return 1;
@@ -791,20 +1073,29 @@ static BOOL WINAPI ShowWindow(HWND h, int cmd) {
     if (w->top) {
         if (cmd == 0) { w->top->flags |= WF_HIDDEN; wm_need_redraw = true; }
         else { wm_show(w->top); if (cmd == 3) wm_maximize(w->top, true); else if (cmd == 2 || cmd == 6 || cmd == 7) wm_minimize(w->top); else if (cmd == 9 && w->top->state == WS_MAXIMIZED) wm_maximize(w->top, false); }
-    } else { w32win_t *t = top_of(w); if (t) t->need_paint = true; if (w->ctl) draw_control(w); }
+    } else { w32win_t *t = top_of(w); if (t) win_invalidate_full(t, false); if (w->ctl) draw_control(w); }
     return was;
 }
-static BOOL WINAPI UpdateWindow(HWND h) { w32win_t *w = W(h); if (!w) return 0; if (w->need_paint) send(w, WM_PAINT, 0, 0); return 1; }
+static BOOL WINAPI UpdateWindow(HWND h) { w32win_t *w = W(h); if (!w) return 0; if (w->need_paint || w->full_update || w->update.n) send(w, WM_PAINT, 0, 0); return 1; }
 static BOOL WINAPI InvalidateRect(HWND h, const RECT32 *r, BOOL erase) {
     w32_proc_t *p = P;
-    if (!h) { for (w32win_t *w = all_wins; w; w = w->all_next) if (w->proc == p && !w->destroyed && !w->parent) { w->need_paint = true; w->erase |= erase; } return 1; }
+    if (!h) { for (w32win_t *w = all_wins; w; w = w->all_next) if (w->proc == p && !w->destroyed && !w->parent) win_invalidate_rect(w, r, erase); return 1; }
     w32win_t *w = W(h); if (!w) return 0;
-    if (w->ctl) { draw_control(w); return 1; }
-    w->need_paint = true; w->erase |= erase;
+    win_invalidate_rect(w, r, erase);
     return 1;
 }
-static BOOL WINAPI ValidateRect(HWND h, const RECT32 *r) { w32win_t *w = W(h); if (w) w->need_paint = false; return 1; }
-static BOOL WINAPI RedrawWindow(HWND h, const RECT32 *r, HANDLE rgn, UINT f) { InvalidateRect(h, r, (f & 4) != 0); if (f & 0x100) UpdateWindow(h); return 1; }
+static BOOL WINAPI ValidateRect(HWND h, const RECT32 *r) { w32win_t *w = W(h); if (w) win_validate_rect(w, r); return 1; }
+static BOOL WINAPI RedrawWindow(HWND h, const RECT32 *r, HANDLE rgn, UINT f) {
+    w32win_t *w = W(h); if (!w) return 0;
+    rgn_t *g = rgn ? RGN(rgn) : NULL;
+    if (f & 0x8) { if (g) win_validate_rgn(w, g); else win_validate_rect(w, r); }        /* RDW_VALIDATE */
+    if (f & 0x1) {                                                                      /* RDW_INVALIDATE */
+        BOOL erase = (f & 0x4) != 0;                                                    /* RDW_ERASE */
+        if (g) win_invalidate_rgn(w, g, erase); else win_invalidate_rect(w, r, erase);
+    }
+    if (f & 0x100) UpdateWindow(h);                                                     /* RDW_UPDATENOW */
+    return 1;
+}
 static BOOL WINAPI GetClientRect(HWND h, RECT32 *r) {
     w32win_t *w = W(h);
     if (!w) { if (h == 0x10010) { r->l = r->t = 0; r->r = SCREEN_W; r->b = SCREEN_H; return 1; } return 0; }
@@ -828,7 +1119,7 @@ static BOOL WINAPI MoveWindow(HWND h, int x, int y, int w, int ht, BOOL repaint)
         win->top->x = x; win->top->y = y;
         wm_resize_client(win->top, MAX(40, w - 2 * T.border), MAX(20, ht - T.title_h - T.border - (win->top->nmenus ? T.menubar_h : 0)));
         win->w = win->top->surf->w; win->h = win->top->surf->h;
-    } else { win->x = x; win->y = y; win->w = w; win->h = ht; w32win_t *t = top_of(win); if (t) { t->need_paint = true; t->erase = true; } }
+    } else { win->x = x; win->y = y; win->w = w; win->h = ht; w32win_t *t = top_of(win); if (t) win_invalidate_full(t, true); }
     send(win, WM_SIZE, 0, (win->w & 0xFFFF) | (win->h << 16));
     return 1;
 }
@@ -1016,9 +1307,30 @@ static HDC WINAPI BeginPaint(HWND h, PAINTSTRUCT *ps) {
     w32win_t *w = W(h); if (!w) return 0;
     dc_t *d = newdc(w);
     memset(ps, 0, sizeof *ps);
-    ps->hdc = (HDC)d; ps->rc.r = w->w; ps->rc.b = w->h;
+    ps->hdc = (HDC)d;
     bool erase = w->erase;
-    w->need_paint = false; w->erase = false;
+    bool full = w->full_update;
+    w->need_paint = false; w->erase = false; w->full_update = false;
+    if (!full && w->update.n) {
+        ps->rc.l = w->update.l; ps->rc.t = w->update.t; ps->rc.r = w->update.r; ps->rc.b = w->update.b;
+        rgn_t sr; memset(&sr, 0, sizeof sr);
+        for (int i = 0; i < w->update.n; i++) {
+            rect_t q = w->update.rects[i];
+            rgn_add_rect(&sr, d->ox + q.x, d->oy + q.y, d->ox + q.x + q.w, d->oy + q.y + q.h);
+        }
+        rgn_intersect_rect(&sr, d->clip.x, d->clip.y, d->clip.x + d->clip.w, d->clip.y + d->clip.h);
+        if (w->wregion.n) {
+            rgn_t wr; win_region_to_surface(w, d->ox, d->oy, &wr);
+            rgn_combine(&sr, &sr, &wr, 1);
+            rgn_free_data(&wr);
+        }
+        rgn_free_data(&w->update);
+        if (sr.n) { rgn_free_data(&d->clip_rgn); d->clip_rgn = sr; d->clip = R(sr.l, sr.t, sr.r - sr.l, sr.b - sr.t); }
+        else { rgn_free_data(&sr); rgn_free_data(&d->clip_rgn); d->clip = R(0, 0, 0, 0); }
+    } else {
+        rgn_free_data(&w->update);
+        ps->rc.l = 0; ps->rc.t = 0; ps->rc.r = w->w; ps->rc.b = w->h;
+    }
     if (erase) ps->erase = !send(w, WM_ERASEBKGND, (uintptr_t)d, 0);
     return (HDC)d;
 }
@@ -1257,6 +1569,7 @@ void w32_user_cleanup(w32_proc_t *p) {
             if (focus_win == w) focus_win = NULL;
             if (hot_ctl == w) hot_ctl = NULL;
             for (int i = 0; i < w->lb_n; i++) kfree(w->lb_items[i]);
+            rgn_free_data(&w->update);
             kfree(w->lb_items); kfree(w->lb_data); kfree(w->lb_selbits); kfree(w->lb_heights); kfree(w->extra); kfree(w->cb_menu);
             extern void w32_tv_free_all(w32win_t *w); w32_tv_free_all(w);
             *pp = w->all_next; w->magic = 0; kfree(w);

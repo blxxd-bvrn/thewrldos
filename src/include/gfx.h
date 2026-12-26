@@ -29,6 +29,8 @@ typedef struct canvas {
     uint32_t *px;
     int w, h, stride;
     rect_t clip;
+    const rect_t *clip_rgn;   /* optional exact clip region (canvas coords), in addition to clip */
+    int clip_rgn_n;
 } canvas_t;
 
 extern canvas_t screen;
@@ -42,6 +44,18 @@ extern void (*gfx_resized_hook)(void);
 static inline rect_t R(int x, int y, int w, int h) { rect_t r = { x, y, w, h }; return r; }
 static inline bool pt_in(rect_t r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 rect_t rect_intersect(rect_t a, rect_t b);
+static inline bool canvas_in_clip(const canvas_t *c, int x, int y) {
+    if (!c || !pt_in(c->clip, x, y)) return false;
+    if (!c->clip_rgn || c->clip_rgn_n <= 0) return true;
+    for (int i = 0; i < c->clip_rgn_n; i++) if (pt_in(c->clip_rgn[i], x, y)) return true;
+    return false;
+}
+static inline bool canvas_clip_hits(const canvas_t *c, rect_t r) {
+    if (!c || !rect_intersect(r, c->clip).w) return false;
+    if (!c->clip_rgn || c->clip_rgn_n <= 0) return true;
+    for (int i = 0; i < c->clip_rgn_n; i++) if (rect_intersect(r, c->clip_rgn[i]).w) return true;
+    return false;
+}
 
 void gfx_init(void);
 void gfx_cache_clear(void);              /* drop glyph/shape/blur caches (shell restart) */

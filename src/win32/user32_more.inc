@@ -414,84 +414,123 @@ static UINT WINAPI GetSystemPaletteEntries(HDC h, UINT s, UINT n, void *e) { ret
 static UINT WINAPI GetSystemPaletteUse(HDC h) { return 1; }
 static BOOL WINAPI AnimatePalette(HGDIOBJ p, UINT s, UINT n, const void *e) { return 1; }
 
-/* ================================================================ regions (bounding rectangles) */
-typedef struct rgn { int l, t, r, b; bool complex; } rgn_t;
+/* ================================================================ regions (lists of rectangles) */
+static gdiobj_t *new_rgn_obj(void) {
+    gdiobj_t *o = newobj(OBJ_REGION);
+    o->rgn = kzalloc(sizeof(rgn_t));
+    return o;
+}
 static gdiobj_t *new_rgn(int l, int t, int r, int b) {
-    gdiobj_t *o = newobj(OBJ_REGION); o->rgn = kzalloc(sizeof(rgn_t));
+    gdiobj_t *o = new_rgn_obj();
     if (r < l) { int x = l; l = r; r = x; } if (b < t) { int x = t; t = b; b = x; }
-    o->rgn->l = l; o->rgn->t = t; o->rgn->r = r; o->rgn->b = b;
+    rgn_set_rect(o->rgn, l, t, r, b);
     return o;
 }
 static rgn_t *RGN(HGDIOBJ h) { gdiobj_t *o = OBJ(h); return o && o->type == OBJ_REGION ? o->rgn : NULL; }
-static int rgn_kind(const rgn_t *g) { return g->r <= g->l || g->b <= g->t ? 1 : g->complex ? 3 : 2; }
 static HGDIOBJ WINAPI CreateRectRgn(int l, int t, int r, int b) { return (HGDIOBJ)new_rgn(l, t, r, b); }
 static HGDIOBJ WINAPI CreateRectRgnIndirect(const RECT32 *r) { return CreateRectRgn(r->l, r->t, r->r, r->b); }
-static HGDIOBJ WINAPI CreateEllipticRgn(int l, int t, int r, int b) { gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = true; return (HGDIOBJ)o; }
+static HGDIOBJ WINAPI CreateEllipticRgn(int l, int t, int r, int b) {
+    gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = true; return (HGDIOBJ)o;
+}
 static HGDIOBJ WINAPI CreateEllipticRgnIndirect(const RECT32 *r) { return CreateEllipticRgn(r->l, r->t, r->r, r->b); }
-static HGDIOBJ WINAPI CreateRoundRectRgn(int l, int t, int r, int b, int w, int h) { gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = true; return (HGDIOBJ)o; }
+static HGDIOBJ WINAPI CreateRoundRectRgn(int l, int t, int r, int b, int w, int h) {
+    (void)w; (void)h; gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = true; return (HGDIOBJ)o;
+}
 static HGDIOBJ WINAPI CreatePolygonRgn(const LONG *pts, int n, int mode) {
+    (void)mode;
     if (n < 1) return CreateRectRgn(0, 0, 0, 0);
     int l = pts[0], t = pts[1], r = pts[0], b = pts[1];
     for (int i = 1; i < n; i++) { l = MIN(l, pts[2 * i]); r = MAX(r, pts[2 * i]); t = MIN(t, pts[2 * i + 1]); b = MAX(b, pts[2 * i + 1]); }
     gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = n != 4; return (HGDIOBJ)o;
 }
-static BOOL WINAPI SetRectRgn(HGDIOBJ h, int l, int t, int r, int b) { rgn_t *g = RGN(h); if (!g) return 0; g->l = l; g->t = t; g->r = r; g->b = b; g->complex = false; return 1; }
+static BOOL WINAPI SetRectRgn(HGDIOBJ h, int l, int t, int r, int b) {
+    rgn_t *g = RGN(h); if (!g) return 0;
+    rgn_set_rect(g, l, t, r, b);
+    return 1;
+}
 static int WINAPI CombineRgn(HGDIOBJ dst, HGDIOBJ a, HGDIOBJ b, int mode) {
-    rgn_t *d = RGN(dst), *x = RGN(a), *y = RGN(b); if (!d || !x) return 0;
-    rgn_t r = *x;
-    switch (mode) {
-    case 1: if (!y) return 0; r.l = MAX(x->l, y->l); r.t = MAX(x->t, y->t); r.r = MIN(x->r, y->r); r.b = MIN(x->b, y->b); if (r.r <= r.l || r.b <= r.t) r.l = r.t = r.r = r.b = 0; r.complex = x->complex || y->complex; break;   /* RGN_AND */
-    case 2: case 3: if (!y) return 0;                                       /* RGN_OR, RGN_XOR: the bounding box */
-        if (rgn_kind(y) == 1) break; if (rgn_kind(x) == 1) { r = *y; break; }
-        r.l = MIN(x->l, y->l); r.t = MIN(x->t, y->t); r.r = MAX(x->r, y->r); r.b = MAX(x->b, y->b); r.complex = true; break;
-    case 4: if (!y) return 0;                                               /* RGN_DIFF */
-        if (y->l <= x->l && y->r >= x->r && y->t <= x->t && y->b >= x->b) r.l = r.t = r.r = r.b = 0;
-        else if (y->l <= x->l && y->r >= x->r && y->t <= x->t && y->b > x->t) r.t = y->b;      /* a band off the top */
-        else if (y->l <= x->l && y->r >= x->r && y->b >= x->b && y->t < x->b) r.b = y->t;      /* ... the bottom */
-        else if (y->t <= x->t && y->b >= x->b && y->l <= x->l && y->r > x->l) r.l = y->r;
-        else if (y->t <= x->t && y->b >= x->b && y->r >= x->r && y->l < x->r) r.r = y->l;
-        else if (y->r > x->l && y->l < x->r && y->b > x->t && y->t < x->b) r.complex = true;
-        break;
-    case 5: break;                                                          /* RGN_COPY */
-    default: return 0;
-    }
-    *d = r;
+    rgn_t *d = RGN(dst), *x = RGN(a), *y = RGN(b);
+    if (!d || !x || mode < 1 || mode > 5) return 0;
+    if (mode != 5 && !y) return 0;
+    if (!rgn_combine(d, x, y, mode)) return 0;
     return rgn_kind(d);
 }
-static int WINAPI OffsetRgn(HGDIOBJ h, int dx, int dy) { rgn_t *g = RGN(h); if (!g) return 0; g->l += dx; g->r += dx; g->t += dy; g->b += dy; return rgn_kind(g); }
-static int WINAPI GetRgnBox(HGDIOBJ h, RECT32 *r) { rgn_t *g = RGN(h); if (!g) return 0; r->l = g->l; r->t = g->t; r->r = g->r; r->b = g->b; return rgn_kind(g); }
-static BOOL WINAPI PtInRegion(HGDIOBJ h, int x, int y) { rgn_t *g = RGN(h); return g && x >= g->l && x < g->r && y >= g->t && y < g->b; }
-static BOOL WINAPI RectInRegion(HGDIOBJ h, const RECT32 *r) { rgn_t *g = RGN(h); return g && r->l < g->r && r->r > g->l && r->t < g->b && r->b > g->t; }
-static BOOL WINAPI EqualRgn(HGDIOBJ a, HGDIOBJ b) { rgn_t *x = RGN(a), *y = RGN(b); return x && y && x->l == y->l && x->t == y->t && x->r == y->r && x->b == y->b; }
-static BOOL WINAPI FillRgn(HDC h, HGDIOBJ rg, HGDIOBJ br) { rgn_t *g = RGN(rg); if (!g) return 0; RECT32 r = { g->l, g->t, g->r, g->b }; return FillRect(h, &r, br); }
-static BOOL WINAPI PaintRgn(HDC h, HGDIOBJ rg) { dc_t *d = DC(h); if (!d) return 0; return FillRgn(h, rg, (HGDIOBJ)d->brush); }
-static BOOL WINAPI FrameRgn(HDC h, HGDIOBJ rg, HGDIOBJ br, int w, int ht) { rgn_t *g = RGN(rg); if (!g) return 0; RECT32 r = { g->l, g->t, g->r, g->b }; return FrameRect(h, &r, br); }
-static BOOL WINAPI InvertRgn(HDC h, HGDIOBJ rg) { rgn_t *g = RGN(rg); if (!g) return 0; RECT32 r = { g->l, g->t, g->r, g->b }; return InvertRect(h, &r); }
+static int WINAPI OffsetRgn(HGDIOBJ h, int dx, int dy) {
+    rgn_t *g = RGN(h); if (!g) return 0;
+    rgn_offset(g, dx, dy);
+    return rgn_kind(g);
+}
+static int WINAPI GetRgnBox(HGDIOBJ h, RECT32 *r) {
+    rgn_t *g = RGN(h); if (!g) return 0;
+    if (r) { r->l = g->l; r->t = g->t; r->r = g->r; r->b = g->b; }
+    return rgn_kind(g);
+}
+static BOOL WINAPI PtInRegion(HGDIOBJ h, int x, int y) { rgn_t *g = RGN(h); return g && rgn_point_in(g, x, y); }
+static BOOL WINAPI RectInRegion(HGDIOBJ h, const RECT32 *r) {
+    rgn_t *g = RGN(h); return g && r && rgn_rect_hits(g, r->l, r->t, r->r, r->b);
+}
+static BOOL WINAPI EqualRgn(HGDIOBJ a, HGDIOBJ b) { rgn_t *x = RGN(a), *y = RGN(b); return x && y && rgn_equal(x, y); }
+static BOOL WINAPI FillRgn(HDC h, HGDIOBJ rg, HGDIOBJ br) {
+    rgn_t *g = RGN(rg); if (!g) return 0;
+    for (int i = 0; i < g->n; i++) {
+        rect_t q = g->rects[i]; RECT32 r = { q.x, q.y, q.x + q.w, q.y + q.h };
+        if (!FillRect(h, &r, br)) return 0;
+    }
+    return 1;
+}
+static BOOL WINAPI PaintRgn(HDC h, HGDIOBJ rg) { dc_t *d = DC(h); return d ? FillRgn(h, rg, (HGDIOBJ)d->brush) : 0; }
+static BOOL WINAPI FrameRgn(HDC h, HGDIOBJ rg, HGDIOBJ br, int w, int ht) {
+    (void)w; (void)ht; rgn_t *g = RGN(rg); if (!g) return 0;
+    RECT32 r = { g->l, g->t, g->r, g->b }; return FrameRect(h, &r, br);
+}
+static BOOL WINAPI InvertRgn(HDC h, HGDIOBJ rg) {
+    rgn_t *g = RGN(rg); if (!g) return 0;
+    for (int i = 0; i < g->n; i++) {
+        rect_t q = g->rects[i]; RECT32 r = { q.x, q.y, q.x + q.w, q.y + q.h };
+        if (!InvertRect(h, &r)) return 0;
+    }
+    return 1;
+}
 static DWORD WINAPI GetRegionData(HGDIOBJ h, DWORD n, void *out) {
     rgn_t *g = RGN(h); if (!g) return 0;
-    DWORD need = 32 + (rgn_kind(g) == 1 ? 0 : 16);
+    DWORD need = 32 + (DWORD)g->n * 16;
     if (!out || n < need) return need;
-    DWORD *d = out; d[0] = 32; d[1] = 1; d[2] = rgn_kind(g) == 1 ? 0 : 1; d[3] = d[2] * 16;
-    LONG *b = (LONG *)(d + 4); b[0] = g->l; b[1] = g->t; b[2] = g->r; b[3] = g->b;
-    if (d[2]) memcpy(b + 4, b, 16);
+    DWORD *d = out;
+    d[0] = 32; d[1] = 1; d[2] = (DWORD)g->n; d[3] = (DWORD)g->n * 16;
+    LONG *bound = (LONG *)(d + 4); bound[0] = g->l; bound[1] = g->t; bound[2] = g->r; bound[3] = g->b;
+    LONG *b = (LONG *)(d + 8);
+    for (int i = 0; i < g->n; i++) {
+        rect_t q = g->rects[i];
+        b[i * 4] = q.x; b[i * 4 + 1] = q.y; b[i * 4 + 2] = q.x + q.w; b[i * 4 + 3] = q.y + q.h;
+    }
     return need;
 }
 static HGDIOBJ WINAPI ExtCreateRegion(const void *xf, DWORD n, const DWORD *data) {
+    (void)xf; (void)n;
     if (!data || data[2] == 0) return CreateRectRgn(0, 0, 0, 0);
-    const LONG *b = (const LONG *)(data + 4); gdiobj_t *o = new_rgn(b[0], b[1], b[2], b[3]); o->rgn->complex = data[2] > 1; return (HGDIOBJ)o;
+    gdiobj_t *o = new_rgn_obj();
+    const LONG *b = (const LONG *)(data + 8);
+    for (DWORD i = 0; i < data[2]; i++) {
+        LONG l = b[i * 4], t = b[i * 4 + 1], r = b[i * 4 + 2], bot = b[i * 4 + 3];
+        if (r > l && bot > t) rgn_add_rect(o->rgn, l, t, r, bot);
+    }
+    o->rgn->complex = data[2] > 1;
+    rgn_recalc(o->rgn);
+    return (HGDIOBJ)o;
 }
 
 /* ================================================================ DC state: origins, clipping, SaveDC */
 typedef struct { dc_t *dc; int vpx, vpy, wx, wy, vex, vey, wex, wey, mapmode, stretch, brx, bry, depth;
-                 struct { gdiobj_t *pen, *brush, *font, *bitmap; uint32_t text, bk; int bkmode, ox, oy, vpx, vpy, wx, wy; rect_t clip; uint32_t align; } saved[16]; } dcx_t;
+                 struct { gdiobj_t *pen, *brush, *font, *bitmap; uint32_t text, bk; int bkmode, ox, oy, vpx, vpy, wx, wy; rect_t clip; rgn_t clip_rgn; uint32_t align; } saved[16]; } dcx_t;
 static dcx_t dcx[64];
+static void dcx_free_slot(dcx_t *e) { for (int k = 0; k < 16; k++) rgn_free_data(&e->saved[k].clip_rgn); }
 static dcx_t *DCX(dc_t *d, bool create) {
     for (int i = 0; i < 64; i++) if (dcx[i].dc == d) return &dcx[i];
     if (!create) return NULL;
     for (int i = 0; i < 64; i++) if (!dcx[i].dc) { memset(&dcx[i], 0, sizeof dcx[i]); dcx[i].dc = d; dcx[i].mapmode = 1; dcx[i].stretch = 1; dcx[i].vex = dcx[i].vey = dcx[i].wex = dcx[i].wey = 1; return &dcx[i]; }
-    static int rr; dcx_t *x = &dcx[rr++ & 63]; memset(x, 0, sizeof *x); x->dc = d; x->mapmode = 1; x->stretch = 1; return x;
+    static int rr; dcx_t *x = &dcx[rr++ & 63]; dcx_free_slot(x); memset(x, 0, sizeof *x); x->dc = d; x->mapmode = 1; x->stretch = 1; return x;
 }
-static void dcx_forget(dc_t *d) { for (int i = 0; i < 64; i++) if (dcx[i].dc == d) dcx[i].dc = NULL; }
+static void dcx_forget(dc_t *d) { for (int i = 0; i < 64; i++) if (dcx[i].dc == d) { dcx_free_slot(&dcx[i]); dcx[i].depth = 0; dcx[i].dc = NULL; } }
 static BOOL WINAPI ReleaseDC2(HWND h, HDC hdc) { dc_t *d = DC(hdc); if (d) dcx_forget(d); return ReleaseDC(h, hdc); }
 static BOOL WINAPI DeleteDC2(HDC hdc) { dc_t *d = DC(hdc); if (d) dcx_forget(d); return DeleteDC(hdc); }
 /* the device origin d->ox/oy already includes the window's place; viewport and window origins move it */
@@ -542,58 +581,149 @@ static int WINAPI GetTextCharacterExtra(HDC h) { return 0; }
 static BOOL WINAPI SetTextJustification(HDC h, int e, int n) { return 1; }
 static DWORD WINAPI SetLayout(HDC h, DWORD l) { return 0; }
 static DWORD WINAPI GetLayout(HDC h) { return 0; }
-/* the clip: one rectangle, in device pixels of the DC's canvas */
+/* the clip: a rectangle or an exact list of rectangles, in device pixels of the DC's canvas */
 static rect_t default_clip(dc_t *d) {
     if (d->memdc) return R(0, 0, d->surf->w, d->surf->h);
     if (d->win && d->win->parent) { int ox, oy; abs_origin(d->win, &ox, &oy); return R(ox, oy, d->win->w, d->win->h); }
     return R(0, 0, d->surf->w, d->surf->h);
 }
+static int dc_clip_kind(dc_t *d) {
+    if (d->clip_rgn.n) return rgn_kind(&d->clip_rgn);
+    return d->clip.w > 0 && d->clip.h > 0 ? 2 : 1;
+}
+static void dc_sync_clip(dc_t *d) {
+    if (d->clip_rgn.n) d->clip = R(d->clip_rgn.l, d->clip_rgn.t, d->clip_rgn.r - d->clip_rgn.l, d->clip_rgn.b - d->clip_rgn.t);
+    else d->clip = R(0, 0, 0, 0);
+}
+static int dc_set_surface_rgn(dc_t *d, rgn_t *g) {
+    rgn_free_data(&d->clip_rgn);
+    if (g && g->n) {
+        if (!rgn_copy(&d->clip_rgn, g)) { rgn_free_data(&d->clip_rgn); d->clip = R(0, 0, 0, 0); return 0; }
+        dc_sync_clip(d);
+    } else d->clip = R(0, 0, 0, 0);
+    return dc_clip_kind(d);
+}
+/* Translate a region in user/device coordinates to the DC's surface and clip it to the window. */
+static bool dc_region_to_surface(dc_t *d, const rgn_t *g, rgn_t *out) {
+    memset(out, 0, sizeof *out);
+    if (!g || !g->n) return true;
+    dcx_t *e = DCX(d, false);
+    (void)e; int tx = d->ox, ty = d->oy;
+    for (int i = 0; i < g->n; i++) {
+        rect_t q = g->rects[i];
+        rgn_add_rect(out, q.x + tx, q.y + ty, q.x + q.w + tx, q.y + q.h + ty);
+    }
+    rect_t base = default_clip(d);
+    rgn_intersect_rect(out, base.x, base.y, base.x + base.w, base.y + base.h);
+    if (d->win && d->win->wregion.n) {
+        rgn_t wr; win_region_to_surface(d->win, d->ox, d->oy, &wr);
+        rgn_combine(out, out, &wr, 1);
+        rgn_free_data(&wr);
+    }
+    return true;
+}
 static int WINAPI SelectClipRgn2(HDC h, HGDIOBJ rg) {
     dc_t *d = DC(h); if (!d) return 0;
-    rgn_t *g = RGN(rg);
-    rect_t base = default_clip(d);
-    if (!g) { d->clip = base; return 2; }
-    dcx_t *e = DCX(d, false); int vx = e ? e->vpx : 0, vy = e ? e->vpy : 0;       /* region coordinates are device units */
-    d->clip = rect_intersect(base, R(d->ox - vx + (e ? e->wx : 0) + g->l - (e ? e->wx : 0), d->oy - vy + g->t, g->r - g->l, g->b - g->t));
-    (void)vy;
-    return d->clip.w > 0 && d->clip.h > 0 ? 2 : 1;
+    if (!rg) { rgn_free_data(&d->clip_rgn); d->clip = default_clip(d); if (d->win) win_dc_clip_to_region(d->win, d); return dc_clip_kind(d); }
+    rgn_t *g = RGN(rg); if (!g) return 0;
+    rgn_t sr; if (!dc_region_to_surface(d, g, &sr)) return 0;
+    int r = dc_set_surface_rgn(d, &sr);
+    rgn_free_data(&sr);
+    return r;
 }
 static int WINAPI ExtSelectClipRgn(HDC h, HGDIOBJ rg, int mode) {
     dc_t *d = DC(h); if (!d) return 0;
     if (mode == 5 || !rg) return SelectClipRgn2(h, rg);
-    rect_t old = d->clip; SelectClipRgn2(h, rg);
-    if (mode == 1) d->clip = rect_intersect(old, d->clip);                          /* RGN_AND */
-    else if (mode == 2) { int l = MIN(old.x, d->clip.x), t = MIN(old.y, d->clip.y), r = MAX(old.x + old.w, d->clip.x + d->clip.w), b = MAX(old.y + old.h, d->clip.y + d->clip.h); d->clip = R(l, t, r - l, b - t); }
-    else if (mode == 4) d->clip = old;
-    return 2;
+    if (mode < 1 || mode > 4) return 0;
+    rgn_t *g = RGN(rg); if (!g) return 0;
+    rgn_t cur; memset(&cur, 0, sizeof cur);
+    if (d->clip_rgn.n) { if (!rgn_copy(&cur, &d->clip_rgn)) return 0; }
+    else rgn_set_rect(&cur, d->clip.x, d->clip.y, d->clip.x + d->clip.w, d->clip.y + d->clip.h);
+    rgn_t user; if (!dc_region_to_surface(d, g, &user)) { rgn_free_data(&cur); return 0; }
+    if (!rgn_combine(&cur, &cur, &user, mode)) { rgn_free_data(&cur); rgn_free_data(&user); return 0; }
+    rgn_free_data(&user);
+    int r = dc_set_surface_rgn(d, &cur);
+    rgn_free_data(&cur);
+    return r;
 }
-static int WINAPI IntersectClipRect2(HDC h, int l, int t, int r, int b) { dc_t *d = DC(h); if (!d) return 0; d->clip = rect_intersect(d->clip, R(d->ox + l, d->oy + t, r - l, b - t)); return d->clip.w > 0 && d->clip.h > 0 ? 2 : 1; }
+static int WINAPI IntersectClipRect2(HDC h, int l, int t, int r, int b) {
+    dc_t *d = DC(h); if (!d) return 0;
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    int sx = d->ox + l, sy = d->oy + t, ex = sx + (r - l), ey = sy + (b - t);
+    if (d->clip_rgn.n) {
+        if (!rgn_intersect_rect(&d->clip_rgn, sx, sy, ex, ey)) return 0;
+        dc_sync_clip(d);
+    } else d->clip = rect_intersect(d->clip, R(sx, sy, r - l, b - t));
+    return dc_clip_kind(d);
+}
+static int WINAPI ExcludeClipRect2(HDC h, int l, int t, int r, int b) {
+    dc_t *d = DC(h); if (!d) return 0;
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    int sx = d->ox + l, sy = d->oy + t, ex = sx + (r - l), ey = sy + (b - t);
+    if (d->clip_rgn.n) {
+        if (!rgn_sub_rect(&d->clip_rgn, sx, sy, ex, ey)) return 0;
+        dc_sync_clip(d);
+    } else {
+        rgn_t cur; memset(&cur, 0, sizeof cur);
+        rgn_set_rect(&cur, d->clip.x, d->clip.y, d->clip.x + d->clip.w, d->clip.y + d->clip.h);
+        if (!rgn_sub_rect(&cur, sx, sy, ex, ey)) { rgn_free_data(&cur); return 0; }
+        dc_set_surface_rgn(d, &cur);
+        rgn_free_data(&cur);
+    }
+    return dc_clip_kind(d);
+}
 static int WINAPI GetClipBox(HDC h, RECT32 *r) {
     dc_t *d = DC(h); if (!d) return 0;
-    r->l = d->clip.x - d->ox; r->t = d->clip.y - d->oy; r->r = r->l + d->clip.w; r->b = r->t + d->clip.h;
-    return d->clip.w > 0 && d->clip.h > 0 ? 2 : 1;
+    if (r) { r->l = d->clip.x - d->ox; r->t = d->clip.y - d->oy; r->r = r->l + d->clip.w; r->b = r->t + d->clip.h; }
+    return dc_clip_kind(d);
 }
 static int WINAPI GetClipRgn(HDC h, HGDIOBJ rg) {
     dc_t *d = DC(h); rgn_t *g = RGN(rg); if (!d || !g) return -1;
     rect_t b = default_clip(d);
-    if (d->clip.x == b.x && d->clip.y == b.y && d->clip.w == b.w && d->clip.h == b.h) return 0;
-    g->l = d->clip.x - d->ox; g->t = d->clip.y - d->oy; g->r = g->l + d->clip.w; g->b = g->t + d->clip.h; g->complex = false;
+    if (!d->clip_rgn.n && d->clip.x == b.x && d->clip.y == b.y && d->clip.w == b.w && d->clip.h == b.h) return 0;
+    rgn_free_data(g);
+    if (d->clip_rgn.n) {
+        for (int i = 0; i < d->clip_rgn.n; i++) {
+            rect_t q = d->clip_rgn.rects[i];
+            rgn_add_rect(g, q.x - d->ox, q.y - d->oy, q.x + q.w - d->ox, q.y + q.h - d->oy);
+        }
+    } else rgn_set_rect(g, d->clip.x - d->ox, d->clip.y - d->oy, d->clip.x + d->clip.w - d->ox, d->clip.y + d->clip.h - d->oy);
     return 1;
 }
 static int WINAPI GetRandomRgn(HDC h, HGDIOBJ rg, int n) {
     dc_t *d = DC(h); rgn_t *g = RGN(rg); if (!d || !g) return -1;
-    int ox = 0, oy = 0; if (d->win && !d->memdc) { w32win_t *t = top_of(d->win); if (t->top) { rect_t cr = wm_client_rect(t->top); ox = t->top->x + cr.x; oy = t->top->y + cr.y; } }
-    g->l = d->clip.x + ox; g->t = d->clip.y + oy; g->r = g->l + d->clip.w; g->b = g->t + d->clip.h; g->complex = false;
+    (void)n;
+    int ox = 0, oy = 0;
+    if (d->win && !d->memdc) { w32win_t *t = top_of(d->win); if (t->top) { rect_t cr = wm_client_rect(t->top); ox = t->top->x + cr.x; oy = t->top->y + cr.y; } }
+    rgn_free_data(g);
+    if (d->clip_rgn.n) {
+        for (int i = 0; i < d->clip_rgn.n; i++) {
+            rect_t q = d->clip_rgn.rects[i];
+            rgn_add_rect(g, q.x + ox, q.y + oy, q.x + q.w + ox, q.y + q.h + oy);
+        }
+    } else rgn_set_rect(g, d->clip.x + ox, d->clip.y + oy, d->clip.x + d->clip.w + ox, d->clip.y + d->clip.h + oy);
     return 1;
 }
-static BOOL WINAPI PtVisible(HDC h, int x, int y) { dc_t *d = DC(h); if (!d) return 0; int px = d->ox + x, py = d->oy + y; return px >= d->clip.x && px < d->clip.x + d->clip.w && py >= d->clip.y && py < d->clip.y + d->clip.h; }
-static BOOL WINAPI RectVisible(HDC h, const RECT32 *r) { dc_t *d = DC(h); if (!d) return 0; rect_t x = rect_intersect(d->clip, R(d->ox + r->l, d->oy + r->t, r->r - r->l, r->b - r->t)); return x.w > 0 && x.h > 0; }
+static BOOL WINAPI PtVisible(HDC h, int x, int y) {
+    dc_t *d = DC(h); if (!d) return 0;
+    int px = d->ox + x, py = d->oy + y;
+    if (!pt_in(d->clip, px, py)) return false;
+    if (d->clip_rgn.n) return rgn_point_in(&d->clip_rgn, px, py);
+    return true;
+}
+static BOOL WINAPI RectVisible(HDC h, const RECT32 *r) {
+    dc_t *d = DC(h); if (!d || !r) return 0;
+    int l = d->ox + r->l, t = d->oy + r->t, rr = d->ox + r->r, bb = d->oy + r->b;
+    if (!rect_intersect(d->clip, R(l, t, rr - l, bb - t)).w) return false;
+    if (d->clip_rgn.n) return rgn_rect_hits(&d->clip_rgn, l, t, rr, bb);
+    return true;
+}
 static int WINAPI SaveDC(HDC h) {
     dc_t *d = DC(h); if (!d) return 0; dcx_t *e = DCX(d, true);
     if (e->depth >= 16) return 0;
     typeof(e->saved[0]) *s = &e->saved[e->depth++];
     s->pen = d->pen; s->brush = d->brush; s->font = d->font; s->bitmap = d->bitmap; s->text = d->text; s->bk = d->bk; s->bkmode = d->bkmode;
-    s->ox = d->ox; s->oy = d->oy; s->vpx = e->vpx; s->vpy = e->vpy; s->wx = e->wx; s->wy = e->wy; s->clip = d->clip; s->align = d->align;
+    s->ox = d->ox; s->oy = d->oy; s->vpx = e->vpx; s->vpy = e->vpy; s->wx = e->wx; s->wy = e->wy; s->clip = d->clip; s->align = d->align; rgn_free_data(&s->clip_rgn); rgn_copy(&s->clip_rgn, &d->clip_rgn);
     return e->depth;
 }
 static BOOL WINAPI RestoreDC(HDC h, int n) {
@@ -604,6 +734,10 @@ static BOOL WINAPI RestoreDC(HDC h, int n) {
     d->pen = s->pen; d->brush = s->brush; d->font = s->font; d->text = s->text; d->bk = s->bk; d->bkmode = s->bkmode;
     if (s->bitmap != d->bitmap && s->bitmap) SelectObject(h, (HGDIOBJ)s->bitmap);
     d->ox = s->ox; d->oy = s->oy; e->vpx = s->vpx; e->vpy = s->vpy; e->wx = s->wx; e->wy = s->wy; d->clip = s->clip; d->align = s->align;
+    rgn_free_data(&d->clip_rgn);
+    rgn_copy(&d->clip_rgn, &s->clip_rgn);
+    int old_depth = e->depth;
+    for (int i = to; i < old_depth; i++) rgn_free_data(&e->saved[i].clip_rgn);
     e->depth = to;
     return 1;
 }
@@ -618,7 +752,7 @@ static HGDIOBJ WINAPI SelectObject2(HDC h, HGDIOBJ obj) {
     if (o && o->type == OBJ_REGION) return (HGDIOBJ)(uintptr_t)SelectClipRgn2(h, obj);
     if (o && o->type == OBJ_PALETTE) return obj;
     dc_t *d = DC(h);
-    if (o == &default_bitmap && d) { gdiobj_t *old = d->bitmap; d->bitmap = NULL; d->surf = default_bitmap.bmp; d->clip = R(0, 0, 1, 1); return (HGDIOBJ)(old ? old : stock_bitmap()); }
+    if (o == &default_bitmap && d) { gdiobj_t *old = d->bitmap; d->bitmap = NULL; d->surf = default_bitmap.bmp; rgn_free_data(&d->clip_rgn); d->clip = R(0, 0, 1, 1); return (HGDIOBJ)(old ? old : stock_bitmap()); }
     HGDIOBJ r = SelectObject(h, obj);
     if (!r && o && o->type == OBJ_BITMAP && d && d->memdc) r = (HGDIOBJ)stock_bitmap();
     return r;
@@ -626,7 +760,7 @@ static HGDIOBJ WINAPI SelectObject2(HDC h, HGDIOBJ obj) {
 static BOOL WINAPI DeleteObject2(HGDIOBJ h) {
     gdiobj_t *o = OBJ(h); if (!o || o->stock) return 1;
     if (o->dib) { if (o->dib->own) w32_free(P, o->dib->bits); kfree(o->dib); o->dib = NULL; }
-    if (o->rgn) { kfree(o->rgn); o->rgn = NULL; }
+    if (o->rgn) { rgn_free_data(o->rgn); kfree(o->rgn); o->rgn = NULL; }
     return DeleteObject(h);
 }
 
@@ -705,7 +839,7 @@ static BOOL WINAPI ExtFloodFill(HDC h, int x, int y, COLORREF col, UINT type) {
     int sx = d->ox + x, sy = d->oy + y;
     uint32_t ref = cref(col) & 0xFFFFFF, fill = d->brush->color;
     #define INSIDE(px) (type ? ((px) & 0xFFFFFF) == ref : ((px) & 0xFFFFFF) != ref)
-    if (sx < cl.x || sy < cl.y || sx >= cl.x + cl.w || sy >= cl.y + cl.h || !INSIDE(c->px[sy * c->stride + sx]) || (c->px[sy * c->stride + sx] & 0xFFFFFF) == (fill & 0xFFFFFF)) { dc_end(d, sv); return 0; }
+    if (sx < cl.x || sy < cl.y || sx >= cl.x + cl.w || sy >= cl.y + cl.h || !canvas_in_clip(c, sx, sy) || !INSIDE(c->px[sy * c->stride + sx]) || (c->px[sy * c->stride + sx] & 0xFFFFFF) == (fill & 0xFFFFFF)) { dc_end(d, sv); return 0; }
     int cap = 65536, n = 0; int *st = kmalloc(sizeof(int) * 2 * cap);
     st[n++] = sx; st[n++] = sy;
     while (n) {
@@ -713,10 +847,10 @@ static BOOL WINAPI ExtFloodFill(HDC h, int x, int y, COLORREF col, UINT type) {
         int l = px, r = px;
         while (l > cl.x && INSIDE(c->px[py * c->stride + l - 1]) && c->px[py * c->stride + l - 1] != fill) l--;
         while (r + 1 < cl.x + cl.w && INSIDE(c->px[py * c->stride + r + 1]) && c->px[py * c->stride + r + 1] != fill) r++;
-        for (int i = l; i <= r; i++) c->px[py * c->stride + i] = fill;
+        for (int i = l; i <= r; i++) if (canvas_in_clip(c, i, py)) c->px[py * c->stride + i] = fill;
         for (int dy = -1; dy <= 1; dy += 2) {
             int ny = py + dy; if (ny < cl.y || ny >= cl.y + cl.h) continue;
-            for (int i = l; i <= r; i++) if (INSIDE(c->px[ny * c->stride + i]) && c->px[ny * c->stride + i] != fill && (i == l || !INSIDE(c->px[ny * c->stride + i - 1]) || c->px[ny * c->stride + i - 1] == fill)) { if (n + 2 < 2 * cap) { st[n++] = i; st[n++] = ny; } }
+            for (int i = l; i <= r; i++) if (canvas_in_clip(c, i, ny) && INSIDE(c->px[ny * c->stride + i]) && c->px[ny * c->stride + i] != fill && (i == l || !INSIDE(c->px[ny * c->stride + i - 1]) || c->px[ny * c->stride + i - 1] == fill)) { if (n + 2 < 2 * cap) { st[n++] = i; st[n++] = ny; } }
         }
     }
     #undef INSIDE
@@ -1188,9 +1322,27 @@ static BOOL WINAPI ShowOwnedPopups(HWND h, BOOL s) { return 1; }
 static BOOL WINAPI SetLayeredWindowAttributes(HWND h, COLORREF k, BYTE a, DWORD f) { return W(h) != NULL; }
 static BOOL WINAPI GetLayeredWindowAttributes(HWND h, COLORREF *k, BYTE *a, DWORD *f) { if (a) *a = 255; if (f) *f = 2; return 1; }
 static BOOL WINAPI UpdateLayeredWindow(HWND h, HDC d, void *p, void *s, HDC src, void *sp, COLORREF k, void *bl, DWORD f) { return 1; }
-static int WINAPI SetWindowRgn(HWND h, HGDIOBJ r, BOOL redraw) { if (r) DeleteObject2(r); return 1; }
-static int WINAPI GetWindowRgn(HWND h, HGDIOBJ r) { return 0; }
-static int WINAPI GetWindowRgnBox(HWND h, RECT32 *r) { return 0; }
+static int WINAPI SetWindowRgn(HWND h, HGDIOBJ r, BOOL redraw) {
+    w32win_t *w = W(h); if (!w) return 0;
+    if (r) {
+        rgn_t *g = RGN(r); if (!g) return 0;
+        if (!rgn_copy(&w->wregion, g)) return 0;
+        DeleteObject2(r);
+    } else rgn_free_data(&w->wregion);
+    if (redraw) win_invalidate_full(w, true);
+    return 1;
+}
+static int WINAPI GetWindowRgn(HWND h, HGDIOBJ r) {
+    w32win_t *w = W(h); rgn_t *g = RGN(r); if (!w || !g) return 0;
+    if (!w->wregion.n) return 0;
+    if (!rgn_copy(g, &w->wregion)) return 0;
+    return rgn_kind(g);
+}
+static int WINAPI GetWindowRgnBox(HWND h, RECT32 *r) {
+    w32win_t *w = W(h); if (!w) return 0;
+    if (r) { r->l = w->wregion.l; r->t = w->wregion.t; r->r = w->wregion.r; r->b = w->wregion.b; }
+    return rgn_kind(&w->wregion);
+}
 static BOOL WINAPI AttachThreadInput(DWORD a, DWORD b, BOOL f) { return 1; }
 static DWORD WINAPI WaitForInputIdle(HANDLE h, DWORD ms) { return 0; }
 static LPARAM WINAPI GetMessageExtraInfo(void) { return 0; }
@@ -1646,7 +1798,7 @@ const w32_api_t usermore_api[] = {
     GD(LPtoDP), GD(SetStretchBltMode), GD(GetStretchBltMode), GD(SetBrushOrgEx), GD(GetBrushOrgEx), GD(GetTextAlign), GD(GetCurrentPositionEx), GD(GetROP2),
     GD(GetPolyFillMode), GD(SetPolyFillMode), GD(SetArcDirection), GD(GetArcDirection), GD(SetGraphicsMode), GD(GetGraphicsMode), GD(SetWorldTransform),
     GD(ModifyWorldTransform), GD(GetWorldTransform), GD(SetTextCharacterExtra), GD(GetTextCharacterExtra), GD(SetTextJustification), GD(SetLayout), GD(GetLayout),
-    GDA("SelectClipRgn", SelectClipRgn2), GD(ExtSelectClipRgn), GDA("IntersectClipRect", IntersectClipRect2), GD(GetClipBox), GD(GetClipRgn), GD(GetRandomRgn), GD(PtVisible),
+    GDA("SelectClipRgn", SelectClipRgn2), GD(ExtSelectClipRgn), GDA("IntersectClipRect", IntersectClipRect2), GDA("ExcludeClipRect", ExcludeClipRect2), GD(GetClipBox), GD(GetClipRgn), GD(GetRandomRgn), GD(PtVisible),
     GD(RectVisible), GD(SaveDC), GD(RestoreDC), GDA("SelectObject", SelectObject2), GDA("DeleteObject", DeleteObject2), GDA("DeleteDC", DeleteDC2),
     GD(Arc), GD(ArcTo), GD(Pie), GD(Chord), GD(AngleArc), GD(PolyBezier), GD(PolyBezierTo), GD(PolylineTo), GD(PolyPolyline), GD(PolyPolygon), GD(ExtFloodFill), GD(FloodFill),
     GD(MaskBlt), GD(PlgBlt), GD(GetGlyphOutlineW), GDA("GetGlyphOutlineA", GetGlyphOutlineW), GD(GetFontData), 
