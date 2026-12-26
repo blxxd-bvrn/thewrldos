@@ -43,6 +43,7 @@ pub mod kind {
     pub const DEV_SHM_DIR: i32 = 30;
     pub const DEV_WRLDWIN: i32 = 31;
     pub const DEV_DSP: i32 = 32;
+    pub const PROC_STATM: i32 = 33;
 }
 
 /// The C code's path buffers: 512 bytes with the terminating NUL.
@@ -116,6 +117,7 @@ pub fn classify(a: &[u8]) -> i32 {
         b"/proc/self/exe" => PROC_SELF_EXE,
         b"/proc/self/maps" => PROC_MAPS,
         b"/proc/self/stat" => PROC_STAT,
+        b"/proc/self/statm" => PROC_STATM,
         b"/proc/self/status" => PROC_STATUS,
         b"/proc/self/cmdline" => PROC_CMDLINE,
         b"/proc/self/fd" => PROC_FD_DIR,

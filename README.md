@@ -845,8 +845,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
   - **The Linux layer (`rust/src/kernel/lx/`, with paths, "#!" lines and ELF headers in
     `rust/src/lxpath.rs`; was `src/linux`):** address spaces and demand paging, shared memory,
     processes, threads, fork/vfork/execve/wait, signals and their x86-64 frames, the file,
-    pipe, socket (AF_UNIX and AF_INET), epoll, eventfd and timerfd calls, /proc and /sys,
-    /dev/dsp and /dev/wrld/window. Its structures are now the Rust code's own (C holds only a
+    pipe, socket (AF_UNIX and AF_INET), epoll, eventfd and timerfd calls, /proc and /sys
+    (including `/proc/<pid>/statm` for process memory monitors), /dev/dsp and
+    /dev/wrld/window. Its structures are now the Rust code's own (C holds only a
     task's `lx` pointer); the C structures it reads (`task_t`, `regs_t`, `console_t`,
     `window_t`) are checked at boot. The path, "#!" and ELF code gave the same results as the
     old C for 900,000 generated paths, script lines and damaged headers. With `lxtrace on`,
@@ -1503,7 +1504,10 @@ programs run in ring 3 and call the kernel with Linux's system call numbers.
 - **Memory limits.** The WPE browser uses WebKit's document-viewer cache model, which does not
   retain whole documents or a back/forward page cache. Memory-pressure settings release caches
   before a process can exhaust the system: the limit is a quarter of installed memory, at least
-  256 MB and at most 1 GB per process. Background views are unmapped, and WebGL and the legacy
+  256 MB and at most 1 GB per process. `/proc/self/statm` reports each Linux process's
+  virtual and resident page counts, so WebKit's memory-pressure monitor measures real usage
+  (without it the monitor read uninitialised stack values and could terminate/restart
+  processes at random). Background views are unmapped, and WebGL and the legacy
   libwpe, Wayland, DRM, AVIF and JPEG XL integrations are left out of the browser's SDK. The
   image stages only the WPE runtime library and helpers (not the SDK's duplicate `.so` copies,
   docs or pkgconfig), and the active page frame is copied once into the window buffer.

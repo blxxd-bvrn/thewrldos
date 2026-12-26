@@ -55,6 +55,7 @@ const PK_STAT_GLOBAL: c_int = 59;
 const PK_FILESYSTEMS: c_int = 60;
 const PK_MOUNTS: c_int = 61;
 const PK_SWAPS: c_int = 62;
+const PK_STATM: c_int = 63;
 const PROC_LIST_MAX: usize = 256;
 
 fn parse_dec(s: &[u8]) -> Option<i32> {
@@ -83,6 +84,7 @@ fn classify_proc(a: &[u8]) -> Option<c_int> {
         return match sub {
             b"maps" => Some(PK_MAPS),
             b"stat" => Some(PK_STAT),
+            b"statm" => Some(PK_STATM),
             b"status" => Some(PK_STATUS),
             b"cmdline" => Some(PK_CMDLINE),
             b"comm" => Some(PK_COMM),
@@ -121,12 +123,12 @@ fn proc_is_dir_kind(kind: c_int) -> bool {
     matches!(kind, PK_PID_DIR | PK_FD_DIR | PK_FDINFO_DIR | PK_SELF_LINK | PK_THREAD_SELF_LINK)
 }
 fn proc_is_file_kind(kind: c_int) -> bool {
-    matches!(kind, PK_MAPS | PK_STAT | PK_STATUS | PK_CMDLINE | PK_COMM | PK_MEMINFO | PK_CPUINFO |
+    matches!(kind, PK_MAPS | PK_STAT | PK_STATM | PK_STATUS | PK_CMDLINE | PK_COMM | PK_MEMINFO | PK_CPUINFO |
                    PK_UPTIME | PK_VERSION | PK_LOADAVG | PK_STAT_GLOBAL | PK_FILESYSTEMS | PK_MOUNTS | PK_SWAPS | PK_FDINFO)
 }
 fn proc_needs_target(kind: c_int) -> bool {
     matches!(kind, PK_PID_DIR | PK_SELF_LINK | PK_THREAD_SELF_LINK | PK_EXE | PK_CWD | PK_FD_DIR |
-                   PK_FD_LINK | PK_FDINFO_DIR | PK_FDINFO | PK_MAPS | PK_STAT | PK_STATUS | PK_CMDLINE | PK_COMM)
+                   PK_FD_LINK | PK_FDINFO_DIR | PK_FDINFO | PK_MAPS | PK_STAT | PK_STATM | PK_STATUS | PK_CMDLINE | PK_COMM)
 }
 fn proc_fd_num(labs: &[u8]) -> Option<i32> {
     let i = labs.iter().rposition(|&c| c == b'/')?;
@@ -344,7 +346,8 @@ unsafe fn proc_state(p: *mut LxProc, task: *mut Task) -> (char, &'static str) {
 }
 unsafe fn proc_text(caller: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32) -> *mut u8 {
     let kind = match kind {
-        K::PROC_MAPS => PK_MAPS, K::PROC_STAT => PK_STAT, K::PROC_STATUS => PK_STATUS,
+        K::PROC_MAPS => PK_MAPS, K::PROC_STAT => PK_STAT, K::PROC_STATM => PK_STATM,
+        K::PROC_STATUS => PK_STATUS,
         K::PROC_CMDLINE => PK_CMDLINE, K::PROC_MEMINFO => PK_MEMINFO, K::PROC_CPUINFO => PK_CPUINFO,
         K::PROC_UPTIME => PK_UPTIME, K::PROC_VERSION => PK_VERSION,
         _ => kind,
@@ -491,6 +494,15 @@ unsafe fn proc_text(caller: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32
                     b.add(format_args!("{} ({}) {} {} {} {} 0 -1 4194304 0 0 0 0 {} 0 0 0 20 0 {} 0 0 {} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 {} {}\n",
                           t.tid, B(&comm), st, (*p).ppid, (*p).pgid, (*p).sid, ut, threads, vsize(), rss, 0, exit_val));
                 }
+                PK_STATM => {
+                    /* WebKit's memory pressure handler reads /proc/self/statm
+                     * (currentProcessMemoryStatus/memoryFootprint). Missing it
+                     * left its stack struct uninitialised and could kill/restart
+                     * processes at random. Fields are in pages like Linux. */
+                    let size_pages = vsize() / PAGE;
+                    let resident_pages = (*vm).pages as u64;
+                    b.add(format_args!("{} {} 0 0 0 0 0\n", size_pages, resident_pages));
+                }
                 PK_STATUS => {
                     let vs = vsize();
                     let (st, desc) = proc_state(p, t.task);
@@ -552,7 +564,7 @@ unsafe fn proc_listing(p: *mut LxProc, kind: c_int, labs: &[u8], out: &mut u32) 
             b.add(format_args!("meminfo 8\ncpuinfo 8\nuptime 8\nversion 8\nloadavg 8\nstat 8\nfilesystems 8\nmounts 8\nswaps 8\n"));
         }
         PK_SELF_LINK | PK_THREAD_SELF_LINK | PK_PID_DIR => {
-            b.add(format_args!("comm 8\ncmdline 8\ncwd 10\nexe 10\nfd 4\nfdinfo 4\nmaps 8\nstat 8\nstatus 8\n"));
+            b.add(format_args!("comm 8\ncmdline 8\ncwd 10\nexe 10\nfd 4\nfdinfo 4\nmaps 8\nstat 8\nstatm 8\nstatus 8\n"));
         }
         PK_FD_DIR | PK_FDINFO_DIR => {
             let Some(t) = proc_target(p, labs) else { return b.finish(out); };

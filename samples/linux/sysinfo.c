@@ -53,6 +53,7 @@ int main(void)
     static const char *const ci[] = { "vendor_id", "model name" };
     printf("sysinfo: pid=%d\n", (int)getpid());
     show("/proc/self/stat", "stat", 1);
+    show("/proc/self/statm", "statm", 1);
     pick("/proc/self/status", "status", st, 5);
     show("/proc/self/maps", "maps", 2);
     show("/proc/meminfo", "meminfo", 2);
