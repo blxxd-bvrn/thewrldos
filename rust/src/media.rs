@@ -35,7 +35,9 @@ const MAX_ENTRIES: usize = 20_000;     /* per directory */
 const MAX_EXTENTS: usize = 4096;       /* per file */
 
 fn rd(d: &mut dyn Dev, off: u64, n: usize) -> Option<Vec<u8>> {
-    if n > 64 << 20 || off.checked_add(n as u64)? > d.len() { return None; }
+    /* callers cap file reads against free memory (mediak.rs); this only stops
+     * absurd allocations for metadata records, so keep it at 1 GiB, not 64 MiB */
+    if n > 1 << 30 || off.checked_add(n as u64)? > d.len() { return None; }
     let mut b = vec![0u8; n];
     if d.read_at(off, &mut b) { Some(b) } else { None }
 }

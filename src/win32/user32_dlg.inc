@@ -33,6 +33,17 @@ static void w2u(const WCHAR *w, char *a, int cap) {
     }
     a[o] = 0;
 }
+static int utf8_wlen(const char *a) {
+    int n = 0;
+    for (const uint8_t *s = (const uint8_t *)a; s && *s; ) {
+        uint32_t c = *s++;
+        if (c >= 0xF0 && s[0] && s[1] && s[2]) { s += 3; n += 2; }
+        else if (c >= 0xE0 && s[0] && s[1]) { s += 2; n++; }
+        else if (c >= 0xC0 && s[0]) { s += 1; n++; }
+        else n++;
+    }
+    return n;
+}
 static int u2w(const char *a, WCHAR *w, int cap) {
     int o = 0;
     if (cap <= 0) return 0;
@@ -56,10 +67,12 @@ static void list_insert(w32win_t *w, int at, const char *s) {
     w->lb_items = krealloc(w->lb_items, (w->lb_n + 1) * sizeof(char *));
     w->lb_data = krealloc(w->lb_data, (w->lb_n + 1) * sizeof(uintptr_t));
     w->lb_selbits = krealloc(w->lb_selbits, w->lb_n + 1);
+    w->lb_heights = krealloc(w->lb_heights, (w->lb_n + 1) * sizeof(int));
     memmove(w->lb_items + at + 1, w->lb_items + at, (w->lb_n - at) * sizeof(char *));
     memmove(w->lb_data + at + 1, w->lb_data + at, (w->lb_n - at) * sizeof(uintptr_t));
     memmove(w->lb_selbits + at + 1, w->lb_selbits + at, w->lb_n - at);
-    w->lb_items[at] = strdup(s ? s : ""); w->lb_data[at] = 0; w->lb_selbits[at] = 0;
+    memmove(w->lb_heights + at + 1, w->lb_heights + at, (w->lb_n - at) * sizeof(int));
+    w->lb_items[at] = strdup(s ? s : ""); w->lb_data[at] = 0; w->lb_selbits[at] = 0; w->lb_heights[at] = 0;
     w->lb_n++;
     if (w->lb_sel >= at) w->lb_sel++;
 }
@@ -69,10 +82,11 @@ static void list_delete(w32win_t *w, int i) {
     memmove(w->lb_items + i, w->lb_items + i + 1, (w->lb_n - i - 1) * sizeof(char *));
     memmove(w->lb_data + i, w->lb_data + i + 1, (w->lb_n - i - 1) * sizeof(uintptr_t));
     memmove(w->lb_selbits + i, w->lb_selbits + i + 1, w->lb_n - i - 1);
+    memmove(w->lb_heights + i, w->lb_heights + i + 1, (w->lb_n - i - 1) * sizeof(int));
     w->lb_n--;
     if (w->lb_sel == i) w->lb_sel = -1; else if (w->lb_sel > i) w->lb_sel--;
 }
-static void list_clear(w32win_t *w) { while (w->lb_n) list_delete(w, w->lb_n - 1); w->lb_sel = -1; w->lb_top = 0; }
+static void list_clear(w32win_t *w) { while (w->lb_n) list_delete(w, w->lb_n - 1); kfree(w->lb_heights); w->lb_heights = NULL; w->lb_sel = -1; w->lb_top = 0; }
 static int list_find(w32win_t *w, int start, const char *s, bool exact) {
     int n = w->lb_n, l = strlen(s);
     for (int k = 1; k <= n; k++) {
@@ -95,6 +109,7 @@ static void lb_ensure_visible(w32win_t *w, int f) {
     w->lb_top = CLAMP(w->lb_top, 0, MAX(0, w->lb_n - rows));
 }
 static int ctl_font(w32win_t *c) { gdiobj_t *o = c->font ? OBJ(c->font) : NULL; return o ? o->font : FONT_UI; }
+static int lb_item_height(w32win_t *w, int i, int f) { return (w->lb_heights && i >= 0 && i < w->lb_n && w->lb_heights[i] > 0) ? w->lb_heights[i] : item_h(f); }
 
 /* tab stops in list items: shown as spaces */
 static void untab(const char *s, char *o, int cap) { int k = 0; for (; *s && k < cap - 4; s++) { if (*s == '\t') { o[k++] = ' '; o[k++] = ' '; } else o[k++] = *s; } o[k] = 0; }
@@ -418,9 +433,18 @@ static bool list_msg(w32win_t *w, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res, 
     case 0x191: { int n = 0, *out = (int *)lp; for (int i = 0; i < w->lb_n && n < (int)wp; i++) if (lb_multi(w) ? w->lb_selbits[i] : i == w->lb_sel) out[n++] = i; *res = n; return true; }
     case 0x18E: *res = w->lb_top; return true;                                           /* LB_GETTOPINDEX */
     case 0x197: w->lb_top = CLAMP((int)wp, 0, MAX(0, w->lb_n - 1)); draw_control(w); *res = 0; return true;
-    case 0x192: case 0x194: case 0x195: case 0x1A0: case 0x1A5: *res = 1; return true;   /* tab stops, extents, item height: accepted */
-    case 0x1A1: *res = item_h(ctl_font(w)); return true;                                 /* LB_GETITEMHEIGHT */
-    case 0x198: { RECT32 *r = (RECT32 *)lp; int ih = item_h(ctl_font(w)); if (r) { r->l = 2; r->r = w->w - 2; r->t = 2 + ((int)wp - w->lb_top) * ih; r->b = r->t + ih; } *res = 1; return true; }
+    case 0x192: case 0x194: case 0x195: case 0x1A5: *res = 1; return true;   /* tab stops, extents, item height: accepted */
+    case 0x1A0: {                                                                         /* LB_SETITEMHEIGHT */
+        int idx = (int)wp, h = (int)lp;
+        if (idx >= 0 && idx < w->lb_n) { if (h > 0) w->lb_heights[idx] = h; }
+        else if (idx < 0) { for (int i = 0; i < w->lb_n; i++) w->lb_heights[i] = h > 0 ? h : 0; }
+        *res = 0; return true;
+    }
+    case 0x1A1: *res = lb_item_height(w, (int)wp, ctl_font(w)); return true;             /* LB_GETITEMHEIGHT */
+    case 0x198: { RECT32 *r = (RECT32 *)lp; int f = ctl_font(w), y = 2;                     /* LB_GETITEMRECT */
+        for (int i = w->lb_top; i < (int)wp; i++) y += lb_item_height(w, i, f);
+        int ih = lb_item_height(w, (int)wp, f);
+        if (r) { r->l = 2; r->r = w->w - 2; r->t = y; r->b = y + ih; } *res = 1; return true; }
     case 0x19F: *res = w->lb_sel; return true;                                           /* LB_GETCARETINDEX */
     case 0x19E: w->lb_sel = wp; draw_control(w); *res = 0; return true;                  /* LB_SETCARETINDEX */
     }
@@ -833,12 +857,194 @@ static ATOM class_w(const WCHAR *name, void *proc, uintptr_t bg, uint32_t style,
     return reg_class_ex(n, proc, bg, style, extra, true);
 }
 static void class_menu_w(const WCHAR *name, HINSTANCE inst, const WCHAR *menu) { char n[64]; if ((uintptr_t)name < 0x10000) snprintf(n, sizeof n, "#%u", (unsigned)(uintptr_t)name); else w2u(name, n, sizeof n); class_menu(n, inst, menu, true); }
+/* Painting for windows that subclass a predefined Win32 control class. VCL
+ * registers its own class name (TNewButton etc.) but takes the system class's
+ * window procedure from GetClassInfo and calls it for unhandled messages such
+ * as WM_PAINT. On Windows that procedure is the control's native painter. */
+static LRESULT WINAPI sys_ctl_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp, int kind);
+#define SYS_WNDPROC(name, k) static LRESULT WINAPI sys_##name##_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) { return sys_ctl_wndproc(h, m, w, l, k); }
+SYS_WNDPROC(button, CTL_BUTTON)
+SYS_WNDPROC(static, CTL_STATIC)
+SYS_WNDPROC(edit, CTL_EDIT)
+SYS_WNDPROC(listbox, CTL_LISTBOX)
+SYS_WNDPROC(combo, CTL_COMBO)
+SYS_WNDPROC(tree, CTL_TREE)
+SYS_WNDPROC(scrollbar, CTL_SCROLLBAR)
+SYS_WNDPROC(toolbar, CTL_TOOLBAR)
+SYS_WNDPROC(status, CTL_STATUS)
+SYS_WNDPROC(rebar, CTL_REBAR)
+SYS_WNDPROC(progress, CTL_PROGRESS)
+SYS_WNDPROC(trackbar, CTL_TRACKBAR)
+SYS_WNDPROC(updown, CTL_UPDOWN)
+SYS_WNDPROC(tab, CTL_TAB)
+SYS_WNDPROC(listview, CTL_LISTVIEW)
+SYS_WNDPROC(header, CTL_HEADER)
+SYS_WNDPROC(quiet, CTL_QUIET)
+SYS_WNDPROC(tooltip, CTL_TOOLTIP)
+static void *sys_wndproc_for_kind(int kind) {
+    switch (kind) {
+    case CTL_BUTTON: return (void *)sys_button_wndproc;
+    case CTL_STATIC: return (void *)sys_static_wndproc;
+    case CTL_EDIT: return (void *)sys_edit_wndproc;
+    case CTL_LISTBOX: return (void *)sys_listbox_wndproc;
+    case CTL_COMBO: return (void *)sys_combo_wndproc;
+    case CTL_TREE: return (void *)sys_tree_wndproc;
+    case CTL_SCROLLBAR: return (void *)sys_scrollbar_wndproc;
+    case CTL_TOOLBAR: return (void *)sys_toolbar_wndproc;
+    case CTL_STATUS: return (void *)sys_status_wndproc;
+    case CTL_REBAR: return (void *)sys_rebar_wndproc;
+    case CTL_PROGRESS: return (void *)sys_progress_wndproc;
+    case CTL_TRACKBAR: return (void *)sys_trackbar_wndproc;
+    case CTL_UPDOWN: return (void *)sys_updown_wndproc;
+    case CTL_TAB: return (void *)sys_tab_wndproc;
+    case CTL_LISTVIEW: return (void *)sys_listview_wndproc;
+    case CTL_HEADER: return (void *)sys_header_wndproc;
+    case CTL_TOOLTIP: return (void *)sys_tooltip_wndproc;
+    default: return (void *)sys_quiet_wndproc;
+    }
+}
+static bool sys_class_info(const char *n, void **proc, uint32_t *style, uintptr_t *bg, int *extra) {
+    int kind = -1;
+    if (!n) return false;
+    if (!strcasecmp(n, "BUTTON")) kind = CTL_BUTTON;
+    else if (!strcasecmp(n, "STATIC")) kind = CTL_STATIC;
+    else if (!strcasecmp(n, "EDIT") || !strcasecmp(n, "RichEdit20A") || !strcasecmp(n, "RichEdit20W") || !strcasecmp(n, "RichEdit50W") || !strcasecmp(n, "RICHEDIT")) kind = CTL_EDIT;
+    else if (!strcasecmp(n, "LISTBOX") || !strcasecmp(n, "ComboLBox")) kind = CTL_LISTBOX;
+    else if (!strcasecmp(n, "COMBOBOX") || !strcasecmp(n, "ComboBoxEx32")) kind = CTL_COMBO;
+    else if (!strcasecmp(n, "SysTreeView32")) kind = CTL_TREE;
+    else if (!strcasecmp(n, "SCROLLBAR")) kind = CTL_SCROLLBAR;
+    else { int c = cc_class(n); if (c >= 0) kind = c; }
+    if (kind < 0) return false;
+    *proc = sys_wndproc_for_kind(kind);
+    *style = 0x0000000B;       /* CS_VREDRAW | CS_HREDRAW | CS_DBLCLKS */
+    *bg = (kind == CTL_EDIT || kind == CTL_LISTBOX || kind == CTL_COMBO || kind == CTL_TREE || kind == CTL_LISTVIEW || kind == CTL_QUIET) ? 6 : 16;
+    *extra = 0;
+    return true;
+}
+static void draw_ctl_kind(w32win_t *w, int kind) {
+    int sv = w->ctl; w->ctl = kind; draw_control(w); w->ctl = sv;
+}
+typedef struct { UINT type, id, item, action, state; uintptr_t hwnd, hdc; int32_t rc[4]; uintptr_t data; } sys_dis_t;
+static void erase_ctl_bg(w32win_t *w) {
+    w32win_t *t = top_of(w); if (!t || !t->top || !t->top->surf) return;
+    canvas_t *s = t->top->surf; int ox, oy; abs_origin(w, &ox, &oy);
+    uint32_t bg = T.face;
+    int px[4] = { ox - 2, ox + w->w + 1, ox + w->w / 2, ox + w->w / 2 };
+    int py[4] = { oy + w->h / 2, oy + w->h / 2, oy - 2, oy + w->h + 1 };
+    for (int i = 0; i < 4; i++) if (px[i] >= 0 && py[i] >= 0 && px[i] < s->w && py[i] < s->h) { bg = get_pixel(s, px[i], py[i]); break; }
+    rect_t old = canvas_push_clip(s, R(ox, oy, w->w, w->h));
+    fill_rect(s, ox, oy, w->w, w->h, bg);
+    s->clip = old;
+}
+static LRESULT WINAPI sys_ctl_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp, int kind) {
+    w32win_t *w = W(h); if (!w) return 0;
+    if (msg == WM_NCCREATE || msg == WM_CREATE) return default_proc(w, msg, wp, lp);
+    if (kind == CTL_BUTTON) {
+        if (msg == WM_LBUTTONDOWN) {
+            SetFocus(h); w->pressed = true; w->hot = true;
+            draw_ctl_kind(w, kind);
+            return 0;
+        }
+        if (msg == WM_MOUSEMOVE) {
+            int lx = (int16_t)(lp & 0xFFFF), ly = (int16_t)((lp >> 16) & 0xFFFF);
+            bool inside = lx >= 0 && ly >= 0 && lx < w->w && ly < w->h;
+            if (inside != w->hot) { w->hot = inside; draw_ctl_kind(w, kind); }
+            return 0;
+        }
+        if (msg == WM_LBUTTONUP) {
+            int lx = (int16_t)(lp & 0xFFFF), ly = (int16_t)((lp >> 16) & 0xFFFF);
+            bool inside = lx >= 0 && ly >= 0 && lx < w->w && ly < w->h;
+            bool was = w->pressed;
+            w->pressed = false; w->hot = inside;
+            draw_ctl_kind(w, kind);
+            if (was && inside && w->enabled) notify_cmd(w, BN_CLICKED);
+            return 0;
+        }
+    }
+    if (msg == WM_SETTEXT) {
+        char a[4096];
+        if (w->unicode) { if (lp) w2u((const WCHAR *)lp, a, sizeof a); else a[0] = 0; }
+        else strlcpy(a, lp ? (const char *)lp : "", sizeof a);
+        strlcpy(w->text, a, sizeof w->text);
+        if (kind == CTL_STATIC) erase_ctl_bg(w);
+        draw_ctl_kind(w, kind);
+        return 1;
+    }
+    if (msg == WM_GETTEXT) {
+        if (!lp) return 0;
+        if (w->unicode) return u2w(w->text, (WCHAR *)lp, (int)wp);
+        strlcpy((char *)lp, w->text, wp); return strlen((char *)lp);
+    }
+    if (msg == WM_GETTEXTLENGTH) return w->unicode ? utf8_wlen(w->text) : strlen(w->text);
+    if (kind == CTL_LISTBOX && (w->style & 0x30) && msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc0 = BeginPaint(h, &ps);
+        (void)hdc0;
+        w->need_paint = false;
+        w32win_t *t = top_of(w);
+        canvas_t *s = t && t->top ? t->top->surf : NULL;
+        int ox, oy; abs_origin(w, &ox, &oy);
+        rect_t r = R(ox, oy, w->w, w->h);
+        if (s) {
+            draw_sunken_box(s, r, w->enabled ? T.window_bg : T.face);
+            rect_t old = canvas_push_clip(s, R(r.x + 2, r.y + 2, r.w - 4, r.h - 4));
+            fill_rect(s, r.x + 2, r.y + 2, r.w - 4, r.h - 4, w->enabled ? T.window_bg : T.face);
+            s->clip = old;
+            wm_need_redraw = true;
+        }
+        HDC dc = GetDC(h);
+        int f = ctl_font(w), y = 2;
+        for (int i = w->lb_top; i < w->lb_n; i++) {
+            int ih = lb_item_height(w, i, f);
+            if (y >= w->h - 2) break;
+            sys_dis_t dis; memset(&dis, 0, sizeof dis);
+            dis.type = 2; dis.id = (UINT)w->id; dis.item = (UINT)i; dis.action = 1;
+            dis.state = (i == w->lb_sel ? 1 : 0) | (w->enabled ? 0 : 4);
+            dis.hwnd = (uintptr_t)w; dis.hdc = (uintptr_t)dc;
+            dis.rc[0] = 2; dis.rc[1] = y; dis.rc[2] = w->w - 2; dis.rc[3] = MIN(y + ih, w->h - 2);
+            dis.data = w->lb_data ? w->lb_data[i] : 0;
+            send(w->parent, 0x2B, w->id, (uintptr_t)&dis);
+            y += ih;
+        }
+        ReleaseDC(h, dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(h, &ps);
+        (void)hdc;
+        w->need_paint = false;
+        if (kind == CTL_STATIC) erase_ctl_bg(w);
+        draw_ctl_kind(w, kind);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    int save = w->ctl; w->ctl = kind;
+    LRESULT xr;
+    if (w->unicode && (kind == CTL_LISTBOX || kind == CTL_COMBO) && list_msg(w, msg, wp, lp, &xr, true)) { w->ctl = save; return xr; }
+    if (w->unicode && kind == CTL_EDIT && msg == 0xC2) {                                     /* EM_REPLACESEL (Unicode) */
+        char a[4096]; if (lp) w2u((const WCHAR *)lp, a, sizeof a); else a[0] = 0;
+        strlcat(w->text, a, sizeof w->text); draw_control(w); w->ctl = save; return 0;
+    }
+    if (ctl_msg_ext(w, msg, wp, lp, &xr)) { w->ctl = save; return xr; }
+    w->ctl = save;
+    return default_proc(w, msg, wp, lp);
+}
 static ATOM WINAPI RegisterClassW(const WNDCLASSW_ *wc) { ATOM a = class_w(wc->name, wc->proc, wc->bg, wc->style, wc->wnd_extra); if (a) class_menu_w(wc->name, wc->inst, wc->menu); return a; }
 static ATOM WINAPI RegisterClassExW(const WNDCLASSEXW_ *wc) { ATOM a = class_w(wc->name, wc->proc, wc->bg, wc->style, wc->wnd_extra); if (a) class_menu_w(wc->name, wc->inst, wc->menu); return a; }
 static BOOL WINAPI UnregisterClassW(const WCHAR *n, HINSTANCE h) { return 1; }
 static BOOL WINAPI GetClassInfoW(HINSTANCE h, const WCHAR *n, WNDCLASSW_ *wc) {
     char a[64]; if ((uintptr_t)n < 0x10000) return 0; w2u(n, a, sizeof a);
-    w32cls_t *c = find_class(a); if (!c) return 0;
+    w32cls_t *c = find_class(a);
+    if (!c) {
+        void *proc; uint32_t style; uintptr_t bg; int extra;
+        if (sys_class_info(a, &proc, &style, &bg, &extra)) {
+            memset(wc, 0, sizeof *wc); wc->style = style; wc->proc = proc; wc->wnd_extra = extra; wc->bg = bg; wc->cursor = (HANDLE)0x20001; wc->name = n;
+            return 1;
+        }
+    }
+    if (!c) return 0;
     memset(wc, 0, sizeof *wc); wc->proc = c->proc; wc->bg = c->brush; wc->wnd_extra = c->wnd_extra; wc->name = n;
     return 1;
 }
@@ -862,7 +1068,11 @@ static int load_string(HINSTANCE inst, UINT id, WCHAR **out) {
 static int WINAPI LoadStringW(HINSTANCE inst, UINT id, WCHAR *buf, int cap) {
     WCHAR *s; int n = load_string(inst, id, &s);
     if (n < 0) { if (cap > 0) buf[0] = 0; return 0; }
-    if (cap == 0) { *(WCHAR **)buf = s; return n; }                              /* a pointer to the read-only string */
+    if (cap == 0) {                                                             /* a pointer to the read-only string */
+        if (P && P->wow) { uint32_t q = (uint32_t)(uintptr_t)s; memcpy(buf, &q, 4); }
+        else *(WCHAR **)buf = s;
+        return n;
+    }
     int k = MIN(n, cap - 1); memcpy(buf, s, k * 2); buf[k] = 0;
     return k;
 }
@@ -1085,7 +1295,15 @@ static BOOL WINAPI EnableScrollBar(HWND h, UINT bar, UINT arrows) { return 1; }
 static BOOL WINAPI IsWindowUnicode(HWND h) { w32win_t *w = W(h); return w && w->unicode; }
 static LRESULT WINAPI CallWindowProcW(void *fn, HWND h, UINT msg, WPARAM wp, LPARAM lp) { return call_wndproc(fn, h, msg, wp, lp); }
 static LRESULT WINAPI SendMessageTimeoutA(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT f, UINT t, uintptr_t *r) { LRESULT x = SendMessageA(h, m, wp, lp); if (r) *r = x; return 1; }
-static BOOL WINAPI SendNotifyMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) { SendMessageA(h, m, wp, lp); return 1; }
+static BOOL WINAPI SendNotifyMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    w32_proc_t *p = P; w32win_t *w = W(h);
+    if (h && !w) return 0;
+    /* As on Windows, a message to another thread/process is posted to that
+     * thread's queue rather than running its window procedure in this process's
+     * address space (each program's image is mapped at its own base). */
+    if (w && w->proc != p) { w32_post(w->proc, h, m, wp, lp); return 1; }
+    SendMessageA(h, m, wp, lp); return 1;
+}
 static UINT WINAPI RegisterWindowMessageW(const WCHAR *s) { return 0xC100 + (w_len(s) & 0xFF); }
 static BOOL WINAPI SystemParametersInfoW(UINT a, UINT b, void *p, UINT f) { return SystemParametersInfoA(a, b, p, f); }
 static HWND WINAPI FindWindowW(const WCHAR *c, const WCHAR *t) { char a[256]; if (!t) return 0; w2u(t, a, sizeof a); return FindWindowA(NULL, a); }
@@ -1107,7 +1325,11 @@ static BOOL WINAPI SetWindowTextA_alias(HWND h, const char *t) { return SetWindo
 static BOOL WINAPI DestroyCursor(HANDLE c) { return 1; }
 static HANDLE WINAPI CopyIcon(HANDLE i) { return i; }
 static HANDLE WINAPI CreateIconIndirect(void *ii) { return 0x20002; }
-static BOOL WINAPI GetIconInfo(HANDLE i, void *ii) { memset(ii, 0, sizeof(void *) == 8 ? 32 : 20); return 1; }
+static BOOL WINAPI GetIconInfo(HANDLE i, void *ii) {
+    /* ICONINFO has two HBITMAP fields: 20 bytes for a 32-bit caller, 32 for 64-bit */
+    memset(ii, 0, (P && P->wow) ? 20 : (sizeof(void *) == 8 ? 32 : 20));
+    return 1;
+}
 static HANDLE WINAPI CopyImage(HANDLE h, UINT t, int cx, int cy, UINT f) { return h; }
 static BOOL WINAPI ClipCursor(const RECT32 *r) { return 1; }
 static BOOL WINAPI GetClipCursor(RECT32 *r) { r->l = r->t = 0; r->r = SCREEN_W; r->b = SCREEN_H; return 1; }
@@ -1276,7 +1498,214 @@ static BOOL WINAPI ImmAssociateContext(HWND h, HANDLE c) { return 0; }
 static LONG WINAPI CoInitialize(void *r) { return 0; }
 static LONG WINAPI CoInitializeEx(void *r, DWORD f) { return 0; }
 static void WINAPI CoUninitialize(void) {}
-static LONG WINAPI CoCreateInstance(const void *clsid, void *outer, DWORD ctx, const void *iid, void **out) { if (out) *out = NULL; return (LONG)0x80040154; }   /* REGDB_E_CLASSNOTREG */
+/* ---------------- ShellLink (CLSID_ShellLink) COM object ---------------- */
+#define SL_OK ((int32_t)0)
+#define SL_E_POINTER ((int32_t)0x80004003)
+#define SL_E_NOINTERFACE ((int32_t)0x80004002)
+#define SL_E_NOTIMPL ((int32_t)0x80004001)
+#define SL_E_INVALIDARG ((int32_t)0x80070057)
+enum { SL_IF_LINK = 0, SL_IF_PERSIST = 1, SL_IF_COUNT };
+typedef struct { int iface, index, nargs; const char *name; } sl_method_t;
+static const sl_method_t sl_methods[] = {
+    { SL_IF_LINK, 0, 2, "QueryInterface" }, { SL_IF_LINK, 1, 0, "AddRef" }, { SL_IF_LINK, 2, 0, "Release" },
+    { SL_IF_LINK, 3, 4, "GetPath" }, { SL_IF_LINK, 4, 1, "GetIDList" }, { SL_IF_LINK, 5, 1, "SetIDList" },
+    { SL_IF_LINK, 6, 2, "GetDescription" }, { SL_IF_LINK, 7, 1, "SetDescription" },
+    { SL_IF_LINK, 8, 2, "GetWorkingDirectory" }, { SL_IF_LINK, 9, 1, "SetWorkingDirectory" },
+    { SL_IF_LINK, 10, 2, "GetArguments" }, { SL_IF_LINK, 11, 1, "SetArguments" },
+    { SL_IF_LINK, 12, 1, "GetHotkey" }, { SL_IF_LINK, 13, 1, "SetHotkey" },
+    { SL_IF_LINK, 14, 1, "GetShowCmd" }, { SL_IF_LINK, 15, 1, "SetShowCmd" },
+    { SL_IF_LINK, 16, 3, "GetIconLocation" }, { SL_IF_LINK, 17, 2, "SetIconLocation" },
+    { SL_IF_LINK, 18, 2, "SetRelativePath" }, { SL_IF_LINK, 19, 2, "Resolve" }, { SL_IF_LINK, 20, 1, "SetPath" },
+    { SL_IF_PERSIST, 0, 2, "QueryInterface" }, { SL_IF_PERSIST, 1, 0, "AddRef" }, { SL_IF_PERSIST, 2, 0, "Release" },
+    { SL_IF_PERSIST, 3, 1, "GetClassID" }, { SL_IF_PERSIST, 4, 0, "IsDirty" },
+    { SL_IF_PERSIST, 5, 2, "Load" }, { SL_IF_PERSIST, 6, 2, "Save" }, { SL_IF_PERSIST, 7, 1, "SaveCompleted" },
+    { SL_IF_PERSIST, 8, 1, "GetCurFile" },
+};
+static void *sl_vtables[SL_IF_COUNT][32];
+static void build_vtables(void);
+static const char *const sl_iface_names[SL_IF_COUNT] = { "IShellLinkW", "IPersistFile" };
+WOW_VT_FOR(sl_vt_for, sl_vtables, 32, sl_methods, ARRAY_LEN(sl_methods), sl_iface_names)
+static const uint8_t sl_iid_unknown[16] = { 0x00,0x00,0x00,0x00, 0x00,0x00, 0x00,0x00, 0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46 };
+static const uint8_t sl_iid_shelllinkw[16] = { 0xF9,0x14,0x02,0x00, 0x00,0x00, 0x00,0x00, 0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46 };
+static const uint8_t sl_iid_shelllinka[16] = { 0xEE,0x14,0x02,0x00, 0x00,0x00, 0x00,0x00, 0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46 };
+static const uint8_t sl_iid_persistfile[16] = { 0x0B,0x01,0x00,0x00, 0x00,0x00, 0x00,0x00, 0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46 };
+static const uint8_t sl_iid_persist[16] = { 0x0C,0x01,0x00,0x00, 0x00,0x00, 0x00,0x00, 0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46 };
+static const uint8_t sl_clsid_shelllink[16] = { 0x01,0x14,0x02,0x00, 0x00,0x00, 0x00,0x00, 0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46 };
+typedef struct shelllink shelllink_t;
+typedef struct { void **vt; shelllink_t *owner; } sl_persist_t;
+struct shelllink {
+    void **vt;
+    int refs;
+    WCHAR path[520], desc[260], wd[520], args[1024], icon[520], rel[520], saved[520];
+    int icon_index, show_cmd, dirty;
+    uint16_t hotkey;
+    sl_persist_t persist;
+};
+static int sl_wlen(const WCHAR *s) { int n = 0; while (s && s[n]) n++; return n; }
+static void sl_wcpy(WCHAR *d, int cap, const WCHAR *s) { int i = 0; if (s) while (s[i] && i < cap - 1) { d[i] = s[i]; i++; } d[i] = 0; }
+static uint16_t sl_rd16(const void *p) { const uint8_t *b = p; return (uint16_t)(b[0] | (b[1] << 8)); }
+static void sl_wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void sl_wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static shelllink_t *sl_owner(void *self) {
+    if (((void **)self)[0] == (void *)sl_vt_for(SL_IF_PERSIST)) return ((sl_persist_t *)self)->owner;
+    return (shelllink_t *)self;
+}
+static int32_t WINAPI sl_qi(void *self, const void *iid, void **out) {
+    if (!out) return SL_E_POINTER;
+    *out = NULL;
+    if (!iid) return SL_E_POINTER;
+    shelllink_t *o = sl_owner(self);
+    void *res = NULL;
+    if (!memcmp(iid, sl_iid_shelllinkw, 16) || !memcmp(iid, sl_iid_shelllinka, 16) || !memcmp(iid, sl_iid_unknown, 16)) res = o;
+    else if (!memcmp(iid, sl_iid_persistfile, 16) || !memcmp(iid, sl_iid_persist, 16)) res = &o->persist;
+    else return SL_E_NOINTERFACE;
+    *out = res; o->refs++;
+    return SL_OK;
+}
+static uint32_t WINAPI sl_addref(void *self) { shelllink_t *o = sl_owner(self); return ++o->refs; }
+static uint32_t WINAPI sl_release(void *self) {
+    shelllink_t *o = sl_owner(self);
+    if (--o->refs > 0) return o->refs;
+    o->vt = NULL;
+    w32_free(w32_cur(), o);
+    return 0;
+}
+static int32_t WINAPI sl_getpath(shelllink_t *self, WCHAR *file, int cch, void *pfd, DWORD flags) {
+    (void)flags;
+    if (file && cch > 0) { int n = sl_wlen(self->path); if (n > cch - 1) n = cch - 1; memcpy(file, self->path, n * 2); file[n] = 0; }
+    if (pfd) memset(pfd, 0, 592);
+    return SL_OK;
+}
+static int32_t WINAPI sl_getidlist(shelllink_t *self, void **ppidl) { (void)self; if (ppidl) *ppidl = NULL; return SL_E_NOTIMPL; }
+static int32_t WINAPI sl_setidlist(shelllink_t *self, const void *pidl) { (void)self; (void)pidl; return SL_OK; }
+static int32_t WINAPI sl_getdesc(shelllink_t *self, WCHAR *name, int cch) { if (!name || cch <= 0) return SL_E_INVALIDARG; int n = sl_wlen(self->desc); if (n > cch - 1) n = cch - 1; memcpy(name, self->desc, n * 2); name[n] = 0; return SL_OK; }
+static int32_t WINAPI sl_setdesc(shelllink_t *self, const WCHAR *name) { sl_wcpy(self->desc, ARRAY_LEN(self->desc), name); self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_getwd(shelllink_t *self, WCHAR *dir, int cch) { if (!dir || cch <= 0) return SL_E_INVALIDARG; int n = sl_wlen(self->wd); if (n > cch - 1) n = cch - 1; memcpy(dir, self->wd, n * 2); dir[n] = 0; return SL_OK; }
+static int32_t WINAPI sl_setwd(shelllink_t *self, const WCHAR *dir) { sl_wcpy(self->wd, ARRAY_LEN(self->wd), dir); self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_getargs(shelllink_t *self, WCHAR *args, int cch) { if (!args || cch <= 0) return SL_E_INVALIDARG; int n = sl_wlen(self->args); if (n > cch - 1) n = cch - 1; memcpy(args, self->args, n * 2); args[n] = 0; return SL_OK; }
+static int32_t WINAPI sl_setargs(shelllink_t *self, const WCHAR *args) { sl_wcpy(self->args, ARRAY_LEN(self->args), args); self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_gethotkey(shelllink_t *self, uint16_t *hk) { if (hk) *hk = self->hotkey; return SL_OK; }
+static int32_t WINAPI sl_sethotkey(shelllink_t *self, uint16_t hk) { self->hotkey = hk; self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_getshowcmd(shelllink_t *self, int *cmd) { if (cmd) *cmd = self->show_cmd; return SL_OK; }
+static int32_t WINAPI sl_setshowcmd(shelllink_t *self, int cmd) { self->show_cmd = cmd; self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_geticon(shelllink_t *self, WCHAR *path, int cch, int *idx) {
+    if (path && cch > 0) { int n = sl_wlen(self->icon); if (n > cch - 1) n = cch - 1; memcpy(path, self->icon, n * 2); path[n] = 0; }
+    if (idx) *idx = self->icon_index;
+    return SL_OK;
+}
+static int32_t WINAPI sl_seticon(shelllink_t *self, const WCHAR *path, int idx) { sl_wcpy(self->icon, ARRAY_LEN(self->icon), path); self->icon_index = idx; self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_setrelpath(shelllink_t *self, const WCHAR *path, DWORD reserved) { (void)reserved; sl_wcpy(self->rel, ARRAY_LEN(self->rel), path); self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_resolve(shelllink_t *self, uintptr_t hwnd, DWORD flags) { (void)self; (void)hwnd; (void)flags; return SL_OK; }
+static int32_t WINAPI sl_setpath(shelllink_t *self, const WCHAR *file) { sl_wcpy(self->path, ARRAY_LEN(self->path), file); self->dirty = 1; return SL_OK; }
+static int32_t WINAPI sl_getclassid(sl_persist_t *self, void *clsid) { (void)self; if (!clsid) return SL_E_POINTER; memcpy(clsid, sl_clsid_shelllink, 16); return SL_OK; }
+static int32_t WINAPI sl_isdirty(sl_persist_t *self) { (void)self; return 1; /* S_FALSE */ }
+static int32_t WINAPI sl_load(sl_persist_t *self, const WCHAR *file, DWORD mode) { (void)self; (void)file; (void)mode; return SL_E_NOTIMPL; }
+static void sl_putstr(uint8_t *buf, int *o, const WCHAR *s) {
+    int n = sl_wlen(s); if (n > 65534) n = 65534;
+    sl_wr16(buf + *o, (uint16_t)n); *o += 2;
+    memcpy(buf + *o, s, n * 2); *o += n * 2;
+}
+static int32_t WINAPI sl_save(sl_persist_t *self, const WCHAR *file, BOOL remember) {
+    shelllink_t *o = self->owner;
+    if (!file) return SL_E_POINTER;
+    char path[1024]; w2u(file, path, sizeof path);
+    if (!(isalpha((unsigned char)path[0]) && path[1] == ':') && path[0] != '\\' && path[0] != '/') {
+        char tmp[1024]; path_join(tmp, sizeof tmp, P ? P->cwd : "C:\\", path);
+        strlcpy(path, tmp, sizeof path);
+    }
+    if (path[0] == '\\' || path[0] == '/') { char tmp[1024]; snprintf(tmp, sizeof tmp, "C:%s", path); strlcpy(path, tmp, sizeof path); }
+    path_normalize(path);
+    uint8_t buf[4096]; int p = 0;
+    sl_wr32(buf + p, 0x4C); p += 4;
+    memcpy(buf + p, sl_clsid_shelllink, 16); p += 16;
+    uint32_t flags = 0x00000002 | 0x00000080;      /* HasLinkInfo | IsUnicode */
+    if (o->desc[0]) flags |= 0x00000004;           /* HasName */
+    if (o->wd[0]) flags |= 0x00000010;             /* HasWorkingDir */
+    if (o->args[0]) flags |= 0x00000020;           /* HasArguments */
+    if (o->icon[0]) flags |= 0x00000040;           /* HasIconLocation */
+    sl_wr32(buf + p, flags); p += 4;
+    sl_wr32(buf + p, 0x80); p += 4;                /* FILE_ATTRIBUTE_NORMAL */
+    p += 24;                                       /* creation/access/write FILETIMEs */
+    sl_wr32(buf + p, 0); p += 4;                   /* file size */
+    sl_wr32(buf + p, (uint32_t)o->icon_index); p += 4;
+    int sc = o->show_cmd; if (sc < 1 || sc > 7) sc = 1;
+    sl_wr32(buf + p, (uint32_t)sc); p += 4;
+    sl_wr16(buf + p, o->hotkey); p += 2;
+    sl_wr16(buf + p, 0); p += 2;                   /* Reserved1 */
+    sl_wr32(buf + p, 0); p += 4;                   /* Reserved2 */
+    sl_wr32(buf + p, 0); p += 4;                   /* Reserved3 */
+    char patha[1024]; w2u(o->path, patha, sizeof patha);
+    int li = p;
+    int vol_off = 28, vol_size = 17, base_off = 28 + vol_size;
+    int base_len = (int)strlen(patha) + 1;
+    int suffix_off = base_off + base_len;
+    int li_size = suffix_off + 1;
+    sl_wr32(buf + p, (uint32_t)li_size); p += 4;
+    sl_wr32(buf + p, 0x1C); p += 4;                /* LinkInfoHeaderSize */
+    sl_wr32(buf + p, 1); p += 4;                   /* VolumeIDAndLocalBasePath */
+    sl_wr32(buf + p, (uint32_t)vol_off); p += 4;
+    sl_wr32(buf + p, (uint32_t)base_off); p += 4;
+    sl_wr32(buf + p, 0); p += 4;                   /* CommonNetworkRelativeLinkOffset */
+    sl_wr32(buf + p, (uint32_t)suffix_off); p += 4;
+    (void)li;
+    sl_wr32(buf + p, (uint32_t)vol_size); p += 4;
+    sl_wr32(buf + p, 3); p += 4;                   /* DRIVE_FIXED */
+    sl_wr32(buf + p, 0); p += 4;                   /* serial */
+    sl_wr32(buf + p, 0x10); p += 4;                /* VolumeLabelOffset */
+    buf[p++] = 0;                                  /* empty volume label */
+    if (base_len > 1) memcpy(buf + p, patha, base_len - 1);
+    p += base_len - 1; buf[p++] = 0;
+    buf[p++] = 0;                                  /* empty CommonPathSuffix */
+    if (o->desc[0]) sl_putstr(buf, &p, o->desc);
+    if (o->rel[0]) sl_putstr(buf, &p, o->rel);
+    if (o->wd[0]) sl_putstr(buf, &p, o->wd);
+    if (o->args[0]) sl_putstr(buf, &p, o->args);
+    if (o->icon[0]) sl_putstr(buf, &p, o->icon);
+    vnode_t *n = vfs_resolve(path, NULL);
+    if (!n) n = vfs_create(path, NULL, false);
+    if (!n || n->dir || !vfs_write_node(n, buf, (uint32_t)p)) return (int32_t)0x80070005;
+    if (remember) sl_wcpy(o->saved, ARRAY_LEN(o->saved), file);
+    o->dirty = 0;
+    return SL_OK;
+}
+static int32_t WINAPI sl_savecompleted(sl_persist_t *self, const WCHAR *file) { (void)self; (void)file; return SL_OK; }
+static int32_t WINAPI sl_getcurfile(sl_persist_t *self, WCHAR **out) {
+    if (!out) return SL_E_POINTER;
+    shelllink_t *o = self->owner;
+    int n = sl_wlen(o->saved);
+    WCHAR *p = w32_alloc(w32_cur(), (uint32_t)((n + 1) * sizeof(WCHAR)));
+    if (!p) return (int32_t)0x8007000E;
+    memcpy(p, o->saved, (n + 1) * sizeof(WCHAR));
+    *out = p;
+    return SL_OK;
+}
+static void build_vtables(void) {
+    static bool ready;
+    if (ready) return;
+    void *link_vt[21] = { sl_qi, sl_addref, sl_release, sl_getpath, sl_getidlist, sl_setidlist, sl_getdesc, sl_setdesc,
+                          sl_getwd, sl_setwd, sl_getargs, sl_setargs, sl_gethotkey, sl_sethotkey, sl_getshowcmd, sl_setshowcmd,
+                          sl_geticon, sl_seticon, sl_setrelpath, sl_resolve, sl_setpath };
+    memcpy(sl_vtables[SL_IF_LINK], link_vt, sizeof link_vt);
+    void *persist_vt[9] = { sl_qi, sl_addref, sl_release, sl_getclassid, sl_isdirty, sl_load, sl_save, sl_savecompleted, sl_getcurfile };
+    memcpy(sl_vtables[SL_IF_PERSIST], persist_vt, sizeof persist_vt);
+    ready = true;
+}
+static LONG WINAPI CoCreateInstance(const void *clsid, void *outer, DWORD ctx, const void *iid, void **out) {
+    (void)outer; (void)ctx;
+    if (out) *out = NULL;
+    if (!clsid || !iid || !out) return SL_E_POINTER;
+    if (memcmp(clsid, sl_clsid_shelllink, 16)) return (LONG)0x80040154;   /* REGDB_E_CLASSNOTREG */
+    build_vtables();
+    shelllink_t *o = w32_alloc(w32_cur(), sizeof *o);
+    if (!o) return (LONG)0x8007000E;
+    memset(o, 0, sizeof *o);
+    o->vt = sl_vt_for(SL_IF_LINK); o->refs = 1; o->show_cmd = 1;
+    o->persist.vt = sl_vt_for(SL_IF_PERSIST); o->persist.owner = o;
+    int32_t hr = sl_qi(o, iid, out);
+    if (hr != SL_OK) { sl_release(o); return (LONG)hr; }
+    o->refs--;                                     /* drop the creation reference */
+    return SL_OK;
+}
 static void *WINAPI CoTaskMemAlloc(uintptr_t n) { return w32_alloc(P, n ? n : 1); }
 static void WINAPI CoTaskMemFree(void *p) { if (p) w32_free(P, p); }
 static LONG WINAPI OleInitialize(void *r) { return 0; }

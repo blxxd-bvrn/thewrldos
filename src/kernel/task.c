@@ -45,11 +45,11 @@ static void task_trampoline(void) {
     task_exit(0);
 }
 
-task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size) {
+static task_t *task_create_impl(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size, bool low_stack) {
     if (!stack_size) stack_size = 64 * 1024;
     /* NULL when memory runs out (callers must check) */
     task_t *t = kzalloc(sizeof(task_t));
-    if (t) t->stack = kmalloc(stack_size);
+    if (t) t->stack = low_stack ? kmalloc_low(stack_size) : kmalloc(stack_size);
     if (!t || !t->stack) { klog("task: not enough memory to start '%s'", name); kfree(t); return NULL; }
     t->stack_size = stack_size;
     t->pid = next_pid++;
@@ -82,6 +82,14 @@ task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t
     irq_restore(f);
     klog("task: created pid %d '%s'", t->pid, t->name);
     return t;
+}
+task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size) {
+    return task_create_impl(name, entry, arg, stack_size, false);
+}
+/* A task whose stack is used by a 32-bit program (WoW64): the kernel stack
+ * pointer becomes ESP in compatibility mode, so it must be below 4 GiB. */
+task_t *task_create_low(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size) {
+    return task_create_impl(name, entry, arg, stack_size, true);
 }
 void task_set_cr3(task_t *t, uintptr_t cr3) { t->cr3 = cr3; }
 

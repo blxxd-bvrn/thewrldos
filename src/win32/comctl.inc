@@ -699,7 +699,10 @@ static bool listview_msg(w32win_t *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *res
     case 0x1030: case 0x1051: {                                                     /* LVM_SORTITEMS(EX): a stable insertion sort with the program's comparer */
         int (WINAPI *cmp)(LPARAM, LPARAM, LPARAM) = (void *)lp;
         for (int i = 1; i < v->n; i++) for (int j = i; j > 0; j--) {
-            int c = m == 0x1030 ? cmp(v->it[j - 1].data, v->it[j].data, wp) : cmp(j - 1, j, wp);
+            LPARAM a = m == 0x1030 ? v->it[j - 1].data : (LPARAM)(j - 1);
+            LPARAM b = m == 0x1030 ? v->it[j].data : (LPARAM)j;
+            int c = WOW_CB((void *)cmp) ? (int)wow_call3((void *)cmp, (uintptr_t)a, (uintptr_t)b, (uintptr_t)wp)
+                                        : cmp(a, b, wp);
             if (c <= 0) break;
             lvitem_t t = v->it[j]; v->it[j] = v->it[j - 1]; v->it[j - 1] = t;
         }

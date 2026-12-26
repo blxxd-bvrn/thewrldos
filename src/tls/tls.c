@@ -286,3 +286,53 @@ void sha256_hex(const void *data, uint32_t len, char out[65]) {
     if (!init_once(e, sizeof e) || psa_hash_compute(PSA_ALG_SHA_256, data, len, h, sizeof h, &hl) != PSA_SUCCESS) { strcpy(out, "?"); return; }
     for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", h[i]);
 }
+
+/* ---- streaming hashes for the Win32 bcrypt.dll implementation (src/win32/bcrypt.c).
+ * The contexts are allocated below 4 GiB because a 32-bit program may see them only as
+ * an opaque 32-bit handle; the actual digest work is Mbed TLS's PSA hash API. ---- */
+extern void *kmalloc_low(size_t n);
+extern void kfree(void *p);
+typedef struct { psa_hash_operation_t op; int active; } wrld_hash_ctx_t;
+static int hash_crypto_ready;
+void *wrld_hash_new(int alg) {
+    if (!hash_crypto_ready) {
+        if (psa_crypto_init() != PSA_SUCCESS) return NULL;
+        hash_crypto_ready = 1;
+    }
+    psa_algorithm_t a;
+    switch (alg) {
+    case 1: a = PSA_ALG_SHA_1; break;
+    case 2: a = PSA_ALG_SHA_224; break;
+    case 3: a = PSA_ALG_SHA_256; break;
+    case 4: a = PSA_ALG_SHA_384; break;
+    case 5: a = PSA_ALG_SHA_512; break;
+    default: return NULL;
+    }
+    wrld_hash_ctx_t *h = kmalloc_low(sizeof *h);
+    if (!h) return NULL;
+    memset(h, 0, sizeof *h);
+    if (psa_hash_setup(&h->op, a) != PSA_SUCCESS) { kfree(h); return NULL; }
+    h->active = 1;
+    return h;
+}
+int wrld_hash_update(void *v, const void *data, size_t n) {
+    wrld_hash_ctx_t *h = v;
+    if (!h || !h->active) return -1;
+    if (!n) return 0;
+    return psa_hash_update(&h->op, data, n) == PSA_SUCCESS ? 0 : -1;
+}
+int wrld_hash_finish(void *v, void *out, size_t cap, size_t *len) {
+    wrld_hash_ctx_t *h = v;
+    if (!h || !h->active || !out || !len) return -1;
+    size_t got = 0;
+    if (psa_hash_finish(&h->op, out, cap, &got) != PSA_SUCCESS) return -1;
+    h->active = 0;
+    *len = got;
+    return 0;
+}
+void wrld_hash_free(void *v) {
+    wrld_hash_ctx_t *h = v;
+    if (!h) return;
+    if (h->active) { psa_hash_abort(&h->op); h->active = 0; }
+    kfree(h);
+}

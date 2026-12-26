@@ -262,6 +262,56 @@ static GpStatus WINAPI GdipGetImageGraphicsContext(void *img, void **out) {
     *out = g;
     return GpOk;
 }
+static GpStatus WINAPI GdipCreateFromHDC(uintptr_t hdc, void **out) {
+    dc_t *d = DC(hdc);
+    if (!d || !d->surf || !out) return GpInvalidParameter;
+    gpgfx_t *g = kzalloc(sizeof *g);
+    if (!g) return GpOutOfMemory;
+    g->magic = GPGFX_MAGIC; g->c = d->surf; g->interp = 3;
+    *out = g;
+    return GpOk;
+}
+static GpStatus WINAPI GdipCreateBitmapFromGraphics(INT w, INT h, void *gfx, void **out) {
+    (void)gfx;
+    if (!out || w <= 0 || h <= 0) return GpInvalidParameter;
+    canvas_t *c = canvas_new(w, h);
+    if (!c) return GpOutOfMemory;
+    for (int i = 0; i < w * h; i++) c->px[i] = 0;
+    gpimage_t *im = img_new(c);
+    if (!im) return GpOutOfMemory;
+    *out = im;
+    return GpOk;
+}
+static GpStatus WINAPI GdipGraphicsClear(void *gfx, uint32_t color) {
+    gpgfx_t *g = GFX(gfx);
+    if (!g) return GpInvalidParameter;
+    for (int y = 0; y < g->c->h; y++)
+        for (int x = 0; x < g->c->w; x++) g->c->px[y * g->c->stride + x] = color;
+    return GpOk;
+}
+static GpStatus WINAPI GdipDrawImageRectI(void *gfx, void *img, INT x, INT y, INT w, INT h);
+static GpStatus WINAPI GdipDrawImageRect(void *gfx, void *img, float x, float y, float w, float h) {
+    return GdipDrawImageRectI(gfx, img, (INT)x, (INT)y, (INT)w, (INT)h);
+}
+static GpStatus WINAPI GdipImageGetFrameCount(void *img, const void *dim, UINT *count) {
+    (void)dim; if (!IMG(img) || !count) return GpInvalidParameter; *count = 1; return GpOk;
+}
+static GpStatus WINAPI GdipImageGetFrameDimensionsCount(void *img, UINT *count) {
+    if (!IMG(img) || !count) return GpInvalidParameter; *count = 1; return GpOk;
+}
+static GpStatus WINAPI GdipImageGetFrameDimensionsList(void *img, void *dims, UINT count) {
+    if (!IMG(img) || !dims || count < 1) return GpInvalidParameter;
+    memset(dims, 0, 16); return GpOk;
+}
+static GpStatus WINAPI GdipImageSelectActiveFrame(void *img, const void *dim, UINT idx) {
+    (void)dim; (void)idx; return IMG(img) ? GpOk : GpInvalidParameter;
+}
+static GpStatus WINAPI GdipGetPropertyItemSize(void *img, uint32_t propid, UINT *size) {
+    (void)propid; if (!IMG(img) || !size) return GpInvalidParameter; *size = 0; return 19;   /* PropertyNotFound */
+}
+static GpStatus WINAPI GdipGetPropertyItem(void *img, uint32_t propid, UINT size, void *buf) {
+    (void)propid; (void)size; (void)buf; return IMG(img) ? 19 : GpInvalidParameter;
+}
 static GpStatus WINAPI GdipDeleteGraphics(void *gfx) { gpgfx_t *g = GFX(gfx); if (!g) return GpInvalidParameter; g->magic = 0; kfree(g); return GpOk; }
 static GpStatus WINAPI GdipSetInterpolationMode(void *gfx, INT mode) { gpgfx_t *g = GFX(gfx); if (!g) return GpInvalidParameter; g->interp = mode; return GpOk; }
 static GpStatus WINAPI GdipSetCompositingQuality(void *gfx, INT q) { (void)q; return GFX(gfx) ? GpOk : GpInvalidParameter; }
@@ -305,6 +355,32 @@ static GpStatus WINAPI GdipDrawImageRectI(void *gfx, void *img, INT x, INT y, IN
     return GpOk;
 }
 static GpStatus WINAPI GdipDrawImageI(void *gfx, void *img, INT x, INT y) { gpimage_t *i = IMG(img); if (!i) return GpInvalidParameter; return GdipDrawImageRectI(gfx, img, x, y, i->c->w, i->c->h); }
+/* the source rectangle of the picture scaled into the destination rectangle */
+static GpStatus WINAPI GdipDrawImageRectRectI(void *gfx, void *img, INT dx, INT dy, INT dw, INT dh, INT sx, INT sy, INT sw, INT sh,
+                                              INT unit, void *attrs, void *cb, void *data) {
+    (void)unit; (void)attrs; (void)cb; (void)data;
+    gpgfx_t *g = GFX(gfx); gpimage_t *i = IMG(img);
+    if (!g || !i) return GpInvalidParameter;
+    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return GpOk;
+    canvas_t *d = g->c, *s = i->c;
+    for (int yy = MAX(0, dy); yy < MIN(d->h, dy + dh); yy++)
+        for (int xx = MAX(0, dx); xx < MIN(d->w, dx + dw); xx++) {
+            int px = sx + (int)(((int64_t)(xx - dx) * sw) / dw);
+            int py = sy + (int)(((int64_t)(yy - dy) * sh) / dh);
+            if (px < 0 || py < 0 || px >= s->w || py >= s->h) continue;
+            uint32_t p = s->px[py * s->stride + px];
+            uint32_t a = p >> 24;
+            if (a == 255) { d->px[yy * d->stride + xx] = p; continue; }
+            if (!a) continue;
+            uint32_t o = d->px[yy * d->stride + xx], oa = o >> 24;
+            uint32_t r = (((p >> 16) & 255) * a + ((o >> 16) & 255) * (255 - a)) / 255;
+            uint32_t gg = (((p >> 8) & 255) * a + ((o >> 8) & 255) * (255 - a)) / 255;
+            uint32_t b = ((p & 255) * a + (o & 255) * (255 - a)) / 255;
+            uint32_t na = a + oa * (255 - a) / 255;
+            d->px[yy * d->stride + xx] = na << 24 | r << 16 | gg << 8 | b;
+        }
+    return GpOk;
+}
 
 /* ---------------- encoders and saving: BMP and PNG ---------------- */
 typedef struct { uint32_t d1; uint16_t d2, d3; uint8_t d4[8]; } guid_t;
@@ -455,15 +531,80 @@ static GpStatus WINAPI GdipSaveImageToStream(void *img, void *stream, const guid
     return r >= 0 && put == len ? GpOk : GpWin32Error;
 }
 
+static GpStatus WINAPI GdipLoadImageFromFile(const WCHAR *name, void **out) {
+    if (!name || !out) return GpInvalidParameter;
+    *out = NULL;
+    createfilew_t cf = (createfilew_t)w32_builtin("kernel32.dll", "CreateFileW");
+    closehandle_t ch = (closehandle_t)w32_builtin("kernel32.dll", "CloseHandle");
+    typedef DWORD (WINAPI *getsize_t)(HANDLE, DWORD *);
+    typedef BOOL (WINAPI *read_t)(HANDLE, void *, DWORD, DWORD *, void *);
+    getsize_t gs = (getsize_t)w32_builtin("kernel32.dll", "GetFileSize");
+    read_t rf = (read_t)w32_builtin("kernel32.dll", "ReadFile");
+    if (!cf || !ch || !gs || !rf) return GpNotImplemented;
+    HANDLE f = cf(name, 0x80000000, 1, NULL, 3, 0x80, 0);   /* GENERIC_READ, OPEN_EXISTING */
+    if (!f || f == (HANDLE)(intptr_t)-1) return 10;         /* FileNotFound */
+    DWORD n = gs(f, NULL);
+    if (n == 0xFFFFFFFFu || n > 32u * 1024 * 1024) { ch(f); return GpUnknownImageFormat; }
+    uint8_t *buf = kmalloc(n ? n : 1);
+    DWORD got = 0;
+    BOOL ok = buf ? rf(f, buf, n, &got, NULL) : 0;
+    ch(f);
+    if (!ok || !buf || got != n) { kfree(buf); return GpWin32Error; }
+    char e[96];
+    canvas_t *c = image_decode(buf, n, e, sizeof e);
+    kfree(buf);
+    if (!c) { klog("gdiplus: cannot decode %u-byte file: %s", n, e); return GpUnknownImageFormat; }
+    gpimage_t *im = img_new(c);
+    if (!im) return GpOutOfMemory;
+    *out = im;
+    return GpOk;
+}
+
+/* Image attributes objects: accepted and disposed; the colour adjustments they
+ * can describe are not applied here, so callers draw the unmodified images. */
+static GpStatus WINAPI GdipCreateImageAttributes(void **out) {
+    if (!out) return GpInvalidParameter;
+    void *a = kzalloc(16);
+    if (!a) return GpOutOfMemory;
+    *out = a;
+    return GpOk;
+}
+static GpStatus WINAPI GdipCloneImageAttributes(void *src, void **out) {
+    (void)src;
+    return GdipCreateImageAttributes(out);
+}
+static GpStatus WINAPI GdipDisposeImageAttributes(void *a) { kfree(a); return GpOk; }
+static GpStatus WINAPI GdipSetImageAttributesColorMatrix(void *a, int type, BOOL enable, const void *m, const void *g, int flags) {
+    (void)a; (void)type; (void)enable; (void)m; (void)g; (void)flags; return GpNotImplemented;
+}
+static GpStatus WINAPI GdipSetImageAttributesWrapMode(void *a, int mode, uint32_t arg, BOOL clamp) { (void)a; (void)mode; (void)arg; (void)clamp; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesColorKeys(void *a, int type, BOOL enable, uint32_t lo, uint32_t hi) { (void)a; (void)type; (void)enable; (void)lo; (void)hi; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesOutputChannel(void *a, int type, int ch) { (void)a; (void)type; (void)ch; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesOutputChannelColorProfile(void *a, int type, BOOL enable, const WCHAR *p) { (void)a; (void)type; (void)enable; (void)p; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesRemapTable(void *a, int type, BOOL enable, uint32_t n, const void *m) { (void)a; (void)type; (void)enable; (void)n; (void)m; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesThreshold(void *a, int type, BOOL enable, float t) { (void)a; (void)type; (void)enable; (void)t; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesGamma(void *a, int type, BOOL enable, float g) { (void)a; (void)type; (void)enable; (void)g; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesICMMode(void *a, BOOL enable) { (void)a; (void)enable; return GpNotImplemented; }
+static GpStatus WINAPI GdipSetImageAttributesCachedBackground(void *a, BOOL enable) { (void)a; (void)enable; return GpOk; }
+static GpStatus WINAPI GdipSetImageAttributesToOriginal(void *a) { (void)a; return GpOk; }
+static GpStatus WINAPI GdipGetImageAttributesAdjustedPalette(void *a, void *pal, int type) { (void)a; (void)pal; (void)type; return GpNotImplemented; }
 #define GP(n) { "gdiplus", #n, (void *)n }
 const w32_api_t gdiplus_api[] = {
     GP(GdiplusStartup), GP(GdiplusShutdown), GP(GdipAlloc), GP(GdipFree),
     GP(GdipCreateBitmapFromStream), GP(GdipCreateBitmapFromStreamICM), GP(GdipLoadImageFromStream), GP(GdipCreateBitmapFromHBITMAP),
     GP(GdipCreateBitmapFromScan0), GP(GdipGetImageWidth), GP(GdipGetImageHeight), GP(GdipCloneImage), GP(GdipDisposeImage),
-    GP(GdipImageRotateFlip), GP(GdipCreateHBITMAPFromBitmap), GP(GdipGetImageGraphicsContext), GP(GdipDeleteGraphics),
+    GP(GdipImageRotateFlip), GP(GdipCreateHBITMAPFromBitmap), GP(GdipGetImageGraphicsContext), GP(GdipCreateFromHDC),
+    GP(GdipCreateBitmapFromGraphics), GP(GdipDeleteGraphics), GP(GdipGraphicsClear),
     GP(GdipSetInterpolationMode), GP(GdipSetCompositingQuality), GP(GdipSetSmoothingMode), GP(GdipSetPixelOffsetMode),
-    GP(GdipDrawImageRectI), GP(GdipDrawImageI), GP(GdipGetImageEncodersSize), GP(GdipGetImageEncoders),
-    GP(GdipGetImageDecodersSize), GP(GdipGetImageDecoders), GP(GdipSaveImageToFile), GP(GdipSaveImageToStream),
+    GP(GdipDrawImageRectI), GP(GdipDrawImageRect), GP(GdipDrawImageRectRectI), GP(GdipDrawImageI), GP(GdipGetImageEncodersSize), GP(GdipGetImageEncoders),
+    GP(GdipGetImageDecodersSize), GP(GdipGetImageDecoders), GP(GdipSaveImageToFile), GP(GdipSaveImageToStream), GP(GdipLoadImageFromFile),
+    GP(GdipImageGetFrameCount), GP(GdipImageGetFrameDimensionsCount), GP(GdipImageGetFrameDimensionsList), GP(GdipImageSelectActiveFrame),
+    GP(GdipGetPropertyItemSize), GP(GdipGetPropertyItem),
+    GP(GdipCreateImageAttributes), GP(GdipCloneImageAttributes), GP(GdipDisposeImageAttributes),
+    GP(GdipSetImageAttributesColorMatrix), GP(GdipSetImageAttributesWrapMode), GP(GdipSetImageAttributesColorKeys),
+    GP(GdipSetImageAttributesOutputChannel), GP(GdipSetImageAttributesOutputChannelColorProfile), GP(GdipSetImageAttributesRemapTable),
+    GP(GdipSetImageAttributesThreshold), GP(GdipSetImageAttributesGamma), GP(GdipSetImageAttributesICMMode),
+    GP(GdipSetImageAttributesCachedBackground), GP(GdipSetImageAttributesToOriginal), GP(GdipGetImageAttributesAdjustedPalette),
     { "ole32", "CreateStreamOnHGlobal", (void *)CreateStreamOnHGlobal },
     { NULL, NULL, NULL }
 };

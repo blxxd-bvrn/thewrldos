@@ -161,6 +161,10 @@ uintptr_t w32_find_resource_in(w32_proc_t *p, uintptr_t hmod, uintptr_t type, ui
 uintptr_t w32_find_resource(w32_proc_t *p, uintptr_t type, uintptr_t name, bool wide, int lang);
 void *w32_resource_data(w32_proc_t *p, uintptr_t hrsrc, uint32_t *size);
 void w32_user_cleanup(w32_proc_t *p);
+/* VirtualQuery semantics for a process: a module page (MEM_IMAGE), a process
+ * heap/stack page (MEM_PRIVATE, MEM_COMMIT) or MEM_FREE for everything else. */
+typedef struct { uintptr_t base, alloc_base, size; uint32_t alloc_prot, state, prot, type; } w32_mbi_t;
+SIZE_T w32_query_memory(w32_proc_t *p, uintptr_t addr, w32_mbi_t *m);
 vnode_t *w32_handle_node(w32_proc_t *p, uintptr_t h);         /* kernel32.c: a file handle's node, or NULL */
 uint32_t w32_handle_pos(w32_proc_t *p, uintptr_t h);
 w32_proc_t *pe_find(int pid);
@@ -186,6 +190,8 @@ extern int wow_active;                                   /* 32-bit processes run
 bool wow_is32(const void *fn);
 uint64_t wow_call(const void *fn, int n, const uintptr_t *args);
 LRESULT wow_wndproc(void *fn, HWND h, UINT m, WPARAM w, LPARAM l);
+uintptr_t wow_export_wndproc(void *fn);                  /* 32-bit-callable value for a kernel window proc */
+void *wow_unwrap_stub(const void *fn);                   /* a generated stub back to its 64-bit function */
 #define WOW_CB(fn) (wow_active && wow_is32(fn))
 static inline uint64_t wow_call0(const void *f) { return wow_call(f, 0, NULL); }
 static inline uint64_t wow_call1(const void *f, uintptr_t a) { uintptr_t v[] = { a }; return wow_call(f, 1, v); }
@@ -195,7 +201,7 @@ static inline uint64_t wow_call4(const void *f, uintptr_t a, uintptr_t b, uintpt
 static inline uint64_t wow_call5(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { uintptr_t v[] = { a, b, c, d, e }; return wow_call(f, 5, v); }
 static inline uint64_t wow_call6(const void *f, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t g) { uintptr_t v[] = { a, b, c, d, e, g }; return wow_call(f, 6, v); }
 typedef LRESULT (WINAPI *w32_wndproc_t)(HWND, UINT, WPARAM, LPARAM);
-static inline LRESULT call_wndproc(void *fn, HWND h, UINT m, WPARAM w, LPARAM l) { if (WOW_CB(fn)) return wow_wndproc(fn, h, m, w, l); return ((w32_wndproc_t)fn)(h, m, w, l); }
+static inline LRESULT call_wndproc(void *fn, HWND h, UINT m, WPARAM w, LPARAM l) { fn = wow_unwrap_stub(fn); if (WOW_CB(fn)) return wow_wndproc(fn, h, m, w, l); return ((w32_wndproc_t)fn)(h, m, w, l); }
 static inline uintptr_t call_pe_entry(void *fn, uintptr_t unused) { (void)unused; if (WOW_CB(fn)) return (uint32_t)wow_call0(fn); return ((uintptr_t (WINAPI *)(void))fn)(); }
 static inline uintptr_t call_tls_cb(void *fn, uintptr_t a, uintptr_t b, uintptr_t c) { if (WOW_CB(fn)) return (uint32_t)wow_call3(fn, a, b, c); return ((uintptr_t (WINAPI *)(uintptr_t, uintptr_t, uintptr_t))fn)(a, b, c); }
 static inline uint32_t call_thread_proc(void *fn, void *arg) { if (WOW_CB(fn)) return (uint32_t)wow_call1(fn, (uintptr_t)arg); return ((uint32_t (WINAPI *)(void *))fn)(arg); }
@@ -222,7 +228,10 @@ void **wow_vtable(void *const *vt64, int n, const char *iface, const char *const
     }
 #else
 #define WOW_CB(fn) 0                                     /* no WoW64 on the 32-bit edition */
+static inline uintptr_t wow_export_wndproc(void *fn) { return (uintptr_t)fn; }
+static inline void *wow_unwrap_stub(const void *fn) { return (void *)fn; }
 #define WOW_VT_FOR(fn, vtables, ncols, methods, nmethods, iface_names) static void **fn(int iface) { (void)iface_names; return vtables[iface]; }
+static inline uint64_t wow_call(const void *fn, int n, const uintptr_t *args) { (void)fn; (void)n; (void)args; return 0; }
 static inline uint64_t wow_call0(const void *f) { (void)f; return 0; }
 static inline uint64_t wow_call1(const void *f, uintptr_t a) { (void)f; (void)a; return 0; }
 static inline uint64_t wow_call2(const void *f, uintptr_t a, uintptr_t b) { (void)f; (void)a; (void)b; return 0; }

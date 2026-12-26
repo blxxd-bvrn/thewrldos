@@ -295,7 +295,15 @@ static HANDLE WINAPI CreateIconFromResourceEx(BYTE *d, DWORD n, BOOL icon, DWORD
 static int WINAPI LookupIconIdFromDirectoryEx(BYTE *d, BOOL icon, int cx, int cy, UINT f) { return 1; }
 static HANDLE WINAPI GetCursor(void) { return 0x20001; }
 typedef struct { DWORD size, flags; HANDLE cur; LONG x, y; } CURSORINFO;
-static BOOL WINAPI GetCursorInfo(CURSORINFO *c) { c->flags = 1; c->cur = 0x20001; c->x = wm_mouse_x; c->y = wm_mouse_y; return 1; }
+static BOOL WINAPI GetCursorInfo(CURSORINFO *c) {
+    if (P && P->wow) {                                    /* 32-bit layout: HCURSOR is 4 bytes, POINT follows */
+        uint8_t *b = (uint8_t *)c;
+        memcpy(b + 4, &(DWORD){ 1 }, 4);
+        uint32_t cur = 0x20001; memcpy(b + 8, &cur, 4);
+        memcpy(b + 12, &wm_mouse_x, 4); memcpy(b + 16, &wm_mouse_y, 4);
+    } else { c->flags = 1; c->cur = 0x20001; c->x = wm_mouse_x; c->y = wm_mouse_y; }
+    return 1;
+}
 
 /* ================================================================ GDI objects */
 static HGDIOBJ WINAPI CreateFontW(int h, int w, int esc, int ori, int weight, DWORD it, DWORD ul, DWORD so, DWORD cs, DWORD op, DWORD cp, DWORD q, DWORD pitch, const WCHAR *face) {
@@ -333,24 +341,27 @@ static int get_object(HGDIOBJ h, int n, void *out, bool wide) {
     gdiobj_t *o = OBJ(h); if (!o) return 0;
     switch (o->type) {
     case OBJ_BITMAP: {
-        int need = o->dib ? (sizeof(uintptr_t) == 8 ? 104 : 84) : (sizeof(uintptr_t) == 8 ? 32 : 24);
+        /* the caller's pointer width decides BITMAP's layout (bmBits is a pointer) */
+        bool ptr64 = !(P && P->wow) && sizeof(uintptr_t) == 8;
+        int need = o->dib ? (ptr64 ? 104 : 84) : (ptr64 ? 32 : 24);
         if (!out) return need;
-        if (n < (sizeof(uintptr_t) == 8 ? 32 : 24)) return 0;
+        if (n < (ptr64 ? 32 : 24)) return 0;
         uint8_t *b = out; memset(b, 0, MIN(n, need));
         int bpp = o->dib ? o->dib->bpp : 32;
         *(LONG *)(b + 4) = o->bmp->w; *(LONG *)(b + 8) = o->bmp->h; *(LONG *)(b + 12) = o->dib ? o->dib->stride : o->bmp->w * 4;
         *(WORD *)(b + 16) = 1; *(WORD *)(b + 18) = bpp;
         if (o->dib) {
-            *(void **)(b + (sizeof(uintptr_t) == 8 ? 24 : 20)) = o->dib->bits;
+            if (ptr64) { uintptr_t bits = (uintptr_t)o->dib->bits; memcpy(b + 24, &bits, sizeof bits); }
+            else { uint32_t bits = (uint32_t)(uintptr_t)o->dib->bits; memcpy(b + 20, &bits, 4); }
             if (n >= need) {
-                BIH *bi = (BIH *)(b + (sizeof(uintptr_t) == 8 ? 32 : 24));
+                BIH *bi = (BIH *)(b + (ptr64 ? 32 : 24));
                 bi->size = 40; bi->w = o->dib->w; bi->h = o->dib->bottomup ? o->dib->h : -o->dib->h; bi->planes = 1; bi->bpp = bpp; bi->comp = o->dib->comp;
                 bi->img = o->dib->stride * o->dib->h;
                 memcpy((uint8_t *)bi + 40, o->dib->masks, 12);
                 return need;
             }
         }
-        return sizeof(uintptr_t) == 8 ? 32 : 24; }
+        return ptr64 ? 32 : 24; }
     case OBJ_PEN: { if (!out) return 16; if (n < 16) return 0; LONG *p = out; p[0] = o->null ? 5 : o->style; p[1] = o->width; p[2] = 0; p[3] = colref(o->color); return 16; }
     case OBJ_BRUSH: { if (!out) return 12; if (n < 12) return 0; LONG *p = out; p[0] = o->null ? 1 : 0; p[1] = colref(o->color); p[2] = 0; return 12; }
     case OBJ_FONT: {
@@ -730,7 +741,8 @@ static int enum_fonts(void *fn, LPARAM lp, bool wide, const char *only) {
         *(LONG *)lf = -13; *(LONG *)(lf + 16) = 400; lf[23] = 1; lf[27] = i == 3 ? 0x31 : 0x22;
         if (wide) um_a2w(faces[i], (WCHAR *)(lf + 28), 32); else strlcpy((char *)(lf + 28), faces[i], 32);
         uint8_t tm[64]; memset(tm, 0, sizeof tm); *(LONG *)tm = 16; *(LONG *)(tm + 4) = 13; *(LONG *)(tm + 28) = 400;
-        r = ((int (WINAPI *)(const void *, const void *, DWORD, LPARAM))fn)(lf, tm, 4, lp);   /* TRUETYPE_FONTTYPE */
+        r = WOW_CB(fn) ? (int)wow_call4(fn, (uintptr_t)lf, (uintptr_t)tm, 4, (uintptr_t)lp)
+                       : ((int (WINAPI *)(const void *, const void *, DWORD, LPARAM))fn)(lf, tm, 4, lp);   /* TRUETYPE_FONTTYPE */
         if (!r) break;
     }
     return r;
@@ -870,7 +882,9 @@ static DWORD WINAPI GetTabbedTextExtentW(HDC h, const WCHAR *s, int n, int nt, c
 static BOOL WINAPI GrayStringA(HDC h, HGDIOBJ br, void *fn, LPARAM data, int n, int x, int y, int w, int ht) {
     dc_t *d = DC(h); if (!d) return 0;
     uint32_t old = d->text; d->text = T.gray_text;
-    BOOL r = fn ? ((BOOL (WINAPI *)(HDC, LPARAM, int))fn)(h, data, n) : TextOutA(h, x, y, (const char *)data, n ? n : -1);
+    BOOL r = fn ? (WOW_CB(fn) ? (BOOL)wow_call3(fn, (uintptr_t)h, (uintptr_t)data, (uintptr_t)(uint32_t)n)
+                              : ((BOOL (WINAPI *)(HDC, LPARAM, int))fn)(h, data, n))
+                : TextOutA(h, x, y, (const char *)data, n ? n : -1);
     d->text = old; return r;
 }
 static BOOL WINAPI GrayStringW(HDC h, HGDIOBJ br, void *fn, LPARAM data, int n, int x, int y, int w, int ht) {
@@ -892,7 +906,8 @@ static BOOL draw_state(HDC h, HGDIOBJ br, void *fn, LPARAM lp, WPARAM wp, int x,
         gdiobj_t *b = OBJ((HGDIOBJ)lp);
         if (b && b->bmp) BitBlt(h, x, y, cx ? cx : b->bmp->w, cy ? cy : b->bmp->h, m, 0, 0, 0xCC0020);
         SelectObject(m, o); DeleteDC(m);
-    } else if (kind == 0 && fn) r = ((BOOL (WINAPI *)(HDC, LPARAM, WPARAM, int, int))fn)(h, lp, wp, cx, cy);
+    } else if (kind == 0 && fn) r = WOW_CB(fn) ? (BOOL)wow_call5(fn, (uintptr_t)h, (uintptr_t)lp, (uintptr_t)wp, (uintptr_t)(int32_t)cx, (uintptr_t)(int32_t)cy)
+                                                : ((BOOL (WINAPI *)(HDC, LPARAM, WPARAM, int, int))fn)(h, lp, wp, cx, cy);
     d->text = old;
     return r;
 }
@@ -1014,6 +1029,20 @@ static int WINAPI GetMenuStringA(HANDLE hm, UINT id, char *b, int n, UINT f) { m
 static int WINAPI GetMenuStringW(HANDLE hm, UINT id, WCHAR *b, int n, UINT f) { mitem_t *it = menu_item(hm, id, f & 0x400, NULL); if (!it) return 0; if (!b || !n) return strlen(it->text); return um_a2w(it->text, b, n); }
 /* MENUITEMINFO: cbSize, fMask, fType, fState, wID, hSubMenu, hbmpChecked, hbmpUnchecked, dwItemData, dwTypeData, cch, hbmpItem */
 typedef struct { UINT size, mask, type, state, id; HANDLE sub; HGDIOBJ chk, unchk; ULONG_PTR data; void *text; UINT cch; HGDIOBJ bmp; } MII;
+/* MENUITEMINFO for a 32-bit caller: the same fields with 4-byte handles/pointers */
+typedef struct { UINT size, mask, type, state, id; uint32_t sub, chk, unchk, data, text; UINT cch; uint32_t bmp; } MII32;
+static void mii_from32(MII *m, const void *p) {
+    const MII32 *a = p;
+    m->size = a->size; m->mask = a->mask; m->type = a->type; m->state = a->state; m->id = a->id;
+    m->sub = (HANDLE)(uintptr_t)a->sub; m->chk = (HGDIOBJ)(uintptr_t)a->chk; m->unchk = (HGDIOBJ)(uintptr_t)a->unchk;
+    m->data = (ULONG_PTR)a->data; m->text = (void *)(uintptr_t)a->text; m->cch = a->cch; m->bmp = (HGDIOBJ)(uintptr_t)a->bmp;
+}
+static void mii_to32(void *p, const MII *m) {
+    MII32 *a = p;
+    a->size = m->size; a->mask = m->mask; a->type = m->type; a->state = m->state; a->id = m->id;
+    a->sub = (uint32_t)(uintptr_t)m->sub; a->chk = (uint32_t)(uintptr_t)m->chk; a->unchk = (uint32_t)(uintptr_t)m->unchk;
+    a->data = (uint32_t)m->data; a->text = (uint32_t)(uintptr_t)m->text; a->cch = m->cch; a->bmp = (uint32_t)(uintptr_t)m->bmp;
+}
 static BOOL menu_info_get(HANDLE hm, UINT item, BOOL bypos, MII *mi, bool wide) {
     mitem_t *it = menu_item(hm, item, bypos, NULL); if (!it) { P->last_error = 1456; return 0; }
     UINT m = mi->mask;
@@ -1037,10 +1066,22 @@ static BOOL menu_info_set(HANDLE hm, UINT item, BOOL bypos, const MII *mi, bool 
     menu_sync();
     return 1;
 }
-static BOOL WINAPI GetMenuItemInfoA(HANDLE hm, UINT i, BOOL bp, MII *mi) { return menu_info_get(hm, i, bp, mi, false); }
-static BOOL WINAPI GetMenuItemInfoW(HANDLE hm, UINT i, BOOL bp, MII *mi) { return menu_info_get(hm, i, bp, mi, true); }
-static BOOL WINAPI SetMenuItemInfoA(HANDLE hm, UINT i, BOOL bp, const MII *mi) { return menu_info_set(hm, i, bp, mi, false); }
-static BOOL WINAPI SetMenuItemInfoW(HANDLE hm, UINT i, BOOL bp, const MII *mi) { return menu_info_set(hm, i, bp, mi, true); }
+static BOOL WINAPI GetMenuItemInfoA(HANDLE hm, UINT i, BOOL bp, MII *mi) {
+    if (P && P->wow) { MII m; mii_from32(&m, mi); BOOL ok = menu_info_get(hm, i, bp, &m, false); if (ok) mii_to32(mi, &m); return ok; }
+    return menu_info_get(hm, i, bp, mi, false);
+}
+static BOOL WINAPI GetMenuItemInfoW(HANDLE hm, UINT i, BOOL bp, MII *mi) {
+    if (P && P->wow) { MII m; mii_from32(&m, mi); BOOL ok = menu_info_get(hm, i, bp, &m, true); if (ok) mii_to32(mi, &m); return ok; }
+    return menu_info_get(hm, i, bp, mi, true);
+}
+static BOOL WINAPI SetMenuItemInfoA(HANDLE hm, UINT i, BOOL bp, const MII *mi) {
+    if (P && P->wow) { MII m; mii_from32(&m, mi); return menu_info_set(hm, i, bp, &m, false); }
+    return menu_info_set(hm, i, bp, mi, false);
+}
+static BOOL WINAPI SetMenuItemInfoW(HANDLE hm, UINT i, BOOL bp, const MII *mi) {
+    if (P && P->wow) { MII m; mii_from32(&m, mi); return menu_info_set(hm, i, bp, &m, true); }
+    return menu_info_set(hm, i, bp, mi, true);
+}
 static BOOL insert_item(HANDLE hm, UINT item, BOOL bypos, const MII *mi, bool wide) {
     w32menu_t *m = MENU(hm); if (!m || m->n >= 24) return 0;
     int pos = m->n;
@@ -1056,8 +1097,14 @@ static BOOL insert_item(HANDLE hm, UINT item, BOOL bypos, const MII *mi, bool wi
     for (w32win_t *w = all_wins; w; w = w->all_next) if (!w->destroyed && w->menu == hm) apply_menu(w);
     return 1;
 }
-static BOOL WINAPI InsertMenuItemA(HANDLE hm, UINT i, BOOL bp, const MII *mi) { return insert_item(hm, i, bp, mi, false); }
-static BOOL WINAPI InsertMenuItemW(HANDLE hm, UINT i, BOOL bp, const MII *mi) { return insert_item(hm, i, bp, mi, true); }
+static BOOL WINAPI InsertMenuItemA(HANDLE hm, UINT i, BOOL bp, const MII *mi) {
+    if (P && P->wow) { MII m; mii_from32(&m, mi); return insert_item(hm, i, bp, &m, false); }
+    return insert_item(hm, i, bp, mi, false);
+}
+static BOOL WINAPI InsertMenuItemW(HANDLE hm, UINT i, BOOL bp, const MII *mi) {
+    if (P && P->wow) { MII m; mii_from32(&m, mi); return insert_item(hm, i, bp, &m, true); }
+    return insert_item(hm, i, bp, mi, true);
+}
 static BOOL WINAPI SetMenuDefaultItem(HANDLE hm, UINT i, UINT bp) { return 1; }
 static UINT WINAPI GetMenuDefaultItem(HANDLE hm, UINT bp, UINT f) { return (UINT)-1; }
 static BOOL WINAPI SetMenuInfo(HANDLE hm, const void *mi) { return 1; }
@@ -1094,7 +1141,13 @@ static HANDLE WINAPI RemovePropA(HWND h, const char *n) { prop_t *p = prop_find(
 static HANDLE WINAPI RemovePropW(HWND h, const WCHAR *n) { prop_t *p = prop_find(h, n, true, false); if (!p) return 0; HANDLE v = p->val; p->h = 0; return v; }
 static int WINAPI EnumPropsExW(HWND h, void *fn, LPARAM lp) {
     int r = -1;
-    for (int i = 0; i < 512; i++) if (props[i].h == h) { WCHAR w[64]; um_a2w(props[i].name, w, 64); r = ((BOOL (WINAPI *)(HWND, const void *, HANDLE, LPARAM))fn)(h, props[i].atom ? (const void *)props[i].atom : w, props[i].val, lp); if (!r) break; }
+    for (int i = 0; i < 512; i++) if (props[i].h == h) {
+        WCHAR w[64]; um_a2w(props[i].name, w, 64);
+        const void *pn = props[i].atom ? (const void *)(uintptr_t)props[i].atom : (const void *)w;
+        r = WOW_CB(fn) ? (int)wow_call4(fn, (uintptr_t)h, (uintptr_t)pn, (uintptr_t)props[i].val, (uintptr_t)lp)
+                      : (int)((BOOL (WINAPI *)(HWND, const void *, HANDLE, LPARAM))fn)(h, pn, props[i].val, lp);
+        if (!r) break;
+    }
     return r;
 }
 
@@ -1183,9 +1236,13 @@ static BOOL WINAPI GetScrollBarInfo(HWND h, LONG obj, void *sbi) {
 typedef struct { DWORD size; RECT32 item, btn; DWORD state; HWND combo, item_w, list; } CBI;
 static BOOL WINAPI GetComboBoxInfo(HWND h, CBI *c) {
     w32win_t *w = W(h); if (!w) return 0;
-    memset((uint8_t *)c + 4, 0, sizeof *c - 4);
+    bool wow = P && P->wow;
+    memset((uint8_t *)c + 4, 0, (wow ? 52u : (uint32_t)sizeof *c) - 4);
     c->item.l = 2; c->item.t = 2; c->item.r = w->w - 20; c->item.b = w->h - 2; c->btn.l = w->w - 18; c->btn.t = 2; c->btn.r = w->w - 2; c->btn.b = w->h - 2;
-    c->combo = h; c->item_w = h; c->list = h;
+    if (wow) {
+        uint32_t hv = (uint32_t)(uintptr_t)h;
+        memcpy((uint8_t *)c + 40, &hv, 4); memcpy((uint8_t *)c + 44, &hv, 4); memcpy((uint8_t *)c + 48, &hv, 4);
+    } else { c->combo = h; c->item_w = h; c->list = h; }
     return 1;
 }
 /* keyboard */
@@ -1292,7 +1349,10 @@ static LONG WINAPI ChangeDisplaySettingsW(void *dm, DWORD f) { return 0; }
 static LONG WINAPI ChangeDisplaySettingsA(void *dm, DWORD f) { return 0; }
 static BOOL WINAPI EnumDisplayMonitors(HDC h, const RECT32 *clip, void *fn, LPARAM lp) {
     RECT32 r = { 0, 0, SCREEN_W, SCREEN_H };
-    return ((BOOL (WINAPI *)(HANDLE, HDC, RECT32 *, LPARAM))fn)(0x4D4F4E31, h, &r, lp) || 1;
+    if (!fn) return 0;
+    BOOL ok = WOW_CB(fn) ? (BOOL)wow_call4(fn, 0x4D4F4E31, (uintptr_t)h, (uintptr_t)&r, (uintptr_t)lp)
+                         : ((BOOL (WINAPI *)(HANDLE, HDC, RECT32 *, LPARAM))fn)(0x4D4F4E31, h, &r, lp);
+    return ok || 1;
 }
 static int WINAPI MessageBoxExW(HWND h, const WCHAR *t, const WCHAR *c, UINT ty, WORD l) { return MessageBoxW(h, t, c, ty); }
 static int WINAPI MessageBoxTimeoutA(HWND h, const char *t, const char *c, UINT ty, WORD l, DWORD ms) { return MessageBoxA(h, t, c, ty); }

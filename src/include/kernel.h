@@ -160,6 +160,8 @@ void *krealloc(void *p, size_t n);
 void kfree(void *p);
 void *kmalloc_aligned(size_t n, size_t align);
 void *kmalloc_low(size_t n);                 /* below 4 GiB: process tables/images (32-bit refs) */
+void *kzalloc_low(size_t n);
+void *krealloc_low(void *p, size_t n);
 void *kmalloc_aligned_low(size_t n, size_t align);
 size_t kmalloc_usable(void *p);
 void kfree_aligned(void *p);
@@ -227,6 +229,7 @@ typedef struct task {
 } task_t;
 void task_init(void);
 task_t *task_create(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size);
+task_t *task_create_low(const char *name, void (*entry)(void *), void *arg, uint32_t stack_size);
 void task_yield(void);
 bool task_other_ready(void);        /* another task is READY (so don't idle-halt) */
 /* Kernel preemption is turned on once boot is complete (kmain, after the shell task

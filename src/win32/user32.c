@@ -50,7 +50,7 @@ typedef struct w32win {
     uint8_t *extra; int nextra;          /* cbWndExtra: GetWindowLong(Ptr) with an index >= 0 */
     bool unicode;                        /* a Unicode window procedure (RegisterClassW) */
     bool is_dialog, dlg_modal, dlg_ended; intptr_t dlg_ret;
-    uintptr_t *lb_data; uint8_t *lb_selbits; int lb_top;    /* listbox / combo box */
+    uintptr_t *lb_data; uint8_t *lb_selbits; int *lb_heights; int lb_top;    /* listbox / combo box */
     int cb_droph; menu_item_t *cb_menu;  /* combo box: dropped-down list height, its popup */
     bool sent_size; struct tvitem *tv_root, *tv_sel; int tv_scroll; bool tv_unicode; void *tv_nm;   /* tree view */
     int limit;                           /* edit: EM_LIMITTEXT */
@@ -499,10 +499,21 @@ static void class_menu(const char *cls, HINSTANCE inst, const void *menu, bool w
     else if (wide) { const WCHAR *w = menu; int i = 0; for (; w[i] && i < 63; i++) c->menu_name[i] = (char)w[i]; c->menu_name[i] = 0; }
     else strlcpy(c->menu_name, menu, sizeof c->menu_name);
 }
+static bool sys_class_info(const char *n, void **proc, uint32_t *style, uintptr_t *bg, int *extra);
 static ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) { ATOM a = reg_class_ex(wc->name, wc->proc, wc->bg, wc->style, wc->wnd_extra, false); if (a && (uintptr_t)wc->name >= 0x10000) class_menu(wc->name, wc->inst, wc->menu, false); return a; }
 static ATOM WINAPI RegisterClassExA(const WNDCLASSEXA *wc) { ATOM a = reg_class_ex(wc->name, wc->proc, wc->bg, wc->style, wc->wnd_extra, false); if (a && (uintptr_t)wc->name >= 0x10000) class_menu(wc->name, wc->inst, wc->menu, false); return a; }
 static BOOL WINAPI UnregisterClassA(const char *n, HINSTANCE h) { return 1; }
-static BOOL WINAPI GetClassInfoA(HINSTANCE h, const char *n, WNDCLASSA *wc) { w32cls_t *c = find_class(n); if (!c) return 0; memset(wc, 0, sizeof *wc); wc->proc = c->proc; wc->name = c->name; wc->bg = c->brush; return 1; }
+static BOOL WINAPI GetClassInfoA(HINSTANCE h, const char *n, WNDCLASSA *wc) {
+    w32cls_t *c = find_class(n);
+    if (!c && (uintptr_t)n > 0x10000) {
+        void *proc; uint32_t style; uintptr_t bg; int extra;
+        if (sys_class_info(n, &proc, &style, &bg, &extra)) {
+            memset(wc, 0, sizeof *wc); wc->style = style; wc->proc = proc; wc->wnd_extra = extra; wc->bg = bg; wc->cursor = (HANDLE)0x20001; wc->name = n;
+            return 1;
+        }
+    }
+    if (!c) return 0; memset(wc, 0, sizeof *wc); wc->proc = c->proc; wc->name = c->name; wc->bg = c->brush; return 1;
+}
 
 /* ---------------- WM integration (runs on the GUI thread) ---------------- */
 static UINT vk_scan(UINT vk);   /* user32_more.inc */
@@ -552,7 +563,7 @@ static void wm_mouse_cb(window_t *win, int type, int x, int y, int btn) {
     if (type == ME_DOWN) { if (btn & MB_LEFT) key_set(1, true); if (btn & MB_RIGHT) key_set(2, true); if (btn & MB_MIDDLE) key_set(4, true); }
     if (type == ME_UP) { if (!btn || (btn & MB_LEFT)) key_set(1, false); if (!btn || (btn & MB_RIGHT)) key_set(2, false); if (!btn || (btn & MB_MIDDLE)) key_set(4, false); }
     if (type == ME_WHEEL) { extern int w32_wheel_acc; w32_wheel_acc += -btn * 120; }
-    uint32_t mk = (win->ui.down ? 1 : 0) | (keystate[0x10] ? 4 : 0) | (keystate[0x11] ? 8 : 0);
+    uint32_t mk = (keystate[1] ? 1 : 0) | (keystate[2] ? 2 : 0) | (keystate[4] ? 0x10 : 0) | (keystate[0x10] ? 4 : 0) | (keystate[0x11] ? 8 : 0);
     /* built-in control behaviour */
     if (hot_ctl && hot_ctl != target && W((uintptr_t)hot_ctl)) { hot_ctl->hot = false; if (type != ME_UP) hot_ctl->pressed = false; draw_control(hot_ctl); }
     if (target->ctl == CTL_BUTTON && target->enabled) {
@@ -870,14 +881,14 @@ static HWND WINAPI GetWindow(HWND h, UINT c) { w32win_t *w = W(h); if (!w) retur
 static LONG_PTR WINAPI GetWindowLongPtrA(HWND h, int i) {
     w32win_t *w = W(h); if (!w) return 0;
     if (i >= 0) { LONG_PTR v = 0; if (w->extra && i + (int)sizeof(LONG_PTR) <= w->nextra) memcpy(&v, w->extra + i, sizeof v); else w->proc->last_error = 1413; return v; }
-    switch (i) { case -4: return (LONG_PTR)w->wndproc; case -21: return w->userdata; case -16: return w->style; case -20: return w->exstyle; case -12: return w->id; case -6: return (LONG_PTR)w->proc->base; case -8: return (LONG_PTR)w->parent; }
+    switch (i) { case -4: return (LONG_PTR)wow_export_wndproc(w->wndproc); case -21: return w->userdata; case -16: return w->style; case -20: return w->exstyle; case -12: return w->id; case -6: return (LONG_PTR)w->proc->base; case -8: return (LONG_PTR)w->parent; }
     return 0;
 }
 static LONG_PTR WINAPI SetWindowLongPtrA(HWND h, int i, LONG_PTR v) {
     w32win_t *w = W(h); if (!w) return 0;
     if (i >= 0) { LONG_PTR o = 0; if (w->extra && i + (int)sizeof(LONG_PTR) <= w->nextra) { memcpy(&o, w->extra + i, sizeof o); memcpy(w->extra + i, &v, sizeof v); } else w->proc->last_error = 1413; return o; }
     LONG_PTR o = GetWindowLongPtrA(h, i);
-    switch (i) { case -4: w->wndproc = (void *)v; break; case -21: w->userdata = v; break; case -16: w->style = v; break; case -20: w->exstyle = v; break; case -12: w->id = v; break; }
+    switch (i) { case -4: w->wndproc = wow_unwrap_stub((void *)v); break; case -21: w->userdata = v; break; case -16: w->style = v; break; case -20: w->exstyle = v; break; case -12: w->id = v; break; }
     return o;
 }
 static LONG WINAPI GetWindowLongA(HWND h, int i) {
@@ -890,8 +901,8 @@ static LONG WINAPI SetWindowLongA(HWND h, int i, LONG v) {
     if (w && i >= 0) { LONG o = 0; if (w->extra && i + 4 <= w->nextra) { memcpy(&o, w->extra + i, 4); memcpy(w->extra + i, &v, 4); } return o; }
     return (LONG)SetWindowLongPtrA(h, i, i == -4 || i == -21 ? (LONG_PTR)(uint32_t)v : v);
 }
-static uintptr_t WINAPI GetClassLongPtrA(HWND h, int i) { w32win_t *w = W(h); if (!w || !w->cls) return 0; if (i == -10) return w->cls->brush; if (i == -24) return (uintptr_t)w->cls->proc; return 0; }
-static uintptr_t WINAPI SetClassLongPtrA(HWND h, int i, LONG_PTR v) { w32win_t *w = W(h); if (!w || !w->cls) return 0; uintptr_t o = GetClassLongPtrA(h, i); if (i == -10) w->cls->brush = v; if (i == -24) w->cls->proc = (void *)v; return o; }
+static uintptr_t WINAPI GetClassLongPtrA(HWND h, int i) { w32win_t *w = W(h); if (!w || !w->cls) return 0; if (i == -10) return w->cls->brush; if (i == -24) return wow_export_wndproc(w->cls->proc); return 0; }
+static uintptr_t WINAPI SetClassLongPtrA(HWND h, int i, LONG_PTR v) { w32win_t *w = W(h); if (!w || !w->cls) return 0; uintptr_t o = GetClassLongPtrA(h, i); if (i == -10) w->cls->brush = v; if (i == -24) w->cls->proc = wow_unwrap_stub((void *)v); return o; }
 static DWORD WINAPI GetClassLongA(HWND h, int i) { return (DWORD)GetClassLongPtrA(h, i); }
 static DWORD WINAPI SetClassLongA(HWND h, int i, LONG v) { return (DWORD)SetClassLongPtrA(h, i, v); }
 static int WINAPI GetClassNameA(HWND h, char *b, int n) { w32win_t *w = W(h); if (!w) return 0; strlcpy(b, w->cls ? w->cls->name : w->ctl >= CTL_TOOLBAR ? cc_class_name(w->ctl) : w->ctl == CTL_BUTTON ? "Button" : w->ctl == CTL_EDIT ? "Edit" : w->ctl == CTL_LISTBOX ? "ListBox" : w->ctl == CTL_COMBO ? "ComboBox" : w->ctl == CTL_TREE ? "SysTreeView32" : w->ctl == CTL_SCROLLBAR ? "ScrollBar" : "Static", n); return strlen(b); }
@@ -1246,7 +1257,7 @@ void w32_user_cleanup(w32_proc_t *p) {
             if (focus_win == w) focus_win = NULL;
             if (hot_ctl == w) hot_ctl = NULL;
             for (int i = 0; i < w->lb_n; i++) kfree(w->lb_items[i]);
-            kfree(w->lb_items); kfree(w->lb_data); kfree(w->lb_selbits); kfree(w->extra); kfree(w->cb_menu);
+            kfree(w->lb_items); kfree(w->lb_data); kfree(w->lb_selbits); kfree(w->lb_heights); kfree(w->extra); kfree(w->cb_menu);
             extern void w32_tv_free_all(w32win_t *w); w32_tv_free_all(w);
             *pp = w->all_next; w->magic = 0; kfree(w);
         } else pp = &w->all_next;

@@ -37,7 +37,9 @@ static bool parse_any(const uint8_t *d, uint32_t n, bool dll, pe_hdr_t *h, char 
 /* ---------------- process heap ---------------- */
 #define AMAGIC 0x57334841
 void *w32_alloc(w32_proc_t *p, uint32_t n) {
-    alloc_hdr_t *h = kmalloc(n + sizeof(alloc_hdr_t));
+    /* A 32-bit program's heap pointers are 32-bit values: never hand it a
+     * block above 4 GiB (fail closed when the low heap is exhausted). */
+    alloc_hdr_t *h = (p && p->wow) ? kmalloc_low(n + sizeof(alloc_hdr_t)) : kmalloc(n + sizeof(alloc_hdr_t));
     if (!h) return NULL;
     h->size = n; h->magic = AMAGIC;
     if (!p) { h->next = h->prev = NULL; return h + 1; }
@@ -66,6 +68,17 @@ void *w32_realloc(w32_proc_t *p, void *ptr, uint32_t n) {
     void *q = w32_alloc(p, n);
     if (q) { memcpy(q, ptr, old); w32_free(p, ptr); }
     return q;
+}
+/* Process-owned kernel allocations whose addresses a 32-bit program can see
+ * (the process block itself, argument/environment strings, PEB/TEB/TLS): keep
+ * them below 4 GiB so pointer truncation never happens. */
+static void *proc_alloc(w32_proc_t *p, size_t n) { return p && p->wow ? kmalloc_low(n) : kmalloc(n); }
+static void *proc_zalloc(w32_proc_t *p, size_t n) { return p && p->wow ? kzalloc_low(n) : kzalloc(n); }
+static void *proc_realloc(w32_proc_t *p, void *q, size_t n) { return p && p->wow ? krealloc_low(q, n) : krealloc(q, n); }
+static char *proc_strdup(w32_proc_t *p, const char *s) {
+    size_t n = strlen(s) + 1; char *r = proc_alloc(p, n);
+    if (r) memcpy(r, s, n);
+    return r;
 }
 
 /* ---------------- import resolution ---------------- */
@@ -278,15 +291,15 @@ static void pe_main(void *arg) {
 static void build_args(w32_proc_t *p) {
     /* split cmdline (Windows rules, simplified) */
     char *s = p->cmdline; int cap = 8;
-    p->argv = kzalloc(cap * sizeof(char *));
+    p->argv = proc_zalloc(p, cap * sizeof(char *));
     while (*s) {
         while (*s == ' ' || *s == '\t') s++;
         if (!*s) break;
         char buf[512]; int n = 0; bool q = false;
         while (*s && (q || (*s != ' ' && *s != '\t'))) { if (*s == '"') { q = !q; s++; continue; } if (n < 511) buf[n++] = *s; s++; }
         buf[n] = 0;
-        if (p->argc + 2 >= cap) { cap *= 2; p->argv = krealloc(p->argv, cap * sizeof(char *)); }
-        p->argv[p->argc++] = strdup(buf);
+        if (p->argc + 2 >= cap) { cap *= 2; p->argv = proc_realloc(p, p->argv, cap * sizeof(char *)); }
+        p->argv[p->argc++] = proc_strdup(p, buf);
         p->argv[p->argc] = NULL;
     }
     /* the environment: what Windows programs expect to find (each its own string, so
@@ -303,19 +316,54 @@ static void build_args(w32_proc_t *p) {
 #endif
     };
     int nf = ARRAY_LEN(fixed);
-    p->envp = kzalloc((nf + 7) * sizeof(char *));
+    p->envp = proc_zalloc(p, (nf + 7) * sizeof(char *));
     for (int i = 0; i < nf; i++) p->envp[i] = (char *)fixed[i];
     char e[300];
-    snprintf(e, sizeof e, "HOMEPATH=%s", USER_HOME + 2); p->envp[nf] = strdup(e);
-    snprintf(e, sizeof e, "USERNAME=%s", user_name); p->envp[nf + 1] = strdup(e);
-    snprintf(e, sizeof e, "COMPUTERNAME=%s", computer_name); p->envp[nf + 2] = strdup(e);
-    snprintf(e, sizeof e, "USERDOMAIN=%s", computer_name); p->envp[nf + 3] = strdup(e);
-    snprintf(e, sizeof e, "NUMBER_OF_PROCESSORS=%d", smp_cpu_count()); p->envp[nf + 4] = strdup(e);
+    snprintf(e, sizeof e, "HOMEPATH=%s", USER_HOME + 2); p->envp[nf] = proc_strdup(p, e);
+    snprintf(e, sizeof e, "USERNAME=%s", user_name); p->envp[nf + 1] = proc_strdup(p, e);
+    snprintf(e, sizeof e, "COMPUTERNAME=%s", computer_name); p->envp[nf + 2] = proc_strdup(p, e);
+    snprintf(e, sizeof e, "USERDOMAIN=%s", computer_name); p->envp[nf + 3] = proc_strdup(p, e);
+    snprintf(e, sizeof e, "NUMBER_OF_PROCESSORS=%d", smp_cpu_count()); p->envp[nf + 4] = proc_strdup(p, e);
     if (p->wow) {                                        /* WoW64: what 32-bit programs see on 64-bit Windows */
         for (int i = 0; i < nf; i++) if (!strncmp(p->envp[i], "PROCESSOR_ARCHITECTURE=", 23)) p->envp[i] = (char *)"PROCESSOR_ARCHITECTURE=x86";
         p->envp[nf + 5] = (char *)"PROCESSOR_ARCHITEW6432=AMD64";
     }
-    p->acmdln = strdup(p->cmdline);
+    p->acmdln = proc_strdup(p, p->cmdline);
+}
+
+SIZE_T w32_query_memory(w32_proc_t *p, uintptr_t addr, w32_mbi_t *m) {
+    memset(m, 0, sizeof *m);
+    uintptr_t page = addr & ~(uintptr_t)4095;
+    m->base = page; m->size = 4096; m->state = 0x10000; m->prot = 1;      /* MEM_FREE, PAGE_NOACCESS */
+    if (!p || addr >= 0x100000000ull) return sizeof *m;
+    for (int i = 0; i < p->nmods; i++) {
+        w32_mod_t *mod = p->mods[i];
+        if (addr >= mod->base && addr < mod->base + mod->size) {
+            m->base = page; m->alloc_base = mod->base; m->alloc_prot = 0x40;
+            m->size = mod->base + mod->size - page;
+            m->state = 0x1000; m->prot = 0x40; m->type = 0x1000000;      /* MEM_COMMIT, MEM_IMAGE */
+            return sizeof *m;
+        }
+    }
+    for (alloc_hdr_t *h = p->heap.next; h; h = h->next) {
+        uintptr_t lo = (uintptr_t)(h + 1), hi = lo + h->size;
+        if (h->magic == AMAGIC && addr >= lo && addr < hi) {
+            uintptr_t ab = lo & ~(uintptr_t)4095;
+            m->base = page; m->alloc_base = ab; m->alloc_prot = 0x04;
+            m->size = ((hi + 4095) & ~(uintptr_t)4095) - page;
+            m->state = 0x1000; m->prot = 0x04; m->type = 0x20000;        /* MEM_COMMIT, MEM_PRIVATE */
+            return sizeof *m;
+        }
+    }
+    if (p->task && addr >= (uintptr_t)p->task->stack &&
+        addr < (uintptr_t)p->task->stack + p->task->stack_size) {
+        uintptr_t lo = (uintptr_t)p->task->stack;
+        uintptr_t hi = (uintptr_t)p->task->stack + p->task->stack_size;
+        m->base = page; m->alloc_base = lo & ~(uintptr_t)4095; m->alloc_prot = 0x04;
+        m->size = ((hi + 4095) & ~(uintptr_t)4095) - page;
+        m->state = 0x1000; m->prot = 0x04; m->type = 0x20000;
+    }
+    return sizeof *m;
 }
 
 /* TEB for a thread; the PEB is shared by the process */
@@ -703,6 +751,18 @@ static w32_mod_t *load_mod(w32_proc_t *p, const char *name, int depth, uint32_t 
         char thisdir[256]; path_dirname(path, thisdir, sizeof thisdir);
         const char *child_alt = (flags & 8) ? thisdir : NULL;
         un = resolve_imports(p, img, size, &pi, flags & ~0x22u, child_alt);
+        if (un < 0) {
+            klog("w32: %s: failed to load (missing DLL dependency)", path_basename(path));
+            for (int i = 0; i < p->nmods; i++) if (p->mods[i] == m) {
+                for (int j = i; j + 1 < p->nmods; j++) p->mods[j] = p->mods[j + 1];
+                p->nmods--; break;
+            }
+            unmap_pages(p, m->base, m->size);
+            kfree_aligned(m->img);
+            kfree(m);
+            if (status) *status = 2;
+            return NULL;
+        }
         if (p->ninitq < W32_MAX_MODS) p->initq[p->ninitq++] = m;
     }
     if (status) *status = 1;
@@ -812,7 +872,7 @@ static void *builtin_import(w32_proc_t *p, const char *dll, const char *name) {
 void *w32_builtin(const char *dll, const char *name) { return builtin_import(w32_cur(), dll, name); }
 /* imports: pe_bind_imports (rust/src/pe.rs) walks the table and writes the import address
  * table; these say what each DLL and each entry binds to */
-typedef struct { w32_proc_t *p; int unresolved; uint32_t flags; const char *alt_dir; } bind_ctx_t;
+typedef struct { w32_proc_t *p; int unresolved; uint32_t flags; const char *alt_dir; bool missing_dep; } bind_ctx_t;
 static uintptr_t bind_dll(void *ctx, const char *dll) {
     bind_ctx_t *b = ctx;
     return w32_is_system_dll(dll) ? 0 : (uintptr_t)load_mod(b->p, dll, 1, b->flags, b->alt_dir, NULL);
@@ -820,6 +880,10 @@ static uintptr_t bind_dll(void *ctx, const char *dll) {
 static uintptr_t bind_entry(void *ctx, uintptr_t mod, const char *dll, const char *fname, uint32_t ord) {
     bind_ctx_t *b = ctx;
     w32_mod_t *m = (w32_mod_t *)mod;
+    /* A real DLL that could not be found is a failed load on Windows, not a set of
+     * placeholder functions: e.g. an optional plugin that needs a runtime we do not
+     * have must fail LoadLibrary so the program can use its fallback. */
+    if (!m && dll && !w32_is_system_dll(dll)) { b->missing_dep = true; return 0; }
     char name[256];
     if (fname) strlcpy(name, fname, sizeof name); else snprintf(name, sizeof name, "Ordinal%u", ord);
 #ifdef __x86_64__
@@ -837,9 +901,9 @@ static uintptr_t bind_entry(void *ctx, uintptr_t mod, const char *dll, const cha
     return (uintptr_t)fn;
 }
 static int resolve_imports(w32_proc_t *p, uint8_t *img, uint32_t size, const pe_hdr_t *pi, uint32_t flags, const char *alt_dir) {
-    bind_ctx_t b = { p, 0, flags, alt_dir };
+    bind_ctx_t b = { p, 0, flags, alt_dir, false };
     pe_bind_imports(img, size, pi, &b, bind_dll, bind_entry);
-    return b.unresolved;
+    return b.missing_dep ? -1 : b.unresolved;
 }
 bool w32_free_library(w32_proc_t *p, uintptr_t base) {
     w32_mod_t *m = w32_mod_by_base(p, base);
@@ -901,7 +965,8 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     int slot = -1; for (int i = 0; i < 64; i++) if (!procs[i]) { slot = i; break; }
     if (slot < 0) { snprintf(err, ecap, "Too many Win32 processes."); return -1; }
 
-    w32_proc_t *p = kzalloc(sizeof(w32_proc_t));
+    w32_proc_t *p = wow ? kzalloc_low(sizeof(w32_proc_t)) : kzalloc(sizeof(w32_proc_t));
+    if (!p) { snprintf(err, ecap, "Not enough memory to load the program."); return -1; }
     strlcpy(p->path, path, sizeof p->path);
     vfs_path(n, p->path, sizeof p->path);
     snprintf(p->cmdline, sizeof p->cmdline, "\"%s\"%s%s", p->path, args && *args ? " " : "", args ? args : "");
@@ -963,10 +1028,10 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
 #endif
     int unresolved = resolve_imports(p, img, size, &pi, 0, NULL);
     /* TLS */
-    p->tls_array = kzalloc(64 * sizeof(uintptr_t));
+    p->tls_array = wow ? kzalloc_low(64 * sizeof(uintptr_t)) : kzalloc(64 * sizeof(uintptr_t));
     pe_tls_t tls;
     if (pe_tls(img, size, &pi, base, &tls)) {                     /* its addresses were relocated already */
-        p->tls_block = kzalloc(tls.data_len + tls.zero_fill + 16);
+        p->tls_block = wow ? kzalloc_low(tls.data_len + tls.zero_fill + 16) : kzalloc(tls.data_len + tls.zero_fill + 16);
         if (tls.data_len) memcpy(p->tls_block, img + tls.data_off, tls.data_len);
         if (tls.index_off != 0xFFFFFFFFu) *(uint32_t *)(img + tls.index_off) = 0;
         p->tls_array[0] = (uintptr_t)p->tls_block;
@@ -974,7 +1039,8 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     }
     build_args(p);
     /* PEB */
-    p->peb = kzalloc(4096);
+    p->peb = wow ? kzalloc_low(4096) : kzalloc(4096);
+    if (!p->peb) { free_proc(p); snprintf(err, ecap, "Not enough memory to load the program."); return -1; }
 #ifdef __x86_64__
     ((uint64_t *)p->peb)[0x10 / 8] = base;
     ((uint64_t *)p->peb)[0x30 / 8] = 0x00ABC000;   /* process heap pseudo handle */
@@ -988,7 +1054,7 @@ int pe_spawn(const char *path, const char *args, console_t *con, char *err, int 
     /* task */
     char tname[48]; strlcpy(tname, path_basename(p->path), sizeof tname);
     uint32_t stack = (uint32_t)MAX(MIN(pi.stack_reserve, 2ull * 1024 * 1024), 256ull * 1024);
-    task_t *t = task_create(tname, pe_main, p, stack);
+    task_t *t = wow ? task_create_low(tname, pe_main, p, stack) : task_create(tname, pe_main, p, stack);
     if (!t) { free_proc(p); snprintf(err, ecap, "Not enough memory to start the program."); return -1; }
     t->kind = 2; t->proc = p; t->cr3 = p->space; t->console = con;
     p->pid = t->pid;

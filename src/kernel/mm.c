@@ -201,17 +201,20 @@ void *kmalloc_low(size_t n) {
     irq_restore(f);
     return p;
 }
-void *krealloc(void *p, size_t n) {
-    if (!p) return kmalloc(n);
+void *kzalloc_low(size_t n) { void *p = kmalloc_low(n); if (p) memset(p, 0, n); return p; }
+static void *krealloc_impl(void *p, size_t n, bool low) {
+    if (!p) return low ? kmalloc_low(n) : kmalloc(n);
     block_t *b = (block_t *)((uint8_t *)p - HDR);
     size_t old = b->size - HDR;
     if (old >= n) return p;
-    void *q = kmalloc(n);
+    void *q = low ? kmalloc_low(n) : kmalloc(n);
     if (!q) return NULL;
     memcpy(q, p, old);
     kfree(p);
     return q;
 }
+void *krealloc(void *p, size_t n) { return krealloc_impl(p, n, false); }
+void *krealloc_low(void *p, size_t n) { return krealloc_impl(p, n, true); }
 void *kmalloc_aligned(size_t n, size_t align) {
     uint8_t *raw = kmalloc(n + align + 8);
     if (!raw) return NULL;

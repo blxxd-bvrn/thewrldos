@@ -273,7 +273,7 @@ $(BUILD)/%.o: src/%.c $(wildcard src/include/*.h src/win32/*.h src/win32/*.inc s
 # calls can be translated. Each file includes its table at the end.
 ifeq ($(ARCH),x86_64)
 WOWSIG  := $(BUILD)/wowsig
-WOW_TUS := compat d3d10 d3d11 d3d9 dinput dsound gl kernel32 msvcp60 msvcrt shell_va user32 vulkan ws2_32
+WOW_TUS := bcrypt compat d3d10 d3d11 d3d9 dinput dsound gl kernel32 msvcp60 msvcrt shell_va user32 vulkan ws2_32
 CFLAGS  += -I$(WOWSIG)
 $(WOWSIG)/%.sig.inc: src/win32/%.c $(wildcard src/win32/*.inc src/win32/*.h src/include/*.h) tools/gen_wow_sigs.py
 	@mkdir -p $(WOWSIG)

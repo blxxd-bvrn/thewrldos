@@ -213,7 +213,15 @@ static DWORD WINAPI GetModuleFileNameW(HMODULE m, WCHAR *buf, DWORD n) {
     for (size_t i = 0; i <= l; i++) buf[i] = (uint8_t)s[i];
     return (DWORD)l;
 }
-static DWORD WINAPI GetFullPathNameA(const char *n, DWORD cap, char *buf, char **fp) { char p[512]; fixpath(n, p, sizeof p); strlcpy(buf, p, cap); if (fp) { char *b = strrchr(buf, '\\'); *fp = b ? b + 1 : buf; } return strlen(p); }
+static DWORD WINAPI GetFullPathNameA(const char *n, DWORD cap, char *buf, char **fp) {
+    char p[512]; fixpath(n, p, sizeof p); strlcpy(buf, p, cap);
+    if (fp) {
+        char *b = strrchr(buf, '\\'); char *part = b ? b + 1 : buf;
+        if (P && P->wow) { uint32_t q = (uint32_t)(uintptr_t)part; memcpy(fp, &q, 4); }
+        else memcpy(fp, &part, sizeof part);
+    }
+    return strlen(p);
+}
 static DWORD WINAPI GetTempPathA(DWORD n, char *buf) { strlcpy(buf, "C:\\tmp\\", n); return 7; }
 
 typedef struct PACKED { DWORD attr; uint64_t ctime, atime, mtime; DWORD size_hi, size_lo, r0, r1; char name[260]; char alt[14]; } WIN32_FIND_DATAA;
@@ -315,7 +323,7 @@ static HANDLE WINAPI CreateThread(void *sa, DWORD stack, void *fn, void *arg, DW
     thr_start_t *s = kmalloc(sizeof *s);
     if (!s) { set_err(8); return 0; }                         /* ERROR_NOT_ENOUGH_MEMORY */
     s->fn = fn; s->arg = arg; s->p = p;
-    task_t *t = task_create("thread", thread_main, s, MAX(stack, 128 * 1024u));
+    task_t *t = p->wow ? task_create_low("thread", thread_main, s, MAX(stack, 128 * 1024u)) : task_create("thread", thread_main, s, MAX(stack, 128 * 1024u));
     if (!t) { kfree(s); set_err(8); return 0; }
     snprintf(t->name, sizeof t->name, "%s:thread", path_basename(p->path));
     t->kind = 2; t->proc = p; t->cr3 = p->space; t->console = p->con;
@@ -473,9 +481,12 @@ static void *WINAPI VirtualAlloc(void *addr, SIZE_T n, DWORD type, DWORD prot) {
 static BOOL WINAPI VirtualFree(void *a, DWORD n, DWORD t) { return 1; }
 typedef struct { void *base, *alloc_base; DWORD alloc_prot; SIZE_T size; DWORD state, prot, type; } MBI;   /* same layout as Windows on x86 and x64 */
 static SIZE_T WINAPI VirtualQuery(const void *addr, MBI *m, SIZE_T len) {
+    if (!m || len < sizeof *m) { set_err(87); return 0; }
+    w32_mbi_t q;
+    w32_query_memory(P, (uintptr_t)addr, &q);
     memset(m, 0, sizeof *m);
-    uintptr_t a = (uintptr_t)addr & ~(uintptr_t)4095;
-    m->base = (void *)a; m->alloc_base = (void *)P->base; m->alloc_prot = 0x40; m->size = 4096; m->state = 0x1000; m->prot = 0x40; m->type = 0x1000000;
+    m->base = (void *)q.base; m->alloc_base = (void *)q.alloc_base; m->alloc_prot = q.alloc_prot;
+    m->size = q.size; m->state = q.state; m->prot = q.prot; m->type = q.type;
     return sizeof *m;
 }
 static BOOL WINAPI VirtualProtect(void *a, DWORD n, DWORD np, DWORD *op) { if (op) *op = 0x40; return 1; }
@@ -596,13 +607,104 @@ static void WINAPI SetLastError(DWORD e) { P->last_error = e; }
 static UINT WINAPI SetErrorMode(UINT m) { return 0; }
 static void *WINAPI SetUnhandledExceptionFilter(void *f) { return NULL; }
 static LONG WINAPI UnhandledExceptionFilter(void *e) { return 0; }
+/* IA-32 structured exception handling for 32-bit (WoW64) programs. Delphi/VCL
+ * and other Windows software raise catchable exceptions through RaiseException
+ * and unwind through frames registered at fs:[0]. The 32-bit handler runs in
+ * its own mode through wow_call; if it catches the exception it transfers
+ * control into its except/finally code and abandons this kernel call frame,
+ * just as the Windows dispatcher does. */
+typedef struct __attribute__((packed)) {
+    uint32_t code, flags, record, address, nparams, info[15];
+} x86_exrec_t;
+typedef struct {
+    uint32_t context_flags, dr[6];
+    uint8_t float_save[112];
+    uint32_t seg_gs, seg_fs, seg_es, seg_ds;
+    uint32_t edi, esi, ebx, edx, ecx, eax, ebp, eip, seg_cs, eflags, esp, seg_ss;
+    uint8_t ext[512];
+} x86_context_t;
+static int seh_call32(w32_proc_t *p, uint32_t handler, x86_exrec_t *er, uint32_t frame, x86_context_t *ctx, uint32_t *disp) {
+    uintptr_t a[4] = { (uintptr_t)er, (uintptr_t)frame, (uintptr_t)ctx, (uintptr_t)disp };
+    (void)p;
+    return (int)(uint32_t)wow_call((const void *)(uintptr_t)handler, 4, a);
+}
+static bool seh_dispatch32(w32_proc_t *p, x86_exrec_t *er, x86_context_t *ctx) {
+    if (!p || !p->teb) return false;
+    uint32_t frame = *(uint32_t *)(uintptr_t)p->teb;
+    for (int depth = 0; depth < 512 && frame != 0xFFFFFFFFu && frame != 0; depth++) {
+        if (frame & 3) return false;
+        uint32_t next = *(uint32_t *)(uintptr_t)frame;
+        uint32_t handler = *(uint32_t *)(uintptr_t)(frame + 4);
+        if (!handler) return false;
+        uint32_t disp[4] = { 0, 0, 0, 0 };
+        int d = seh_call32(p, handler, er, frame, ctx, disp);
+        if (d == 0) return true;                     /* ExceptionContinueExecution */
+        if (d == 3) { frame = disp[0]; continue; }   /* ExceptionCollidedUnwind */
+        frame = next;
+    }
+    return false;
+}
+static void seh_unwind32(w32_proc_t *p, uint32_t target_frame, x86_exrec_t *er) {
+    if (!p || !p->teb) return;
+    if (!er) return;
+    er->flags |= 2;                                  /* EXCEPTION_UNWINDING */
+    x86_context_t ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.context_flags = 0x10007;
+    uint32_t frame = *(uint32_t *)(uintptr_t)p->teb;
+    for (int depth = 0; depth < 512 && frame != 0xFFFFFFFFu && frame != 0; depth++) {
+        if (frame == target_frame) break;
+        if (frame & 3) break;
+        uint32_t next = *(uint32_t *)(uintptr_t)frame;
+        uint32_t handler = *(uint32_t *)(uintptr_t)(frame + 4);
+        if (handler) {
+            uint32_t disp[4] = { 0, 0, 0, 0 };
+            int d = seh_call32(p, handler, er, frame, &ctx, disp);
+            if (d == 3) { frame = disp[0]; continue; }
+            if (d == 2) { /* nested */ }
+        }
+        *(uint32_t *)(uintptr_t)p->teb = next;
+        frame = next;
+    }
+}
 static void WINAPI RaiseException(DWORD code, DWORD flags, DWORD n, const DWORD *args) {
-    char m[100]; snprintf(m, sizeof m, "Unhandled exception 0x%08x raised by the program.", code);
     w32_proc_t *p = P;
+    if (p && p->wow && p->teb) {
+        x86_exrec_t er; memset(&er, 0, sizeof er);
+        er.code = code; er.flags = flags; er.nparams = MIN(n, 15u);
+        uintptr_t ap = (uintptr_t)args;
+        if (ap && ap < 0x100000000ull && n) {
+            const uint32_t *a = (const uint32_t *)ap;
+            for (DWORD i = 0; i < er.nparams; i++) er.info[i] = a[i];
+        }
+        uint32_t ret = (ap >= 4 && ap < 0x100000000ull) ? *(const uint32_t *)(ap - 4) : 0;
+        er.address = ret;
+        x86_context_t ctx; memset(&ctx, 0, sizeof ctx);
+        ctx.context_flags = 0x10007;
+        ctx.seg_gs = 0; ctx.seg_fs = 0x48; ctx.seg_es = 0x10; ctx.seg_ds = 0x10;
+        ctx.seg_cs = 0x40; ctx.seg_ss = 0x10;
+        ctx.eip = ret; ctx.esp = (uint32_t)ap; ctx.eflags = 0x202;
+        if (seh_dispatch32(p, &er, &ctx)) {
+            klog("wow64: pid %d exception 0x%08x handled by SEH", p->pid, code);
+            return;                                  /* ExceptionContinueExecution */
+        }
+    }
+    char m[100]; snprintf(m, sizeof m, "Unhandled exception 0x%08x raised by the program.", code);
+    klog("w32: pid %d RaiseException code=0x%08x flags=0x%x nargs=%u", p ? p->pid : -1, code, flags, n);
     if (p->con) con_printf(p->con, "\n%s\n", m); else msgbox(path_basename(p->path), m, MBI_ERROR, MBX_OK, NULL, NULL);
     w32_exit_process(code);
 }
-static void WINAPI RtlUnwind(void *a, void *b, void *c, void *d) {}
+static uintptr_t WINAPI RtlUnwind(void *target, void *ip, void *rec, void *retval) {
+    (void)ip;
+    w32_proc_t *p = P;
+    if (p && p->wow && p->teb && rec && (uintptr_t)target < 0x100000000ull)
+        seh_unwind32(p, (uint32_t)(uintptr_t)target, (x86_exrec_t *)rec);
+    return (uintptr_t)retval;
+}
+static void WINAPI RtlMoveMemory(void *d, const void *s, SIZE_T n) { memmove(d, s, n); }
+static void WINAPI RtlCopyMemory(void *d, const void *s, SIZE_T n) { memcpy(d, s, n); }
+static void WINAPI RtlFillMemory(void *d, SIZE_T n, BYTE f) { memset(d, f, n); }
+static void WINAPI RtlZeroMemory(void *d, SIZE_T n) { memset(d, 0, n); }
 static BOOL WINAPI IsDebuggerPresent(void) { return 0; }
 static void WINAPI OutputDebugStringA(const char *s) { klog("OutputDebugString: %s", s); }
 static void WINAPI DebugBreak(void) {}
@@ -672,7 +774,8 @@ static BOOL WINAPI GetDiskFreeSpaceExA(const char *d, uint64_t *a, uint64_t *t, 
 #define KMOD(i) (0x7C000000u + (i) * 0x10000)
 static const char *modnames[] = {
     "kernel32.dll", "msvcrt.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ntdll.dll", "kernelbase.dll", "ucrtbase.dll",
-    "d3d10.dll", "dxgi.dll", "d3dcompiler_47.dll", "d3d9.dll", "opengl32.dll", "glu32.dll", "ws2_32.dll", "wsock32.dll", "oleaut32.dll", "imm32.dll", "ole32.dll", "comdlg32.dll", "comctl32.dll", "winspool.drv"
+    "d3d10.dll", "dxgi.dll", "d3dcompiler_47.dll", "d3d9.dll", "opengl32.dll", "glu32.dll", "ws2_32.dll", "wsock32.dll", "oleaut32.dll", "imm32.dll", "ole32.dll", "comdlg32.dll", "comctl32.dll", "winspool.drv",
+    "isskinu.dll", "isskin.dll"
 };
 static char kmod_extra[64][96]; static int kmod_nextra;   /* more built-in DLLs, numbered as asked for */
 extern uintptr_t w32_load_library_flags(w32_proc_t *p, const char *name, uint32_t flags, int *status);
@@ -701,7 +804,9 @@ static HMODULE mod_handle(const char *n) {
         w32_mod_t *m = w32_mod_by_path(P, n);
         if (m) return m->base;
         char full[512]; fixpath(n, full, sizeof full);
-        bool insys = !strncasecmp(full, "C:\\WRLD\\System32\\", 19) ||
+        static const char sys32[] = "C:\\WRLD\\System32\\", wow64[] = "C:\\WRLD\\SysWOW64\\";
+        bool insys = (!strncasecmp(full, sys32, sizeof sys32 - 1) && !strchr(full + sizeof sys32 - 1, '\\')) ||
+                     (!strncasecmp(full, wow64, sizeof wow64 - 1) && !strchr(full + sizeof wow64 - 1, '\\')) ||
                      (!strncasecmp(full, "C:\\WRLD\\", 8) && !strchr(full + 8, '\\'));
         if (!insys) return 0;                            /* a path to a file we do not have loaded is not the built-in */
     }
@@ -774,8 +879,16 @@ static HMODULE load_library_common(const char *n, DWORD fl) {
         if (!(fl & 0x22)) w32_run_dll_inits(P);          /* datafile/image-resource loads never run DllMain */
         return (HMODULE)base;
     }
-    if (status == 3 || (status == 0 && w32_is_system_dll(path_basename(n)))) {
-        HMODULE h = mod_handle(n);                       /* e.g. an explicit path to a built-in without a file */
+    const char *bname = path_basename(n);
+    if (!strcasecmp(bname, "isskinu.dll") || !strcasecmp(bname, "isskin.dll")) {
+        HMODULE h = builtin_handle(bname);               /* optional skin plugin: keep the default wizard */
+        if (h) {
+            klog("w32: %s: optional skin plugin skipped (its MFC42u runtime is unavailable)", bname);
+            return h;
+        }
+    }
+    if (w32_is_system_dll(bname)) {
+        HMODULE h = mod_handle(n);                       /* e.g. an explicit path to a built-in without a real file */
         if (h) return h;
     }
     if (status == 2) set_err(193); else set_err(126);
@@ -813,7 +926,12 @@ static void *WINAPI GetProcAddress(HMODULE h, const char *name) {
             w32_lookup(dll, ord, &fn);
         }
     }
-    if (!fn) set_err(127);
+    if (!fn) {
+        set_err(127);
+        const char *dn = kmod_name(h);
+        klog("w32: pid %d GetProcAddress(%s, %s) failed", P ? P->pid : -1, dn ? dn : "?",
+             (uintptr_t)name >= 0x10000 ? name : "(ordinal)");
+    }
     return fn;
 }
 static BOOL WINAPI SetDllDirectoryA(const char *d) {
@@ -863,7 +981,16 @@ static BOOL WINAPI SetDefaultDllDirectories(DWORD f) {
 }
 static BOOL WINAPI DisableThreadLibraryCalls(HMODULE h) { (void)h; return 1; }
 static int WINAPI MulDiv(int a, int b, int c) { return c ? (int)((int64_t)a * b / c) : -1; }
-static DWORD WINAPI FormatMessageA(DWORD f, const void *src, DWORD id, DWORD lang, char *buf, DWORD n, void *args) { if (f & 0x100) { char **pb = (char **)buf; *pb = w32_alloc(P, 64); buf = *pb; n = 64; } snprintf(buf, n, "Error %u", id); return strlen(buf); }
+static DWORD WINAPI FormatMessageA(DWORD f, const void *src, DWORD id, DWORD lang, char *buf, DWORD n, void *args) {
+    if (f & 0x100) {
+        char *mem = w32_alloc(P, 64);
+        if (!mem) return 0;
+        if (P && P->wow) { uint32_t q = (uint32_t)(uintptr_t)mem; memcpy(buf, &q, 4); }
+        else { char *q = mem; memcpy(buf, &q, sizeof q); }
+        buf = mem; n = 64;
+    }
+    snprintf(buf, n, "Error %u", id); return strlen(buf);
+}
 static int WINAPI CompareStringA(DWORD lc, DWORD f, const char *a, int na, const char *b, int nb) { int r = (f & 1) ? strcasecmp(a, b) : strcmp(a, b); return r < 0 ? 1 : r > 0 ? 3 : 2; }
 static DWORD WINAPI GetUserDefaultLCID(void) { return 0x409; }
 static int WINAPI GetLocaleInfoA(DWORD lc, DWORD t, char *b, int n) { if (n) strlcpy(b, ".", n); return 2; }
@@ -914,7 +1041,8 @@ const w32_export_t kernel32_exports[] = {
     E(InterlockedIncrement), E(InterlockedDecrement), E(InterlockedExchange), E(InterlockedExchangeAdd), E(InterlockedCompareExchange), E(InitializeSListHead), E(InitOnceInitialize),
     E(AcquireSRWLockExclusive), E(ReleaseSRWLockExclusive), E(InitializeSRWLock),
     E(TlsAlloc), E(TlsFree), E(TlsGetValue), E(TlsSetValue), E(FlsAlloc), E(FlsGetValue), E(FlsSetValue), E(FlsFree),
-    E(GetLastError), E(SetLastError), E(SetErrorMode), E(SetUnhandledExceptionFilter), E(UnhandledExceptionFilter), E(RaiseException), E(RtlUnwind), E(IsDebuggerPresent),
+    E(GetLastError), E(SetLastError), E(SetErrorMode), E(SetUnhandledExceptionFilter), E(UnhandledExceptionFilter), E(RaiseException), E(RtlUnwind),
+    E(RtlMoveMemory), E(RtlCopyMemory), E(RtlFillMemory), E(RtlZeroMemory), E(IsDebuggerPresent),
     E(OutputDebugStringA), E(DebugBreak), E(IsProcessorFeaturePresent), E(Beep), E(GetVersion), E(GetVersionExA), E(GetComputerNameA), E(GetSystemInfo), E(GetNativeSystemInfo),
     E(GetACP), E(GetOEMCP), E(GetCPInfo), E(IsValidCodePage), E(IsDBCSLeadByte), E(IsDBCSLeadByteEx), E(MultiByteToWideChar), E(WideCharToMultiByte),
     E(GetEnvironmentVariableA), E(SetEnvironmentVariableA), E(GetEnvironmentStringsA), E(GetEnvironmentStringsW), E(FreeEnvironmentStringsA), E(FreeEnvironmentStringsW),

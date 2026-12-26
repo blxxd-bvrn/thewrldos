@@ -236,3 +236,51 @@ wow_ftol32:
 global wow_ftol2_32
 wow_ftol2_32:
     jmp wow_ftol32
+
+; long long _allshl(long long edx:eax, int cl): MSVC's 64-bit left-shift helper
+global wow_allshl32
+wow_allshl32:
+    cmp cl, 64
+    jae .zero
+    test cl, cl
+    jz .done
+    cmp cl, 32
+    jae .big
+    shld edx, eax, cl
+    shl eax, cl
+    ret
+.big:
+    sub cl, 32
+    mov edx, eax
+    shl edx, cl
+    xor eax, eax
+    ret
+.zero:
+    xor eax, eax
+    xor edx, edx
+.done:
+    ret
+
+; unsigned long long _aullshr(unsigned long long edx:eax, int cl): 64-bit right shift
+global wow_aullshr32
+wow_aullshr32:
+    cmp cl, 64
+    jae .zero
+    test cl, cl
+    jz .done
+    cmp cl, 32
+    jae .big
+    shrd eax, edx, cl
+    shr edx, cl
+    ret
+.big:
+    sub cl, 32
+    mov eax, edx
+    shr eax, cl
+    xor edx, edx
+    ret
+.zero:
+    xor eax, eax
+    xor edx, edx
+.done:
+    ret

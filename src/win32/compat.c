@@ -85,7 +85,12 @@ static DWORD WINAPI GetFullPathNameW(const WCHAR *n, DWORD cap, WCHAR *buf, WCHA
     int l = strlen(full);
     if (!buf || (int)cap <= l) return l + 1;
     int wl = a2w(full, buf, cap);
-    if (fp) { int k = wl; while (k > 0 && buf[k - 1] != '\\') k--; *fp = buf + k; }
+    if (fp) {
+        int k = wl; while (k > 0 && buf[k - 1] != '\\') k--;
+        WCHAR *part = buf + k;
+        if (P && P->wow) { uint32_t q = (uint32_t)(uintptr_t)part; memcpy(fp, &q, 4); }
+        else memcpy(fp, &part, sizeof part);
+    }
     return wl;
 }
 static DWORD WINAPI GetLongPathNameW(const WCHAR *s, WCHAR *d, DWORD n) { int l = wlen(s); if (!d || (int)n <= l) return l + 1; for (int i = 0; i <= l; i++) d[i] = s[i]; return l; }
@@ -182,7 +187,35 @@ static HANDLE WINAPI CreateEventExW(void *sa, const WCHAR *n, DWORD fl, DWORD ac
 static HANDLE WINAPI OpenEventW(DWORD acc, BOOL inh, const WCHAR *n) { set_err(2); return 0; }
 static HANDLE WINAPI OpenEventA(DWORD acc, BOOL inh, const char *n) { set_err(2); return 0; }
 static HANDLE WINAPI CreateSemaphoreW(void *sa, LONG i, LONG m, const WCHAR *n) { return ((HANDLE (WINAPI *)(void *, LONG, LONG, const char *))K("CreateSemaphoreA"))(sa, i, m, NULL); }
-static HANDLE WINAPI CreateMutexW(void *sa, BOOL own, const WCHAR *n) { return ((HANDLE (WINAPI *)(void *, BOOL, const char *))K("CreateMutexA"))(sa, own, NULL); }
+/* named mutexes: the kernel handles are not named, so keep a small table here */
+static struct { WCHAR name[128]; HANDLE h; } nmutexes[32];
+static int mutex_name_eq(const WCHAR *a, const WCHAR *b) {
+    if (!a || !b) return 0;
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+static HANDLE WINAPI CreateMutexW(void *sa, BOOL own, const WCHAR *n) {
+    if (n && *n) for (unsigned i = 0; i < ARRAY_LEN(nmutexes); i++)
+        if (nmutexes[i].h && mutex_name_eq(nmutexes[i].name, n)) { set_err(183); return nmutexes[i].h; }
+    HANDLE h = ((HANDLE (WINAPI *)(void *, BOOL, const char *))K("CreateMutexA"))(sa, own, NULL);
+    if (h && n && *n) for (unsigned i = 0; i < ARRAY_LEN(nmutexes); i++) if (!nmutexes[i].h) {
+        int k = 0; for (; n[k] && k < 127; k++) nmutexes[i].name[k] = n[k];
+        nmutexes[i].name[k] = 0; nmutexes[i].h = h; break;
+    }
+    return h;
+}
+static HANDLE WINAPI OpenMutexW(DWORD acc, BOOL inh, const WCHAR *n) {
+    (void)acc; (void)inh;
+    if (n) for (unsigned i = 0; i < ARRAY_LEN(nmutexes); i++)
+        if (nmutexes[i].h && mutex_name_eq(nmutexes[i].name, n)) return nmutexes[i].h;
+    set_err(2); return 0;
+}
+static HANDLE WINAPI OpenMutexA(DWORD acc, BOOL inh, const char *n) {
+    WCHAR w[128]; int k = 0;
+    if (n) for (; n[k] && k < 127; k++) w[k] = (uint8_t)n[k];
+    w[k] = 0;
+    return OpenMutexW(acc, inh, n ? w : NULL);
+}
 static DWORD WINAPI WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL al) { return ((DWORD (WINAPI *)(HANDLE, DWORD))K("WaitForSingleObject"))(h, ms); }
 static DWORD WINAPI WaitForMultipleObjectsEx(DWORD n, HANDLE *hs, BOOL all, DWORD ms, BOOL al) { return ((DWORD (WINAPI *)(DWORD, HANDLE *, BOOL, DWORD))K("WaitForMultipleObjects"))(n, hs, all, ms); }
 static DWORD WINAPI ResumeThread(HANDLE h) { return 1; }
@@ -292,6 +325,7 @@ static BOOL WINAPI InitializeCriticalSectionEx(void *cs, DWORD spin, DWORD fl) {
 static BOOL WINAPI InitOnceExecuteOnce(uintptr_t *once, BOOL (WINAPI *fn)(void *, void *, void **), void *param, void **ctx) {
     if (*once == 2) return 1;
     *once = 2;
+    if (WOW_CB((void *)fn)) return (BOOL)wow_call3((void *)fn, (uintptr_t)once, (uintptr_t)param, (uintptr_t)ctx);
     return fn(once, param, ctx);
 }
 static BOOL WINAPI InitOnceBeginInitialize(uintptr_t *once, DWORD fl, BOOL *pending, void **ctx) { *pending = *once != 2; return 1; }
@@ -369,7 +403,9 @@ static BOOL enum_fmts(void *cb, bool wide, const char *const *f) {
     for (; *f; f++) {
         WCHAR w[64]; char a[64];
         strlcpy(a, *f, sizeof a); a2w(a, w, 64);
-        if (!(wide ? ((fmt_enum_w)cb)(w) : ((fmt_enum_a)cb)(a))) break;
+        if (WOW_CB(cb)) {
+            if (!wow_call1(cb, (uintptr_t)(wide ? (void *)w : (void *)a))) break;
+        } else if (!(wide ? ((fmt_enum_w)cb)(w) : ((fmt_enum_a)cb)(a))) break;
     }
     return 1;
 }
@@ -390,12 +426,48 @@ static int WINAPI GetLocaleInfoW(DWORD lc, DWORD t, WCHAR *b, int n) {
 static int WINAPI GetLocaleInfoEx(const WCHAR *ln, DWORD t, WCHAR *b, int n) { return GetLocaleInfoW(0x409, t, b, n); }
 static BOOL WINAPI IsValidLocale(DWORD lc, DWORD f) { return 1; }
 static BOOL WINAPI IsValidLocaleName(const WCHAR *n) { return 1; }
-static BOOL WINAPI EnumSystemLocalesW(BOOL (WINAPI *cb)(WCHAR *), DWORD f) { WCHAR s[16]; a2w("00000409", s, 16); cb(s); return 1; }
+static BOOL WINAPI EnumSystemLocalesW(BOOL (WINAPI *cb)(WCHAR *), DWORD f) {
+    (void)f; WCHAR s[16]; a2w("00000409", s, 16);
+    if (WOW_CB(cb)) wow_call1(cb, (uintptr_t)s); else cb(s);
+    return 1;
+}
 static DWORD WINAPI GetUserDefaultLangID(void) { return 0x409; }
 static DWORD WINAPI GetSystemDefaultLCID(void) { return 0x409; }
 static DWORD WINAPI GetSystemDefaultLangID(void) { return 0x409; }
 static DWORD WINAPI GetUserDefaultUILanguage(void) { return 0x409; }
 static DWORD WINAPI GetThreadLocale(void) { return 0x409; }
+/* Windows 7+ language list APIs. The system UI is English; the list is the
+ * double-NUL-terminated UTF-16 multi-string Windows returns. */
+static WCHAR pref_langs[260] = { 'e', 'n', '-', 'U', 'S', 0, 0 };
+static DWORD pref_lang_count = 1, pref_lang_chars = 7;
+static BOOL WINAPI GetThreadPreferredUILanguages(DWORD flags, DWORD *num, WCHAR *buf, DWORD *chars) {
+    (void)flags;
+    if (num) *num = pref_lang_count;
+    if (!chars) { set_err(87); return 0; }
+    if (!buf) { *chars = pref_lang_chars; return 1; }
+    if (*chars < pref_lang_chars) { *chars = pref_lang_chars; set_err(122); return 0; }
+    memcpy(buf, pref_langs, pref_lang_chars * sizeof(WCHAR));
+    *chars = pref_lang_chars;
+    return 1;
+}
+static BOOL WINAPI SetThreadPreferredUILanguages(DWORD flags, const WCHAR *buf, DWORD *num) {
+    (void)flags;
+    if (!buf) { if (num) *num = pref_lang_count; return 1; }
+    DWORD n = 0, used = 0;
+    const WCHAR *p = buf;
+    for (int guard = 0; guard < 64 && *p; guard++) {
+        DWORD l = wlen(p);
+        if (!l || used + l + 2 > ARRAY_LEN(pref_langs)) { set_err(122); return 0; }
+        memcpy(pref_langs + used, p, (l + 1) * sizeof(WCHAR));
+        used += l + 1; n++;
+        p += l + 1;
+        if (!*p) break;                         /* end of the multi-string */
+    }
+    pref_lang_count = n; pref_lang_chars = used + 1;
+    pref_langs[used] = 0;
+    if (num) *num = n;
+    return 1;
+}
 static int WINAPI GetUserDefaultLocaleName(WCHAR *b, int n) { return a2w("en-US", b, n) + 1; }
 static int WINAPI LCIDToLocaleName(DWORD lc, WCHAR *b, int n, DWORD f) { if (!n) return 6; return a2w("en-US", b, n) + 1; }
 static DWORD WINAPI LocaleNameToLCID(const WCHAR *n, DWORD f) { return 0x409; }
@@ -435,7 +507,13 @@ static DWORD WINAPI FormatMessageW(DWORD f, const void *src, DWORD id, DWORD lan
     if (t) snprintf(a, sizeof a, "%s\r\n", t); else snprintf(a, sizeof a, "Error %u\r\n", id);
     if (f & 0x200) a[strlen(a) - 2] = 0;                                        /* (ignore inserts: nothing to insert) */
     int l = strlen(a);
-    if (f & 0x100) { WCHAR **pb = (WCHAR **)buf; *pb = w32_alloc(P, (l + 1) * 2); buf = *pb; n = l + 1; }   /* FORMAT_MESSAGE_ALLOCATE_BUFFER */
+    if (f & 0x100) {                                                           /* FORMAT_MESSAGE_ALLOCATE_BUFFER */
+        WCHAR *mem = w32_alloc(P, (l + 1) * 2);
+        if (!mem) return 0;
+        if (P && P->wow) { uint32_t q = (uint32_t)(uintptr_t)mem; memcpy(buf, &q, 4); }
+        else { WCHAR *q = mem; memcpy(buf, &q, sizeof q); }
+        buf = mem; n = l + 1;
+    }
     if (!buf || n == 0) return 0;
     return a2w(a, buf, n);
 }
@@ -531,6 +609,235 @@ static LONG WINAPI RegEnumValueA(HANDLE k, DWORD i, char *n, DWORD *c, DWORD *r,
 static LONG WINAPI RegOpenKeyA(HANDLE k, const char *s, HANDLE *r) { return 2; }
 static LONG WINAPI RegCreateKeyA(HANDLE k, const char *s, HANDLE *r) { if (r) *r = 0x1234; return 0; }
 static LONG WINAPI RegFlushKey(HANDLE k) { return 0; }
+
+/* The registry stores the system settings under WRLDCORP\WRLDOS, but Windows
+ * programs ask for Microsoft\Windows (and Windows NT). Route those paths to
+ * the same keys so programs written for Windows find the real settings and
+ * their writes/installs stay in one registry. */
+extern const w32_api_t registry_api[];
+static void *reg_orig(const char *group, const char *name) {
+    for (const w32_api_t *e = registry_api; e->name; e++)
+        if (!strcmp(e->group, group) && !strcmp(e->name, name)) return e->fn;
+    return NULL;
+}
+static bool alias_prefix_ci(const char *s, const char *p) {
+    while (*p) { if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)*p)) return false; s++; p++; }
+    return !*s || *s == '\\';
+}
+static bool vendor_alias_a(const char *in, char *out, int cap) {
+    static const char *const from[] = {
+        "Software\\WOW6432Node\\Microsoft\\Windows NT", "Software\\WOW6432Node\\Microsoft\\Windows",
+        "Software\\Microsoft\\Windows NT", "Software\\Microsoft\\Windows"
+    };
+    static const char *const to = "Software\\WRLDCORP\\WRLDOS";
+    if (!in || !*in) return false;
+    for (unsigned i = 0; i < ARRAY_LEN(from); i++) if (alias_prefix_ci(in, from[i])) {
+        const char *rest = in + strlen(from[i]);
+        int n = snprintf(out, cap, "%s%s", to, rest);
+        return n > 0 && n < cap;
+    }
+    return false;
+}
+static bool vendor_alias_w(const WCHAR *in, WCHAR *out, int cap) {
+    char a[512], b[512];
+    if (!in) return false;
+    w2a(in, a, sizeof a);
+    if (!vendor_alias_a(a, b, sizeof b)) return false;
+    return a2w(b, out, cap) >= 0;
+}
+static LONG WINAPI RegOpenKeyExW_v(HANDLE k, const WCHAR *s, DWORD o, DWORD sam, HANDLE *r) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, DWORD, DWORD, HANDLE *);
+    if (!fn) fn = reg_orig("advapi32", "RegOpenKeyExW");
+    return fn ? fn(k, u, o, sam, r) : 2;
+}
+static LONG WINAPI RegOpenKeyExA_v(HANDLE k, const char *s, DWORD o, DWORD sam, HANDLE *r) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, DWORD, DWORD, HANDLE *);
+    if (!fn) fn = reg_orig("advapi32", "RegOpenKeyExA");
+    return fn ? fn(k, u, o, sam, r) : 2;
+}
+static LONG WINAPI RegCreateKeyExW_v(HANDLE k, const WCHAR *s, DWORD r, WCHAR *c, DWORD o, DWORD sam, void *sa, HANDLE *res, DWORD *d) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, DWORD, WCHAR *, DWORD, DWORD, void *, HANDLE *, DWORD *);
+    if (!fn) fn = reg_orig("advapi32", "RegCreateKeyExW");
+    return fn ? fn(k, u, r, c, o, sam, sa, res, d) : 2;
+}
+static LONG WINAPI RegCreateKeyExA_v(HANDLE k, const char *s, DWORD r, char *c, DWORD o, DWORD sam, void *sa, HANDLE *res, DWORD *d) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, DWORD, char *, DWORD, DWORD, void *, HANDLE *, DWORD *);
+    if (!fn) fn = reg_orig("advapi32", "RegCreateKeyExA");
+    return fn ? fn(k, u, r, c, o, sam, sa, res, d) : 2;
+}
+static LONG WINAPI RegOpenKeyW_v(HANDLE k, const WCHAR *s, HANDLE *r) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, HANDLE *);
+    if (!fn) fn = reg_orig("advapi32", "RegOpenKeyW");
+    return fn ? fn(k, u, r) : 2;
+}
+static LONG WINAPI RegOpenKeyA_v(HANDLE k, const char *s, HANDLE *r) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, HANDLE *);
+    if (!fn) fn = reg_orig("advapi32", "RegOpenKeyA");
+    return fn ? fn(k, u, r) : 2;
+}
+static LONG WINAPI RegCreateKeyW_v(HANDLE k, const WCHAR *s, HANDLE *r) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, HANDLE *);
+    if (!fn) fn = reg_orig("advapi32", "RegCreateKeyW");
+    return fn ? fn(k, u, r) : 2;
+}
+static LONG WINAPI RegCreateKeyA_v(HANDLE k, const char *s, HANDLE *r) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, HANDLE *);
+    if (!fn) fn = reg_orig("advapi32", "RegCreateKeyA");
+    return fn ? fn(k, u, r) : 2;
+}
+static LONG WINAPI RegDeleteKeyW_v(HANDLE k, const WCHAR *s) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *);
+    if (!fn) fn = reg_orig("advapi32", "RegDeleteKeyW");
+    return fn ? fn(k, u) : 2;
+}
+static LONG WINAPI RegDeleteKeyA_v(HANDLE k, const char *s) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *);
+    if (!fn) fn = reg_orig("advapi32", "RegDeleteKeyA");
+    return fn ? fn(k, u) : 2;
+}
+static LONG WINAPI RegDeleteKeyExW_v(HANDLE k, const WCHAR *s, DWORD sam, DWORD rs) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, DWORD, DWORD);
+    if (!fn) fn = reg_orig("advapi32", "RegDeleteKeyExW");
+    return fn ? fn(k, u, sam, rs) : 2;
+}
+static LONG WINAPI RegDeleteKeyExA_v(HANDLE k, const char *s, DWORD sam, DWORD rs) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, DWORD, DWORD);
+    if (!fn) fn = reg_orig("advapi32", "RegDeleteKeyExA");
+    return fn ? fn(k, u, sam, rs) : 2;
+}
+static LONG WINAPI RegDeleteTreeW_v(HANDLE k, const WCHAR *s) {
+    WCHAR b[512]; const WCHAR *u = s;
+    if (s && vendor_alias_w(s, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *);
+    if (!fn) fn = reg_orig("advapi32", "RegDeleteTreeW");
+    return fn ? fn(k, u) : 2;
+}
+static LONG WINAPI RegDeleteTreeA_v(HANDLE k, const char *s) {
+    char b[512]; const char *u = s;
+    if (s && vendor_alias_a(s, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *);
+    if (!fn) fn = reg_orig("advapi32", "RegDeleteTreeA");
+    return fn ? fn(k, u) : 2;
+}
+static LONG WINAPI RegGetValueW_v(HANDLE k, const WCHAR *sub, const WCHAR *n, DWORD fl, DWORD *t, void *d, DWORD *sz) {
+    WCHAR b[512]; const WCHAR *u = sub;
+    if (sub && vendor_alias_w(sub, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, const WCHAR *, DWORD, DWORD *, void *, DWORD *);
+    if (!fn) fn = reg_orig("advapi32", "RegGetValueW");
+    return fn ? fn(k, u, n, fl, t, d, sz) : 2;
+}
+static LONG WINAPI RegGetValueA_v(HANDLE k, const char *sub, const char *n, DWORD fl, DWORD *t, void *d, DWORD *sz) {
+    char b[512]; const char *u = sub;
+    if (sub && vendor_alias_a(sub, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, const char *, DWORD, DWORD *, void *, DWORD *);
+    if (!fn) fn = reg_orig("advapi32", "RegGetValueA");
+    return fn ? fn(k, u, n, fl, t, d, sz) : 2;
+}
+static LONG WINAPI SHGetValueW_v(HANDLE k, const WCHAR *sub, const WCHAR *n, DWORD *t, void *d, DWORD *sz) {
+    WCHAR b[512]; const WCHAR *u = sub;
+    if (sub && vendor_alias_w(sub, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, const WCHAR *, DWORD *, void *, DWORD *);
+    if (!fn) fn = reg_orig("shlwapi", "SHGetValueW");
+    return fn ? fn(k, u, n, t, d, sz) : 2;
+}
+static LONG WINAPI SHGetValueA_v(HANDLE k, const char *sub, const char *n, DWORD *t, void *d, DWORD *sz) {
+    char b[512]; const char *u = sub;
+    if (sub && vendor_alias_a(sub, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, const char *, DWORD *, void *, DWORD *);
+    if (!fn) fn = reg_orig("shlwapi", "SHGetValueA");
+    return fn ? fn(k, u, n, t, d, sz) : 2;
+}
+static LONG WINAPI SHSetValueW_v(HANDLE k, const WCHAR *sub, const WCHAR *n, DWORD t, const void *d, DWORD sz) {
+    WCHAR b[512]; const WCHAR *u = sub;
+    if (sub && vendor_alias_w(sub, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, const WCHAR *, DWORD, const void *, DWORD);
+    if (!fn) fn = reg_orig("shlwapi", "SHSetValueW");
+    return fn ? fn(k, u, n, t, d, sz) : 2;
+}
+static LONG WINAPI SHSetValueA_v(HANDLE k, const char *sub, const char *n, DWORD t, const void *d, DWORD sz) {
+    char b[512]; const char *u = sub;
+    if (sub && vendor_alias_a(sub, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, const char *, DWORD, const void *, DWORD);
+    if (!fn) fn = reg_orig("shlwapi", "SHSetValueA");
+    return fn ? fn(k, u, n, t, d, sz) : 2;
+}
+static LONG WINAPI SHDeleteKeyW_v(HANDLE k, const WCHAR *sub) {
+    WCHAR b[512]; const WCHAR *u = sub;
+    if (sub && vendor_alias_w(sub, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *);
+    if (!fn) fn = reg_orig("shlwapi", "SHDeleteKeyW");
+    return fn ? fn(k, u) : 2;
+}
+static LONG WINAPI SHDeleteKeyA_v(HANDLE k, const char *sub) {
+    char b[512]; const char *u = sub;
+    if (sub && vendor_alias_a(sub, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *);
+    if (!fn) fn = reg_orig("shlwapi", "SHDeleteKeyA");
+    return fn ? fn(k, u) : 2;
+}
+static LONG WINAPI SHDeleteValueW_v(HANDLE k, const WCHAR *sub, const WCHAR *n) {
+    WCHAR b[512]; const WCHAR *u = sub;
+    if (sub && vendor_alias_w(sub, b, 512)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const WCHAR *, const WCHAR *);
+    if (!fn) fn = reg_orig("shlwapi", "SHDeleteValueW");
+    return fn ? fn(k, u, n) : 2;
+}
+static LONG WINAPI SHDeleteValueA_v(HANDLE k, const char *sub, const char *n) {
+    char b[512]; const char *u = sub;
+    if (sub && vendor_alias_a(sub, b, sizeof b)) u = b;
+    static LONG (WINAPI *fn)(HANDLE, const char *, const char *);
+    if (!fn) fn = reg_orig("shlwapi", "SHDeleteValueA");
+    return fn ? fn(k, u, n) : 2;
+}
+/* Optional Inno Setup skinning plugin. It is an MFC42u extension DLL; when
+ * MFC42u is not available the loader falls back to this no-op ISSkinU.dll so
+ * the installer keeps its standard wizard instead of failing to import it. */
+static void WINAPI ISSkin_LoadSkin(const WCHAR *path, const WCHAR *ini) { (void)path; (void)ini; }
+static void WINAPI ISSkin_UnloadSkin(void) {}
+const w32_api_t regcompat_api[] = {
+    { "isskin", "LoadSkin", (void *)ISSkin_LoadSkin }, { "isskin", "UnloadSkin", (void *)ISSkin_UnloadSkin },
+    { "advapi32", "RegOpenKeyExA", (void *)RegOpenKeyExA_v }, { "advapi32", "RegOpenKeyExW", (void *)RegOpenKeyExW_v },
+    { "advapi32", "RegCreateKeyExA", (void *)RegCreateKeyExA_v }, { "advapi32", "RegCreateKeyExW", (void *)RegCreateKeyExW_v },
+    { "advapi32", "RegOpenKeyA", (void *)RegOpenKeyA_v }, { "advapi32", "RegOpenKeyW", (void *)RegOpenKeyW_v },
+    { "advapi32", "RegCreateKeyA", (void *)RegCreateKeyA_v }, { "advapi32", "RegCreateKeyW", (void *)RegCreateKeyW_v },
+    { "advapi32", "RegDeleteKeyA", (void *)RegDeleteKeyA_v }, { "advapi32", "RegDeleteKeyW", (void *)RegDeleteKeyW_v },
+    { "advapi32", "RegDeleteKeyExA", (void *)RegDeleteKeyExA_v }, { "advapi32", "RegDeleteKeyExW", (void *)RegDeleteKeyExW_v },
+    { "advapi32", "RegDeleteTreeA", (void *)RegDeleteTreeA_v }, { "advapi32", "RegDeleteTreeW", (void *)RegDeleteTreeW_v },
+    { "advapi32", "RegGetValueA", (void *)RegGetValueA_v }, { "advapi32", "RegGetValueW", (void *)RegGetValueW_v },
+    { "kernel32", "RegOpenKeyExA", (void *)RegOpenKeyExA_v }, { "kernel32", "RegOpenKeyExW", (void *)RegOpenKeyExW_v },
+    { "kernel32", "RegCreateKeyExA", (void *)RegCreateKeyExA_v }, { "kernel32", "RegCreateKeyExW", (void *)RegCreateKeyExW_v },
+    { "kernel32", "RegGetValueW", (void *)RegGetValueW_v }, { "kernel32", "RegDeleteTreeW", (void *)RegDeleteTreeW_v },
+    { "shlwapi", "SHGetValueA", (void *)SHGetValueA_v }, { "shlwapi", "SHGetValueW", (void *)SHGetValueW_v },
+    { "shlwapi", "SHSetValueA", (void *)SHSetValueA_v }, { "shlwapi", "SHSetValueW", (void *)SHSetValueW_v },
+    { "shlwapi", "SHDeleteKeyA", (void *)SHDeleteKeyA_v }, { "shlwapi", "SHDeleteKeyW", (void *)SHDeleteKeyW_v },
+    { "shlwapi", "SHDeleteValueA", (void *)SHDeleteValueA_v }, { "shlwapi", "SHDeleteValueW", (void *)SHDeleteValueW_v },
+    { "shlwapi", "SHRegGetValueA", (void *)RegGetValueA_v }, { "shlwapi", "SHRegGetValueW", (void *)RegGetValueW_v },
+    { NULL, NULL, NULL }
+};
 static BOOL WINAPI GetUserNameW(WCHAR *b, DWORD *n) { int l = a2w(user_name[0] ? user_name : "User", b, *n); *n = l + 1; return 1; }
 static BOOL WINAPI AllocateAndInitializeSid(void *auth, BYTE n, DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6, DWORD a7, void **sid) {
     uint8_t *s = w32_alloc(P, 8 + 4 * 8); memset(s, 0, 40);
@@ -581,12 +888,21 @@ static void WINAPI SysFreeString(WCHAR *s) { if (s) w32_free(P, (uint8_t *)s - 4
 static UINT WINAPI SysStringLen(const WCHAR *s) { return s ? *(const uint32_t *)((const uint8_t *)s - 4) / 2 : 0; }
 static UINT WINAPI SysStringByteLen(const WCHAR *s) { return s ? *(const uint32_t *)((const uint8_t *)s - 4) : 0; }
 static int WINAPI SysReAllocStringLen(WCHAR **p, const WCHAR *s, UINT n) { WCHAR *nw = SysAllocStringLen(s, n); if (!nw) return 0; SysFreeString(*p); *p = nw; return 1; }
-/* VARIANT: vt at 0, the value at 8 (both architectures) */
-static int32_t WINAPI VariantClear(uint8_t *v) { if (*(WORD *)v == 8) SysFreeString(*(WCHAR **)(v + 8)); memset(v, 0, 8 + sizeof(void *) * 2); return 0; }
-static void WINAPI VariantInit(uint8_t *v) { memset(v, 0, 8 + sizeof(void *) * 2); }
+/* VARIANT: vt at 0, the value at 8; 16 bytes for a 32-bit caller, 24 on x64 */
+static uint32_t variant_sz(void) { return (P && P->wow) ? 16 : (uint32_t)(8 + sizeof(void *) * 2); }
+static WCHAR *variant_bstr_get(const uint8_t *v) {
+    if (P && P->wow) { uint32_t p; memcpy(&p, v + 8, 4); return (WCHAR *)(uintptr_t)p; }
+    return *(WCHAR *const *)(v + 8);
+}
+static void variant_bstr_set(uint8_t *v, WCHAR *s) {
+    if (P && P->wow) { uint32_t p = (uint32_t)(uintptr_t)s; memcpy(v + 8, &p, 4); }
+    else *(WCHAR **)(v + 8) = s;
+}
+static int32_t WINAPI VariantClear(uint8_t *v) { if (*(WORD *)v == 8) SysFreeString(variant_bstr_get(v)); memset(v, 0, variant_sz()); return 0; }
+static void WINAPI VariantInit(uint8_t *v) { memset(v, 0, variant_sz()); }
 static int32_t WINAPI VariantCopy(uint8_t *d, const uint8_t *s) {
-    if (d != s) { VariantClear(d); memcpy(d, s, 8 + sizeof(void *) * 2); }
-    if (*(const WORD *)s == 8) *(WCHAR **)(d + 8) = SysAllocString(*(WCHAR *const *)(s + 8));
+    if (d != s) { VariantClear(d); memcpy(d, s, variant_sz()); }
+    if (*(const WORD *)s == 8) variant_bstr_set(d, SysAllocString(variant_bstr_get(s)));
     return 0;
 }
 
@@ -620,6 +936,137 @@ static void CDECL type_info_dtor(void) {}
 static int adjust_fdiv = 0;
 static char **initenv_ptr;
 static char ***CDECL p_initenv(void) { initenv_ptr = P->envp; return &initenv_ptr; }
+/* uxtheme.dll: no visual-styles renderer. The presence probes report that themes are
+ * off and drawing calls return E_NOTIMPL so callers draw their classic/own UI; the
+ * buffered-paint init entry that VCL delay-loads always succeeds (a real buffer is
+ * not provided, so BeginBufferedPaint fails and the caller paints directly). */
+#define UX_NI ((LONG)(int32_t)0x80004001u)
+static LONG WINAPI BufferedPaintInit(void) { return 0; }
+static LONG WINAPI BufferedPaintUnInit(void) { return 0; }
+static LONG WINAPI BeginBufferedPaint(void *target, const void *rc, int fmt, void *params, void **phdc, void **pbuf) {
+    (void)target; (void)rc; (void)fmt; (void)params;
+    if (phdc) *phdc = NULL; if (pbuf) *pbuf = NULL;
+    return UX_NI;
+}
+static LONG WINAPI EndBufferedPaint(void *hdc, BOOL update) { (void)hdc; (void)update; return 0; }
+static LONG WINAPI BufferedPaintSetAlpha(void *hdc, const void *rc, BYTE a) { (void)hdc; (void)rc; (void)a; return UX_NI; }
+static LONG WINAPI BufferedPaintClear(void *hdc, const void *rc) { (void)hdc; (void)rc; return UX_NI; }
+static LONG WINAPI BufferedPaintStopAllAnimations(void *hwnd) { (void)hwnd; return 0; }
+static void *WINAPI OpenThemeData(void *hwnd, const WCHAR *cls) { (void)hwnd; (void)cls; return NULL; }
+static void *WINAPI OpenThemeDataEx(void *hwnd, const WCHAR *cls, DWORD f) { (void)hwnd; (void)cls; (void)f; return NULL; }
+static LONG WINAPI CloseThemeData(void *h) { (void)h; return 0; }
+static LONG WINAPI IsThemeActive(void) { return 0; }
+static LONG WINAPI IsAppThemed(void) { return 0; }
+static LONG WINAPI IsThemePartDefined(void *h, int part, int state) { (void)h; (void)part; (void)state; return 0; }
+static LONG WINAPI SetWindowTheme(void *hwnd, const WCHAR *app, const WCHAR *id) { (void)hwnd; (void)app; (void)id; return 0; }
+static void *WINAPI GetWindowTheme(void *hwnd) { (void)hwnd; return NULL; }
+static DWORD WINAPI GetThemeAppProperties(void) { return 0; }
+static LONG WINAPI SetThemeAppProperties(DWORD f) { (void)f; return 0; }
+static LONG WINAPI EnableThemeDialogTexture(void *hwnd, DWORD f) { (void)hwnd; (void)f; return 0; }
+static LONG WINAPI IsThemeDialogTextureEnabled(void *hwnd) { (void)hwnd; return 0; }
+static LONG WINAPI GetCurrentThemeName(WCHAR *a, int an, WCHAR *b, int bn, WCHAR *c, int cn) {
+    (void)a; (void)an; (void)b; (void)bn; (void)c; (void)cn; return UX_NI;
+}
+static LONG WINAPI DrawThemeBackground(void *h, void *dc, int p, int s, const void *rc, const void *clip) {
+    (void)h; (void)dc; (void)p; (void)s; (void)rc; (void)clip; return UX_NI;
+}
+static LONG WINAPI DrawThemeBackgroundEx(void *h, void *dc, int p, int s, const void *rc, const void *opts) {
+    (void)h; (void)dc; (void)p; (void)s; (void)rc; (void)opts; return UX_NI;
+}
+static LONG WINAPI DrawThemeText(void *h, void *dc, int p, int s, const WCHAR *t, int n, DWORD f1, DWORD f2, const void *rc) {
+    (void)h; (void)dc; (void)p; (void)s; (void)t; (void)n; (void)f1; (void)f2; (void)rc; return UX_NI;
+}
+static LONG WINAPI DrawThemeTextEx(void *h, void *dc, int p, int s, const WCHAR *t, int n, DWORD f, void *rc, const void *opts) {
+    (void)h; (void)dc; (void)p; (void)s; (void)t; (void)n; (void)f; (void)rc; (void)opts; return UX_NI;
+}
+static LONG WINAPI DrawThemeEdge(void *h, void *dc, int p, int s, const void *rc, DWORD e, DWORD f, void *o) {
+    (void)h; (void)dc; (void)p; (void)s; (void)rc; (void)e; (void)f; (void)o; return UX_NI;
+}
+static LONG WINAPI DrawThemeIcon(void *h, void *dc, int p, int s, const void *rc, void *il, int i) {
+    (void)h; (void)dc; (void)p; (void)s; (void)rc; (void)il; (void)i; return UX_NI;
+}
+static LONG WINAPI DrawThemeParentBackground(void *hwnd, void *dc, void *rc) { (void)hwnd; (void)dc; (void)rc; return UX_NI; }
+static LONG WINAPI DrawThemeParentBackgroundEx(void *hwnd, void *dc, DWORD f, void *rc) { (void)hwnd; (void)dc; (void)f; (void)rc; return UX_NI; }
+static LONG WINAPI GetThemeColor(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) *(DWORD *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemeInt(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) *(int *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemeBool(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) *(BOOL *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemeEnumValue(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) *(int *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemePosition(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) memset(out, 0, 8); return UX_NI; }
+static LONG WINAPI GetThemeMargins(void *h, void *dc, int p, int s, int id, void *rc, void *out) { (void)h; (void)dc; (void)p; (void)s; (void)id; (void)rc; if (out) memset(out, 0, 16); return UX_NI; }
+static LONG WINAPI GetThemePartSize(void *h, void *dc, int p, int s, void *rc, int type, void *out) { (void)h; (void)dc; (void)p; (void)s; (void)rc; (void)type; if (out) memset(out, 0, 8); return UX_NI; }
+static LONG WINAPI GetThemeFont(void *h, void *dc, int p, int s, int id, void *out) { (void)h; (void)dc; (void)p; (void)s; (void)id; if (out) memset(out, 0, 92); return UX_NI; }
+static LONG WINAPI GetThemeTextExtent(void *h, void *dc, int p, int s, const WCHAR *t, int n, DWORD f, const void *rc, void *out) {
+    (void)h; (void)dc; (void)p; (void)s; (void)t; (void)n; (void)f; (void)rc; if (out) memset(out, 0, 16); return UX_NI;
+}
+static LONG WINAPI GetThemeTextMetrics(void *h, void *dc, int p, int s, void *out) { (void)h; (void)dc; (void)p; (void)s; if (out) memset(out, 0, 56); return UX_NI; }
+static LONG WINAPI GetThemeBackgroundContentRect(void *h, void *dc, int p, int s, const void *rc, void *out) {
+    static const LONG zero[4] = { 0, 0, 0, 0 };
+    (void)h; (void)dc; (void)p; (void)s; if (out) memcpy(out, rc ? rc : (const void *)zero, 16); return UX_NI;
+}
+static LONG WINAPI GetThemeBackgroundExtent(void *h, void *dc, int p, int s, const void *rc, void *out) {
+    static const LONG zero[4] = { 0, 0, 0, 0 };
+    (void)h; (void)dc; (void)p; (void)s; if (out) memcpy(out, rc ? rc : (const void *)zero, 16); return UX_NI;
+}
+static LONG WINAPI GetThemeBackgroundRegion(void *h, void *dc, int p, int s, const void *rc, void **out) {
+    (void)h; (void)dc; (void)p; (void)s; (void)rc; if (out) *out = NULL; return UX_NI;
+}
+static LONG WINAPI GetThemeBitmap(void *h, int p, int s, int id, DWORD f, void **out) {
+    (void)h; (void)p; (void)s; (void)id; (void)f; if (out) *out = NULL; return UX_NI;
+}
+static LONG WINAPI HitTestThemeBackground(void *h, void *dc, int p, int s, DWORD f, const void *rc, void *rgn, const void *rc2, void *out) {
+    (void)h; (void)dc; (void)p; (void)s; (void)f; (void)rc; (void)rgn; (void)rc2; if (out) *(WORD *)out = 0; return UX_NI;
+}
+static DWORD WINAPI GetThemeSysColor(void *h, int id) { (void)h; (void)id; return 0; }
+static void *WINAPI GetThemeSysColorBrush(void *h, int id) { (void)h; (void)id; return NULL; }
+static LONG WINAPI GetThemeSysFont(void *h, int id, void *out) { (void)h; (void)id; if (out) memset(out, 0, 92); return UX_NI; }
+static LONG WINAPI GetThemeSysSize(void *h, int id) { (void)h; (void)id; return 0; }
+static LONG WINAPI GetThemeSysBool(void *h, int id) { (void)h; (void)id; return 0; }
+static LONG WINAPI IsThemeBackgroundPartiallyTransparent(void *h, int p, int s) { (void)h; (void)p; (void)s; return 0; }
+static LONG WINAPI GetThemeMetric(void *h, void *dc, int p, int s, int id, void *out) { (void)h; (void)dc; (void)p; (void)s; (void)id; if (out) *(int *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemeString(void *h, int p, int s, int id, WCHAR *out, int c) { (void)h; (void)p; (void)s; (void)id; if (out && c > 0) *out = 0; return UX_NI; }
+static LONG WINAPI GetThemeRect(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) memset(out, 0, 16); return UX_NI; }
+static LONG WINAPI GetThemeIntList(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) memset(out, 0, 8); return UX_NI; }
+static LONG WINAPI GetThemePropertyOrigin(void *h, int p, int s, int id, void *out) { (void)h; (void)p; (void)s; (void)id; if (out) *(int *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemeFilename(void *h, int p, int s, int id, WCHAR *out, int c) { (void)h; (void)p; (void)s; (void)id; if (out && c > 0) *out = 0; return UX_NI; }
+static LONG WINAPI GetThemeSysString(void *h, int id, WCHAR *out, int c) { (void)h; (void)id; if (out && c > 0) *out = 0; return UX_NI; }
+static LONG WINAPI GetThemeSysInt(void *h, int id, void *out) { (void)h; (void)id; if (out) *(int *)out = 0; return UX_NI; }
+static LONG WINAPI GetThemeDocumentationProperty(const WCHAR *a, const WCHAR *b, WCHAR *out, int c) { (void)a; (void)b; if (out && c > 0) *out = 0; return UX_NI; }
+static LONG WINAPI EnableTheming(BOOL f) { (void)f; return 0; }
+/* misc newer kernel/user APIs that programs probe or call directly */
+static BOOL WINAPI SetSearchPathMode(DWORD f) { (void)f; return 1; }
+static DWORD WINAPI GetTempPath2W(DWORD n, WCHAR *buf) { return GetTempPathW(n, buf); }
+static BOOL WINAPI IsWow64Process2(HANDLE h, uint16_t *pm, uint16_t *nm) {
+    (void)h; if (pm) *pm = 0x014C; if (nm) *nm = 0x8664; return 1;
+}
+static LONG WINAPI IsWow64GuestMachineSupported(uint16_t m, BOOL *ok) {
+    if (ok) *ok = (m == 0x014C || m == 0x8664);
+    return 0;
+}
+static BOOL WINAPI CheckTokenMembership(HANDLE t, void *sid, BOOL *member) {
+    (void)t; (void)sid; if (member) *member = 0; return 1;
+}
+static BOOL WINAPI OemToCharBuffA(const char *s, char *d, DWORD n) {
+    if (!s || !d) return 0;
+    for (DWORD i = 0; i < n; i++) { d[i] = s[i]; if (!s[i]) break; }
+    return 1;
+}
+static BOOL WINAPI CharToOemBuffA(const char *s, char *d, DWORD n) { return OemToCharBuffA(s, d, n); }
+static BOOL WINAPI SendNotifyMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    void *fn = NULL;
+    if (!w32_lookup("user32.dll", "SendNotifyMessageA", &fn)) return 0;
+    return ((BOOL (WINAPI *)(HWND, UINT, WPARAM, LPARAM))fn)(h, m, wp, lp);
+}
+static LRESULT WINAPI SendMessageTimeoutW(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT fl, UINT to, uintptr_t *res) {
+    void *fn = NULL;
+    if (!w32_lookup("user32.dll", "SendMessageTimeoutA", &fn)) return 0;
+    return ((LRESULT (WINAPI *)(HWND, UINT, WPARAM, LPARAM, UINT, UINT, uintptr_t *))fn)(h, m, wp, lp, fl, to, res);
+}
+static BOOL WINAPI ReplyMessage(LPARAM l) { (void)l; return 0; }
+static LONG WINAPI DisableProcessWindowsGhosting(void) { return 0; }
+static BOOL WINAPI AnimateWindow(HWND h, DWORD t, DWORD f) { (void)h; (void)t; (void)f; return 0; }
+static BOOL WINAPI FlatSB_GetScrollProp(HWND h, int p, int *v) { (void)h; (void)p; if (v) *v = 0; return 0; }
+static BOOL WINAPI FlatSB_GetScrollRange(HWND h, int b, int *lo, int *hi) { (void)h; (void)b; if (lo) *lo = 0; if (hi) *hi = 0; return 0; }
+static LONG WINAPI FlatSB_SetScrollRange(HWND h, int b, int lo, int hi, BOOL r) { (void)h; (void)b; (void)lo; (void)hi; (void)r; return 0; }
 
 /* ---------------------------------------------------------------- the table */
 #define C(group, n) { group, #n, (void *)n }
@@ -660,6 +1107,7 @@ static const compat_t compat[] = {
     C("kernel32", CompareStringW), C("kernel32", CompareStringEx), C("kernel32", CompareStringOrdinal), C("kernel32", GetLocaleInfoW), C("kernel32", GetLocaleInfoEx),
     C("kernel32", IsValidLocale), C("kernel32", IsValidLocaleName), C("kernel32", EnumSystemLocalesW), C("kernel32", GetUserDefaultLangID), C("kernel32", GetSystemDefaultLCID),
     C("kernel32", GetSystemDefaultLangID), C("kernel32", GetUserDefaultUILanguage), C("kernel32", GetThreadLocale), C("kernel32", GetUserDefaultLocaleName),
+    C("kernel32", GetThreadPreferredUILanguages), C("kernel32", SetThreadPreferredUILanguages),
     C("kernel32", LCIDToLocaleName), C("kernel32", LocaleNameToLCID), C("kernel32", LCMapStringEx), C("kernel32", LCMapStringA), C("kernel32", GetStringTypeA),
     C("kernel32", GetStringTypeExW), C("kernel32", FormatMessageW), C("kernel32", GetVersionExW), C("kernel32", GetComputerNameW), C("kernel32", GetComputerNameExW),
     C("kernel32", GetWindowsDirectoryW), C("kernel32", GetSystemDirectoryW), C("kernel32", GetSystemWindowsDirectoryW), C("kernel32", GetTempFileNameW),
@@ -693,6 +1141,29 @@ static const compat_t compat[] = {
     CA("msvcrt", "?terminate@@YAXXZ", terminate_), CA("msvcrt", "_CxxThrowException", CxxThrowException_), CA("msvcrt", "__CxxFrameHandler", CxxFrameHandler_),
     CA("msvcrt", "__CxxFrameHandler3", CxxFrameHandler_), CA("msvcrt", "??1type_info@@UAE@XZ", type_info_dtor), CA("msvcrt", "??1type_info@@UEAA@XZ", type_info_dtor),
     CA("msvcrt", "_adjust_fdiv", &adjust_fdiv), CA("msvcrt", "__p___initenv", p_initenv),
+    /* uxtheme */
+    C("uxtheme", BufferedPaintInit), C("uxtheme", BufferedPaintUnInit), C("uxtheme", BeginBufferedPaint), C("uxtheme", EndBufferedPaint),
+    C("uxtheme", BufferedPaintSetAlpha), C("uxtheme", BufferedPaintClear), C("uxtheme", BufferedPaintStopAllAnimations),
+    C("uxtheme", OpenThemeData), C("uxtheme", OpenThemeDataEx), C("uxtheme", CloseThemeData), C("uxtheme", IsThemeActive), C("uxtheme", IsAppThemed),
+    C("uxtheme", IsThemePartDefined), C("uxtheme", SetWindowTheme), C("uxtheme", GetWindowTheme), C("uxtheme", GetThemeAppProperties),
+    C("uxtheme", SetThemeAppProperties), C("uxtheme", EnableThemeDialogTexture), C("uxtheme", IsThemeDialogTextureEnabled), C("uxtheme", GetCurrentThemeName),
+    C("uxtheme", DrawThemeBackground), C("uxtheme", DrawThemeBackgroundEx), C("uxtheme", DrawThemeText), C("uxtheme", DrawThemeTextEx),
+    C("uxtheme", DrawThemeEdge), C("uxtheme", DrawThemeIcon), C("uxtheme", DrawThemeParentBackground), C("uxtheme", DrawThemeParentBackgroundEx),
+    C("uxtheme", GetThemeColor), C("uxtheme", GetThemeInt), C("uxtheme", GetThemeBool), C("uxtheme", GetThemeEnumValue), C("uxtheme", GetThemePosition),
+    C("uxtheme", GetThemeMargins), C("uxtheme", GetThemePartSize), C("uxtheme", GetThemeFont), C("uxtheme", GetThemeTextExtent),
+    C("uxtheme", GetThemeTextMetrics), C("uxtheme", GetThemeBackgroundContentRect), C("uxtheme", GetThemeBackgroundExtent),
+    C("uxtheme", GetThemeBackgroundRegion), C("uxtheme", GetThemeBitmap), C("uxtheme", HitTestThemeBackground),
+    C("uxtheme", GetThemeSysColor), C("uxtheme", GetThemeSysColorBrush), C("uxtheme", GetThemeSysFont), C("uxtheme", GetThemeSysSize), C("uxtheme", GetThemeSysBool),
+    C("uxtheme", IsThemeBackgroundPartiallyTransparent), C("uxtheme", GetThemeMetric), C("uxtheme", GetThemeString), C("uxtheme", GetThemeRect),
+    C("uxtheme", GetThemeIntList), C("uxtheme", GetThemePropertyOrigin), C("uxtheme", GetThemeFilename), C("uxtheme", GetThemeSysString),
+    C("uxtheme", GetThemeSysInt), C("uxtheme", GetThemeDocumentationProperty), C("uxtheme", EnableTheming),
+    /* kernel32: newer probes and exports */
+    C("kernel32", SetSearchPathMode), C("kernel32", GetTempPath2W), C("kernel32", IsWow64Process2), C("kernel32", IsWow64GuestMachineSupported),
+    C("kernel32", OpenMutexW), C("kernel32", OpenMutexA),
+    C("advapi32", CheckTokenMembership),
+    C("user32", OemToCharBuffA), C("user32", CharToOemBuffA), C("user32", SendNotifyMessageW), C("user32", SendMessageTimeoutW),
+    C("user32", ReplyMessage), C("user32", DisableProcessWindowsGhosting), C("user32", AnimateWindow),
+    C("comctl32", FlatSB_GetScrollProp), C("comctl32", FlatSB_GetScrollRange), C("comctl32", FlatSB_SetScrollRange),
 };
 
 /* the group of a DLL name: its own name without ".dll", with the C runtime's and kernel's many names folded */
@@ -710,6 +1181,8 @@ void w32_dll_group(const char *dll, char *g, int cap) {
     else if (!strncmp(b, "api-ms-win-core-", 16) || !strncmp(b, "api-ms-win-rtcore-", 18) || !strcmp(b, "kernelbase") || !strcmp(b, "ntdll")) strlcpy(g, "kernel32", cap);
     else if (!strncmp(b, "api-ms-win-security-", 20) || !strncmp(b, "api-ms-win-eventing-", 20)) strlcpy(g, "advapi32", cap);
     else if (!strcmp(b, "wsock32")) strlcpy(g, "ws2_32", cap);
+    else if (!strcmp(b, "shfolder")) strlcpy(g, "shell32", cap);
+    else if (!strcmp(b, "isskinu") || !strcmp(b, "isskin")) strlcpy(g, "isskin", cap);
     else if (!strncmp(b, "api-ms-win-shell-", 17) || !strncmp(b, "api-ms-win-shcore-", 18)) strlcpy(g, "shlwapi", cap);
     else if (!strncmp(b, "api-ms-win-", 11) || !strncmp(b, "ext-ms-", 7)) strlcpy(g, "kernel32", cap);
     else strlcpy(g, b, cap);

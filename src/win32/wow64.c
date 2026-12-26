@@ -21,7 +21,7 @@
 extern char kernel_start[], kernel_text_end[];
 extern uint64_t wow_call64(const void *fn, const uint64_t *args, int n, uint32_t fpmask, double *xmm0);
 extern uint64_t wow_call32(uint32_t fn, const uint32_t *args, int n);
-extern void wow_entry64(void), wow_setjmp32(void), wow_longjmp32(void), wow_ftol32(void), wow_ftol2_32(void);
+extern void wow_entry64(void), wow_setjmp32(void), wow_longjmp32(void), wow_ftol32(void), wow_ftol2_32(void), wow_allshl32(void), wow_aullshr32(void);
 extern void wow_set_teb32(uint32_t base);
 extern const char *k32_kmod_name(HMODULE h);
 void *w32_crt_iob(int i);                                 /* msvcrt.c: the 64-bit FILE of stdin/stdout/stderr */
@@ -37,10 +37,11 @@ struct wow_fn {
     wow_custom_t custom;
     int aux;
     char name[64];                  /* "dll!name", for messages */
-    wow_fn_t *next;
+    wow_fn_t *next, *addr_next;
 };
 #define NHASH 1024
 static wow_fn_t *fns[NHASH];
+static wow_fn_t *addr_fns[NHASH];
 static uint32_t hash_str(const char *s) { uint32_t h = 2166136261u; while (*s) h = (h ^ (uint8_t)tolower(*s++)) * 16777619u; return h; }
 
 static bool in_kernel_text(const void *p) { return (const char *)p >= kernel_start && (const char *)p < kernel_text_end; }
@@ -91,8 +92,10 @@ static const char *sig_of(const void *fn, const char *dll, const char *name) {
 
 /* ---------------------------------------------------------------- stubs */
 static wow_fn_t *new_fn(const void *fn, const char *sig, wow_custom_t custom, int aux, const char *dll, const char *name) {
-    wow_fn_t *f = kzalloc(sizeof *f);
+    /* The stub's address is written into a 32-bit process's IAT: it must be below 4 GiB. */
+    wow_fn_t *f = kmalloc_low(sizeof *f);
     if (!f) return NULL;
+    memset(f, 0, sizeof *f);
     uint32_t self = (uint32_t)(uintptr_t)f, entry = (uint32_t)(uintptr_t)wow_entry64;
     f->stub[0] = 0x68; memcpy(f->stub + 1, &self, 4);              /* push f */
     f->stub[5] = 0xEA; memcpy(f->stub + 6, &entry, 4);             /* jmp 0x08:wow_entry64 */
@@ -100,7 +103,21 @@ static wow_fn_t *new_fn(const void *fn, const char *sig, wow_custom_t custom, in
     f->stub[12] = 0xCC;
     f->fn = fn; f->sig = sig; f->custom = custom; f->aux = aux;
     snprintf(f->name, sizeof f->name, "%s!%s", dll ? dll : "?", name ? name : "?");
+    uint32_t ah = (uint32_t)(((uintptr_t)f >> 4) * 2654435761u) % NHASH;
+    f->addr_next = addr_fns[ah]; addr_fns[ah] = f;
     return f;
+}
+/* If a pointer handed to the kernel is one of our low 32-bit stubs (for
+ * example a built-in window procedure returned to a program through
+ * GetClassInfo/GetWindowLongPtr and passed back to RegisterClass/SetWindowLong/
+ * CallWindowProc), return the real 64-bit implementation instead of entering
+ * the stub in 32-bit mode. */
+void *wow_unwrap_stub(const void *fn) {
+    if (!fn) return NULL;
+    uint32_t ah = (uint32_t)(((uintptr_t)fn >> 4) * 2654435761u) % NHASH;
+    for (wow_fn_t *f = addr_fns[ah]; f; f = f->addr_next)
+        if ((const void *)f == fn) return f->fn ? (void *)f->fn : (void *)fn;
+    return (void *)fn;
 }
 /* one stub per (function, translator), shared by every 32-bit process */
 static wow_fn_t *stub_for(const void *fn, const char *sig, wow_custom_t custom, int aux, const char *dll, const char *name) {
@@ -170,6 +187,15 @@ uint64_t wow_call(const void *fn, int n, const uintptr_t *args) {
     uint32_t a[16];
     for (int i = 0; i < n && i < 16; i++) a[i] = (uint32_t)args[i];
     return wow_call32((uint32_t)(uintptr_t)fn, a, MIN(n, 16));
+}
+/* A built-in user32 window procedure is 64-bit kernel text. Give a 32-bit
+ * program a 32-bit stdcall stub for it instead of a raw 64-bit code address. */
+uintptr_t wow_export_wndproc(void *fn) {
+    w32_proc_t *p = w32_cur();
+    if (!fn) return 0;
+    if (!p || !p->wow || !in_kernel_text(fn)) return (uintptr_t)fn;
+    wow_fn_t *f = stub_for(fn, "i:pppp", NULL, 0, "user32.dll", "WndProc");
+    return f ? (uintptr_t)f : 0;
 }
 
 /* messages whose lParam points at a structure with pointer-sized fields: a 32-bit copy for
@@ -283,13 +309,23 @@ static uint64_t t_GlobalMemoryStatus(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     put32(s, 8, t); put32(s, 12, av); put32(s, 16, t); put32(s, 20, av); put32(s, 24, 0x7FFE0000); put32(s, 28, av);
     return 0;
 }
+static void fill_mbi32(uint8_t *m, uintptr_t addr) {
+    w32_mbi_t q;
+    w32_query_memory(w32_cur(), addr, &q);
+    memset(m, 0, 28);
+    put32(m, 0, (uint32_t)q.base); put32(m, 4, (uint32_t)q.alloc_base); put32(m, 8, q.alloc_prot);
+    put32(m, 12, (uint32_t)q.size); put32(m, 16, q.state); put32(m, 20, q.prot); put32(m, 24, q.type);
+}
 static uint64_t t_VirtualQuery(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     POP(3); uint8_t *m = PTR(1);
-    if (!m || ARG(2) < 28) return 0;
-    w32_proc_t *p = w32_cur();
-    memset(m, 0, 28);
-    put32(m, 0, ARG(0) & ~0xFFFu); put32(m, 4, p ? (uint32_t)p->base : 0); put32(m, 8, 0x40); put32(m, 12, 4096);
-    put32(m, 16, 0x1000); put32(m, 20, 0x40); put32(m, 24, 0x1000000);
+    if (!m || ARG(2) < 28) { return 0; }
+    fill_mbi32(m, ARG(0));
+    return 28;
+}
+static uint64_t t_VirtualQueryEx(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(4); uint8_t *m = PTR(2);
+    if (!m || ARG(3) < 28) return 0;
+    fill_mbi32(m, ARG(1));
     return 28;
 }
 /* CRITICAL_SECTION (24 bytes): DebugInfo, LockCount, RecursionCount, OwningThread, LockSemaphore, SpinCount */
@@ -494,8 +530,8 @@ static uint64_t t_stdio_common(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
 /* user32: classes, messages, painting */
 typedef struct { UINT style; uintptr_t proc; int ce, we; uintptr_t inst, icon, cursor, bg, menu, name; } wc64_t;
 typedef struct { UINT size, style; uintptr_t proc; int ce, we; uintptr_t inst, icon, cursor, bg, menu, name, sm; } wcx64_t;
-static void wc_in(const uint8_t *s, wc64_t *d) { *d = (wc64_t){ get32(s, 0), get32(s, 4), (int)get32(s, 8), (int)get32(s, 12), get32(s, 16), get32(s, 20), get32(s, 24), get32(s, 28), get32(s, 32), get32(s, 36) }; }
-static void wcx_in(const uint8_t *s, wcx64_t *d) { *d = (wcx64_t){ sizeof(wcx64_t), get32(s, 4), get32(s, 8), (int)get32(s, 12), (int)get32(s, 16), get32(s, 20), get32(s, 24), get32(s, 28), get32(s, 32), get32(s, 36), get32(s, 40), get32(s, 44) }; }
+static void wc_in(const uint8_t *s, wc64_t *d) { *d = (wc64_t){ get32(s, 0), get32(s, 4), (int)get32(s, 8), (int)get32(s, 12), get32(s, 16), get32(s, 20), get32(s, 24), get32(s, 28), get32(s, 32), get32(s, 36) }; d->proc = (uintptr_t)wow_unwrap_stub((void *)d->proc); }
+static void wcx_in(const uint8_t *s, wcx64_t *d) { *d = (wcx64_t){ sizeof(wcx64_t), get32(s, 4), get32(s, 8), (int)get32(s, 12), (int)get32(s, 16), get32(s, 20), get32(s, 24), get32(s, 28), get32(s, 32), get32(s, 36), get32(s, 40), get32(s, 44) }; d->proc = (uintptr_t)wow_unwrap_stub((void *)d->proc); }
 static uint64_t t_RegisterClass(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     POP(1); const uint8_t *s = PTR(0);
     if (!s) return 0;
@@ -508,12 +544,12 @@ static uint64_t t_GetClassInfo(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     if (f->aux) {
         wcx64_t w = { sizeof w };
         BOOL ok = CALL(BOOL (WINAPI *)(uintptr_t, const void *, void *), wptr(ARG(0)), PTR(1), &w);
-        if (ok) { put32(d, 4, w.style); put32(d, 8, w.proc); put32(d, 12, w.ce); put32(d, 16, w.we); put32(d, 20, w.inst); put32(d, 24, w.icon); put32(d, 28, w.cursor); put32(d, 32, w.bg); put32(d, 36, w.menu); put32(d, 40, w.name); put32(d, 44, w.sm); }
+        if (ok) { put32(d, 4, w.style); put32(d, 8, (uint32_t)wow_export_wndproc((void *)(uintptr_t)w.proc)); put32(d, 12, w.ce); put32(d, 16, w.we); put32(d, 20, w.inst); put32(d, 24, w.icon); put32(d, 28, w.cursor); put32(d, 32, w.bg); put32(d, 36, w.menu); put32(d, 40, w.name); put32(d, 44, w.sm); }
         return ok;
     }
     wc64_t w = { 0 };
     BOOL ok = CALL(BOOL (WINAPI *)(uintptr_t, const void *, void *), wptr(ARG(0)), PTR(1), &w);
-    if (ok) { put32(d, 0, w.style); put32(d, 4, w.proc); put32(d, 8, w.ce); put32(d, 12, w.we); put32(d, 16, w.inst); put32(d, 20, w.icon); put32(d, 24, w.cursor); put32(d, 28, w.bg); put32(d, 32, w.menu); put32(d, 36, w.name); }
+    if (ok) { put32(d, 0, w.style); put32(d, 4, (uint32_t)wow_export_wndproc((void *)(uintptr_t)w.proc)); put32(d, 8, w.ce); put32(d, 12, w.we); put32(d, 16, w.inst); put32(d, 20, w.icon); put32(d, 24, w.cursor); put32(d, 28, w.bg); put32(d, 32, w.menu); put32(d, 36, w.name); }
     return ok;
 }
 static void msg_out(const MSG32 *m, uint8_t *d) { put32(d, 0, m->hwnd); put32(d, 4, m->message); put32(d, 8, m->wParam); put32(d, 12, m->lParam); put32(d, 16, m->time); put32(d, 20, m->ptx); put32(d, 24, m->pty); }
@@ -538,6 +574,23 @@ static uint64_t t_MsgIn(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
     for (int i = n; i < 4; i++) v[i] = 0;
     double x;
     return wow_call64(f->fn, v, MAX(n, 4), 0, &x);
+}
+typedef struct { uint32_t size, mask; uintptr_t hwnd; const void *verb, *file, *params, *dir; int32_t show; uintptr_t inst; void *idl; const void *cls; void *key; uint32_t hotkey, pad; uintptr_t icon, proc_; } sei64_t;
+static uint64_t t_ShellExecuteEx(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
+    POP(1); const uint8_t *s = PTR(0);
+    if (!s) return 0;
+    sei64_t q; memset(&q, 0, sizeof q);
+    q.size = get32(s, 0); q.mask = get32(s, 4); q.hwnd = wptr(get32(s, 8));
+    q.verb = (const void *)wptr(get32(s, 12)); q.file = (const void *)wptr(get32(s, 16));
+    q.params = (const void *)wptr(get32(s, 20)); q.dir = (const void *)wptr(get32(s, 24));
+    q.show = (int32_t)get32(s, 28); q.inst = wptr(get32(s, 32));
+    q.idl = (void *)wptr(get32(s, 36)); q.cls = (const void *)wptr(get32(s, 40));
+    q.key = (void *)wptr(get32(s, 44)); q.hotkey = get32(s, 48);
+    q.icon = wptr(get32(s, 52)); q.proc_ = wptr(get32(s, 56));
+    uint64_t res = CALL(BOOL (WINAPI *)(void *), &q);
+    put32((uint8_t *)s, 32, (uint32_t)q.inst);
+    if (q.mask & 0x40) put32((uint8_t *)s, 56, (uint32_t)q.proc_);
+    return (uint32_t)res;
 }
 typedef struct { uintptr_t hdc; BOOL erase; int32_t rc[4]; BOOL restore, inc; uint8_t res[32]; } ps64_t;
 static uint64_t t_BeginPaint(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
@@ -902,7 +955,7 @@ static const struct { const char *name; wow_custom_t fn; int aux; } customs[] = 
     { "__stdio_common_vfprintf", t_stdio_common, 1 }, { "__stdio_common_vsprintf", t_stdio_common, 0 },
     { "GetStartupInfoA", t_GetStartupInfo, 0 }, { "GetStartupInfoW", t_GetStartupInfo, 0 },
     { "GetSystemInfo", t_GetSystemInfo, 0 }, { "GetNativeSystemInfo", t_GetSystemInfo, 1 },
-    { "GlobalMemoryStatus", t_GlobalMemoryStatus, 0 }, { "VirtualQuery", t_VirtualQuery, 0 },
+    { "GlobalMemoryStatus", t_GlobalMemoryStatus, 0 }, { "VirtualQuery", t_VirtualQuery, 0 }, { "VirtualQueryEx", t_VirtualQueryEx, 0 },
     { "InitializeCriticalSection", t_InitCS, 1 }, { "InitializeCriticalSectionAndSpinCount", t_InitCS, 2 }, { "InitializeCriticalSectionEx", t_InitCS, 3 },
     { "DeleteCriticalSection", t_DeleteCS, 0 }, { "EnterCriticalSection", t_EnterCS, 0 }, { "LeaveCriticalSection", t_LeaveCS, 0 },
     { "TryEnterCriticalSection", t_TryEnterCS, 0 },
@@ -920,6 +973,7 @@ static const struct { const char *name; wow_custom_t fn; int aux; } customs[] = 
     { "GetMessageA", t_MsgOut, 4 }, { "GetMessageW", t_MsgOut, 4 }, { "PeekMessageA", t_MsgOut, 5 }, { "PeekMessageW", t_MsgOut, 5 },
     { "DispatchMessageA", t_MsgIn, 0 | (1 << 4) }, { "DispatchMessageW", t_MsgIn, 0 | (1 << 4) }, { "TranslateMessage", t_MsgIn, 0 | (1 << 4) },
     { "IsDialogMessageA", t_MsgIn, 1 | (2 << 4) }, { "IsDialogMessageW", t_MsgIn, 1 | (2 << 4) }, { "IsDialogMessage", t_MsgIn, 1 | (2 << 4) },
+    { "ShellExecuteExA", t_ShellExecuteEx, 0 }, { "ShellExecuteExW", t_ShellExecuteEx, 0 }, { "ShellExecuteEx", t_ShellExecuteEx, 0 },
     { "TranslateAcceleratorA", t_MsgIn, 2 | (3 << 4) }, { "TranslateAcceleratorW", t_MsgIn, 2 | (3 << 4) }, { "TranslateMDISysAccel", t_MsgIn, 1 | (2 << 4) },
     { "SendMessageA", t_SendMessage, 0 }, { "SendMessageW", t_SendMessage, 0 }, { "SendDlgItemMessageA", t_SendMessage, 1 }, { "SendDlgItemMessageW", t_SendMessage, 1 },
     { "BeginPaint", t_BeginPaint, 0 }, { "EndPaint", t_EndPaint, 0 }, { "TrackMouseEvent", t_TrackMouseEvent, 0 }, { "_TrackMouseEvent", t_TrackMouseEvent, 0 },
@@ -951,6 +1005,8 @@ uintptr_t wow_bind(w32_proc_t *p, const char *dll, const char *name, void *fn64)
         if (!strcmp(name, "longjmp")) return (uintptr_t)wow_longjmp32;
         if (!strcmp(name, "_ftol")) return (uintptr_t)wow_ftol32;
         if (!strcmp(name, "_ftol2") || !strcmp(name, "_ftol2_sse")) return (uintptr_t)wow_ftol2_32;
+        if (!strcmp(name, "_allshl")) return (uintptr_t)wow_allshl32;
+        if (!strcmp(name, "_aullshr")) return (uintptr_t)wow_aullshr32;
         if (!strcmp(name, "_iob")) return (uintptr_t)iob32;
         if (!strcmp(name, "__p__iob")) { wow_fn_t *f = stub_for(NULL, NULL, t_iob_func, 0, dll, name); return f ? (uintptr_t)f : 0; }
         if (!strcmp(name, "__initenv")) return (uintptr_t)&p->wow_initenv;
@@ -993,7 +1049,7 @@ static uint64_t t_wglGetProcAddress(wow_fn_t *f, uint32_t *a, wow_ret_t *r) {
 
 /* ---------------------------------------------------------------- processes and threads */
 static uint32_t *ptr_array32(char **v, int n) {
-    uint32_t *a = kzalloc((n + 1) * 4);
+    uint32_t *a = kzalloc_low((n + 1) * 4);
     if (a) for (int i = 0; i < n && v[i]; i++) a[i] = (uint32_t)(uintptr_t)v[i];
     return a;
 }
@@ -1007,14 +1063,14 @@ void wow_process_init(w32_proc_t *p) {
     p->wow_argv = ptr_array32(p->argv, p->argc);
     p->wow_envp = ptr_array32(p->envp, ne);
     /* wide arguments, for __wgetmainargs */
-    p->wow_wargv = kzalloc((p->argc + 1) * 4);
+    p->wow_wargv = kzalloc_low((p->argc + 1) * 4);
     for (int i = 0; i < p->argc && p->wow_wargv; i++) {
         int l = strlen(p->argv[i]);
-        uint16_t *w = kzalloc((l + 1) * 2);
+        uint16_t *w = kzalloc_low((l + 1) * 2);
         if (w) for (int k = 0; k < l; k++) w[k] = (uint8_t)p->argv[i][k];
         p->wow_wargv[i] = (uint32_t)(uintptr_t)w;
     }
-    p->wow_tls_array = kzalloc(64 * 4);
+    p->wow_tls_array = kzalloc_low(64 * 4);
     if (p->wow_tls_array && p->tls_block) p->wow_tls_array[0] = (uint32_t)(uintptr_t)p->tls_block;
     /* the PEB as 32-bit programs read it */
     uint32_t *peb = (uint32_t *)p->peb;
@@ -1032,7 +1088,7 @@ void wow_process_exit(w32_proc_t *p) {
 }
 /* a 32-bit TEB for a thread (reached through FS) */
 uint8_t *wow_new_teb(w32_proc_t *p, task_t *t) {
-    uint8_t *teb = kzalloc(4096);
+    uint8_t *teb = kzalloc_low(4096);
     if (!teb) return NULL;
     uint32_t *q = (uint32_t *)teb;
     q[0] = 0xFFFFFFFF;                                           /* end of the SEH chain */
