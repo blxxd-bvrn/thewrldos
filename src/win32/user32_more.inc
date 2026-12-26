@@ -1343,9 +1343,9 @@ static BOOL WINAPI AttachThreadInput(DWORD a, DWORD b, BOOL f) { return 1; }
 static DWORD WINAPI WaitForInputIdle(HANDLE h, DWORD ms) { return 0; }
 static LPARAM WINAPI GetMessageExtraInfo(void) { return 0; }
 static LPARAM WINAPI SetMessageExtraInfo(LPARAM l) { return 0; }
-static void WINAPI NotifyWinEvent(DWORD e, HWND h, LONG o, LONG c) {}
-static HANDLE WINAPI SetWinEventHook(DWORD a, DWORD b, HINSTANCE m, void *fn, DWORD p, DWORD t, DWORD f) { return 0x57454831; }
-static BOOL WINAPI UnhookWinEvent(HANDLE h) { return 1; }
+static void WINAPI NotifyWinEvent(DWORD e, HWND h, LONG o, LONG c);
+static HANDLE WINAPI SetWinEventHook(DWORD a, DWORD b, HINSTANCE m, void *fn, DWORD p, DWORD t, DWORD f);
+static BOOL WINAPI UnhookWinEvent(HANDLE h);
 static void WINAPI SetDebugErrorLevel(DWORD l) {}
 static HANDLE WINAPI RegisterDeviceNotificationW(HANDLE r, void *f, DWORD fl) { return 0x44455631; }
 static HANDLE WINAPI RegisterDeviceNotificationA(HANDLE r, void *f, DWORD fl) { return 0x44455631; }
@@ -1458,49 +1458,178 @@ static BOOL WINAPI ChangeClipboardChain(HWND rm, HWND next) { if (clip_viewer ==
 static HWND WINAPI GetClipboardViewer(void) { return clip_viewer; }
 static BOOL WINAPI AddClipboardFormatListener(HWND h) { return 1; }
 static BOOL WINAPI RemoveClipboardFormatListener(HWND h) { return 1; }
-/* the display */
+/* the display: real adapter/monitor identity, mode enumeration from the video
+ * driver's supported list, CDS_TEST/actual mode changes, and monitor callbacks. */
 typedef struct { DWORD cb; char name[32]; char str[128]; DWORD flags; char id[128]; char key[128]; } DDA;
 typedef struct { DWORD cb; WCHAR name[32]; WCHAR str[128]; DWORD flags; WCHAR id[128]; WCHAR key[128]; } DDW;
+static bool disp_dev_a_ok(const char *dev) {
+    if (!dev || !*dev) return true;
+    return !strcasecmp(dev, "\\\\.\\DISPLAY1") || !strcasecmp(dev, "DISPLAY1");
+}
+static bool disp_mon_a_ok(const char *dev) {
+    if (!dev || !*dev) return false;
+    if (disp_dev_a_ok(dev)) return true;
+    bool d1 = strstr(dev, "DISPLAY1") || strstr(dev, "display1");
+    bool m0 = strstr(dev, "Monitor0") || strstr(dev, "MONITOR0");
+    return d1 && m0;
+}
 static BOOL WINAPI EnumDisplayDevicesA(const char *dev, DWORD i, DDA *d, DWORD f) {
-    if (i > 0) return 0;
+    (void)f;
+    if (!d || d->cb < 4) return 0;
     DWORD cb = d->cb; memset(d, 0, cb); d->cb = cb;
-    strcpy(d->name, dev ? "\\\\.\\DISPLAY1\\Monitor0" : "\\\\.\\DISPLAY1"); strcpy(d->str, dev ? "Default Monitor" : "WRLD Display Adapter"); d->flags = dev ? 3 : 5;
+    if (i > 0) return 0;
+    if (dev && *dev) {
+        if (!disp_mon_a_ok(dev)) return 0;
+        strlcpy(d->name, "\\\\.\\DISPLAY1\\Monitor0", sizeof d->name);
+        strlcpy(d->str, "Default Monitor", sizeof d->str);
+        d->flags = 3;                                 /* ATTACHED_TO_DESKTOP | ACTIVE */
+        strlcpy(d->id, "MONITOR\\WRLD\\DefaultMonitor", sizeof d->id);
+        strlcpy(d->key, "\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{WRLD}\\Monitor0", sizeof d->key);
+        return 1;
+    }
+    strlcpy(d->name, "\\\\.\\DISPLAY1", sizeof d->name);
+    strlcpy(d->str, video_driver_name(), sizeof d->str);
+    d->flags = 5;                                     /* ATTACHED_TO_DESKTOP | PRIMARY_DEVICE */
+    strlcpy(d->id, "WRLD\\DISPLAY\\WRLD0001", sizeof d->id);
+    strlcpy(d->key, "\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{WRLD}\\0000", sizeof d->key);
     return 1;
 }
 static BOOL WINAPI EnumDisplayDevicesW(const WCHAR *dev, DWORD i, DDW *d, DWORD f) {
-    DDA a; a.cb = sizeof a; if (!EnumDisplayDevicesA(dev ? "x" : NULL, i, &a, f)) return 0;
+    (void)f;
+    if (!d || d->cb < 4) return 0;
     DWORD cb = d->cb; memset(d, 0, cb); d->cb = cb;
-    um_a2w(a.name, d->name, 32); um_a2w(a.str, d->str, 128); d->flags = a.flags;
+    if (i > 0) return 0;
+    if (dev && *dev) {
+        char a[96]; um_w2a(dev, a, sizeof a);
+        if (!disp_mon_a_ok(a)) return 0;
+        um_a2w("\\\\.\\DISPLAY1\\Monitor0", d->name, 32);
+        um_a2w("Default Monitor", d->str, 128);
+        d->flags = 3;
+        um_a2w("MONITOR\\WRLD\\DefaultMonitor", d->id, 128);
+        um_a2w("\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{WRLD}\\Monitor0", d->key, 128);
+        return 1;
+    }
+    um_a2w("\\\\.\\DISPLAY1", d->name, 32);
+    um_a2w(video_driver_name(), d->str, 128);
+    d->flags = 5;
+    um_a2w("WRLD\\DISPLAY\\WRLD0001", d->id, 128);
+    um_a2w("\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{WRLD}\\0000", d->key, 128);
     return 1;
 }
 /* DEVMODE: the A and W layouts differ in the name fields (32 chars each) */
-static void fill_devmode(uint8_t *dm, bool wide, int w, int h) {
-    int base = wide ? 64 : 32;                       /* after dmDeviceName */
+static void fill_devmode(uint8_t *dm, bool wide, int w, int h, int refresh) {
+    int base = wide ? 64 : 32;
     WORD size = wide ? 220 : 156;
-    *(WORD *)(dm + base + 4) = size;                 /* dmSize */
-    *(DWORD *)(dm + base + 8) = 0x5C0000;            /* dmFields: bits per pel, width, height, frequency */
-    int after = base + 8 + 4 + 16 + 2 * 5 + (wide ? 64 : 32);   /* ... dmFormName ... then dmLogPixels */
+    *(WORD *)(dm + base + 4) = size;
+    *(DWORD *)(dm + base + 8) = 0x005C0000;          /* bits/pel, width, height, frequency */
+    int after = base + 8 + 4 + 16 + 2 * 5 + (wide ? 64 : 32);
     *(WORD *)(dm + after) = 96;
-    *(DWORD *)(dm + after + 2) = 32; *(DWORD *)(dm + after + 6) = w; *(DWORD *)(dm + after + 10) = h; *(DWORD *)(dm + after + 18) = 60;
-    if (wide) um_a2w("WRLD Display", (WCHAR *)dm, 32); else strcpy((char *)dm, "WRLD Display");
+    *(DWORD *)(dm + after + 2) = 32;
+    *(DWORD *)(dm + after + 6) = (DWORD)w;
+    *(DWORD *)(dm + after + 10) = (DWORD)h;
+    *(DWORD *)(dm + after + 18) = (DWORD)(refresh > 0 ? refresh : 60);
+    if (wide) um_a2w("WRLD Display", (WCHAR *)dm, 32); else strlcpy((char *)dm, "WRLD Display", 32);
 }
-static BOOL WINAPI EnumDisplaySettingsA(const char *dev, DWORD mode, void *dm) { if (mode != (DWORD)-1 && mode != (DWORD)-2 && mode > 0) return 0; memset(dm, 0, 156); fill_devmode(dm, false, SCREEN_W, SCREEN_H); return 1; }
-static BOOL WINAPI EnumDisplaySettingsW(const WCHAR *dev, DWORD mode, void *dm) { if (mode != (DWORD)-1 && mode != (DWORD)-2 && mode > 0) return 0; memset(dm, 0, 220); fill_devmode(dm, true, SCREEN_W, SCREEN_H); return 1; }
-static BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *dev, DWORD mode, void *dm, DWORD f) { return EnumDisplaySettingsW(dev, mode, dm); }
-static LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *dev, void *dm, HWND h, DWORD f, void *p) {
+static int disp_build_modes(int *ws, int *hs, int cap) {
+    int n = 0;
+    for (int i = 0; i < video_mode_count() && n < cap; i++) {
+        int w, h; if (!video_mode_at(i, &w, &h) || !video_mode_ok(w, h)) continue;
+        bool dup = false; for (int k = 0; k < n; k++) if (ws[k] == w && hs[k] == h) dup = true;
+        if (!dup) { ws[n] = w; hs[n] = h; n++; }
+    }
+    int extra[2][2] = { { SCREEN_W, SCREEN_H }, { 0, 0 } };
+    video_scanout_size(&extra[1][0], &extra[1][1]);
+    for (int e = 0; e < 2; e++) {
+        int w = extra[e][0], h = extra[e][1];
+        if (w <= 0 || h <= 0 || !video_mode_ok(w, h) || n >= cap) continue;
+        bool dup = false; for (int k = 0; k < n; k++) if (ws[k] == w && hs[k] == h) dup = true;
+        if (!dup) { ws[n] = w; hs[n] = h; n++; }
+    }
+    return n;
+}
+static bool disp_saved_mode(int *w, int *h) {
+    const char *rs = settings_get("resolution");
+    if (!rs || !*rs) return false;
+    const char *x = strchr(rs, 'x'); if (!x) x = strchr(rs, 'X'); if (!x) return false;
+    int rw = atoi(rs), rh = atoi(x + 1);
+    if (rw <= 0 || rh <= 0 || !video_mode_ok(rw, rh)) return false;
+    *w = rw; *h = rh; return true;
+}
+static bool disp_mode_for(DWORD mode, int *w, int *h) {
+    if (mode == (DWORD)-1) { *w = SCREEN_W; *h = SCREEN_H; return true; }          /* ENUM_CURRENT_SETTINGS */
+    if (mode == (DWORD)-2) {                                                       /* ENUM_REGISTRY_SETTINGS */
+        if (!disp_saved_mode(w, h)) { *w = SCREEN_W; *h = SCREEN_H; }
+        return true;
+    }
+    if (mode > 0xFFFF) return false;
+    int ws[128], hs[128]; int n = disp_build_modes(ws, hs, 128);
+    if ((int)mode >= n) return false;
+    *w = ws[mode]; *h = hs[mode]; return true;
+}
+static BOOL WINAPI EnumDisplaySettingsA(const char *dev, DWORD mode, void *dm) {
+    if (!dm || !disp_dev_a_ok(dev)) return 0;
+    int w, h; if (!disp_mode_for(mode, &w, &h)) return 0;
+    memset(dm, 0, 156); fill_devmode(dm, false, w, h, 60);
+    return 1;
+}
+static BOOL WINAPI EnumDisplaySettingsW(const WCHAR *dev, DWORD mode, void *dm) {
     if (!dm) return 0;
-    DWORD w = *(DWORD *)((uint8_t *)dm + 172 + 0), ht = *(DWORD *)((uint8_t *)dm + 176);
-    return ((int)w == SCREEN_W && (int)ht == SCREEN_H) || !(f & 0) ? 0 : -2;          /* DISP_CHANGE_SUCCESSFUL: the mode stays */
+    if (dev && *dev) { char a[96]; um_w2a(dev, a, sizeof a); if (!disp_dev_a_ok(a)) return 0; }
+    int w, h; if (!disp_mode_for(mode, &w, &h)) return 0;
+    memset(dm, 0, 220); fill_devmode(dm, true, w, h, 60);
+    return 1;
 }
-static LONG WINAPI ChangeDisplaySettingsExA(const char *dev, void *dm, HWND h, DWORD f, void *p) { return 0; }
-static LONG WINAPI ChangeDisplaySettingsW(void *dm, DWORD f) { return 0; }
-static LONG WINAPI ChangeDisplaySettingsA(void *dm, DWORD f) { return 0; }
+static BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *dev, DWORD mode, void *dm, DWORD f) { (void)f; return EnumDisplaySettingsW(dev, mode, dm); }
+static LONG disp_change_common(const char *dev, void *dm, DWORD flags, bool wide) {
+    if (dev && *dev && !disp_dev_a_ok(dev)) return -5;        /* DISP_CHANGE_BADPARAM */
+    if (!dm) {                                                /* reset to the registry/saved mode */
+        int w, h;
+        if (!disp_saved_mode(&w, &h)) return 0;
+        if (w == SCREEN_W && h == SCREEN_H) return 0;
+        if (!video_mode_ok(w, h)) return -2;
+        if (flags & 2) return 0;                              /* CDS_TEST */
+        return gfx_set_resolution(w, h) ? 0 : -1;
+    }
+    uint8_t *b = dm;
+    WORD size = *(WORD *)(b + (wide ? 68 : 36));
+    WORD want = wide ? 220 : 156;
+    if (size != want) return -5;                              /* BADPARAM */
+    DWORD fields = *(DWORD *)(b + (wide ? 72 : 40));
+    DWORD w = *(DWORD *)(b + (wide ? 172 : 108));
+    DWORD h = *(DWORD *)(b + (wide ? 176 : 112));
+    DWORD bpp = *(DWORD *)(b + (wide ? 168 : 104));
+    if (!(fields & 0x00080000) || !(fields & 0x00100000)) { w = (DWORD)SCREEN_W; h = (DWORD)SCREEN_H; }
+    if ((fields & 0x00040000) && bpp != 32) return -2;        /* only true-colour 32bpp exists */
+    if ((int)w <= 0 || (int)h <= 0 || !video_mode_ok((int)w, (int)h)) return -2;
+    if (((int)w != SCREEN_W || (int)h != SCREEN_H) && !video_can_set_mode()) return -2;
+    if (flags & 0x2) return 0;                                /* CDS_TEST */
+    if ((int)w != SCREEN_W || (int)h != SCREEN_H) {
+        if (!gfx_set_resolution((int)w, (int)h)) return -1;
+    }
+    if (flags & 0x1) {                                        /* CDS_UPDATEREGISTRY */
+        char r[32]; snprintf(r, sizeof r, "%ux%u", w, h); settings_set("resolution", r); settings_save();
+    }
+    return 0;
+}
+static LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *dev, void *dm, HWND hd, DWORD flags, void *param) {
+    (void)hd; (void)param;
+    char a[96] = "";
+    if (dev && *dev) um_w2a(dev, a, sizeof a);
+    return disp_change_common(a, dm, flags, true);
+}
+static LONG WINAPI ChangeDisplaySettingsExA(const char *dev, void *dm, HWND hd, DWORD flags, void *param) {
+    (void)hd; (void)param;
+    return disp_change_common(dev, dm, flags, false);
+}
+static LONG WINAPI ChangeDisplaySettingsW(void *dm, DWORD flags) { return disp_change_common(NULL, dm, flags, true); }
+static LONG WINAPI ChangeDisplaySettingsA(void *dm, DWORD flags) { return disp_change_common(NULL, dm, flags, false); }
 static BOOL WINAPI EnumDisplayMonitors(HDC h, const RECT32 *clip, void *fn, LPARAM lp) {
     RECT32 r = { 0, 0, SCREEN_W, SCREEN_H };
     if (!fn) return 0;
+    if (clip && (clip->r <= 0 || clip->b <= 0 || clip->l >= SCREEN_W || clip->t >= SCREEN_H)) return 1;
     BOOL ok = WOW_CB(fn) ? (BOOL)wow_call4(fn, 0x4D4F4E31, (uintptr_t)h, (uintptr_t)&r, (uintptr_t)lp)
-                         : ((BOOL (WINAPI *)(HANDLE, HDC, RECT32 *, LPARAM))fn)(0x4D4F4E31, h, &r, lp);
-    return ok || 1;
+                         : ((BOOL (WINAPI *)(HANDLE, HDC, RECT32 *, LPARAM))fn)((HANDLE)0x4D4F4E31, h, &r, lp);
+    return ok;
 }
 static int WINAPI MessageBoxExW(HWND h, const WCHAR *t, const WCHAR *c, UINT ty, WORD l) { return MessageBoxW(h, t, c, ty); }
 static int WINAPI MessageBoxTimeoutA(HWND h, const char *t, const char *c, UINT ty, WORD l, DWORD ms) { return MessageBoxA(h, t, c, ty); }

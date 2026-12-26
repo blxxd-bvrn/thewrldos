@@ -12,6 +12,7 @@
 #include "audio.h"
 #include "tts.h"
 #include "net.h"
+#include "access.h"
 
 void settings_apply(void);
 void settings_capture(void);
@@ -78,6 +79,7 @@ void settings_apply(void) {
     tts_settings.pitch = CLAMP(geti("tts_pitch", tts_settings.pitch), 50, 200);
     tts_settings.volume = CLAMP(geti("tts_volume", tts_settings.volume), 0, 100);
     tts_narrator = geti("tts_narrator", tts_narrator ? 1 : 0) != 0;
+    access_load();
     theme_overrides_load();
     cursor_set_load(settings_get("cursor"));
     if (!boot_safe_mode && th) {
@@ -152,6 +154,7 @@ void settings_capture(void) {
     snprintf(b, sizeof b, "%d", tts_settings.pitch); settings_set("tts_pitch", b);
     snprintf(b, sizeof b, "%d", tts_settings.volume); settings_set("tts_volume", b);
     settings_set("tts_narrator", tts_narrator ? "1" : "0");
+    access_save();
     settings_set("cursor", cursor_set_active());
     settings_set("password", user_password);
     { extern bool adblock_enabled, adblock_zero_tolerance; settings_set("adblock", adblock_enabled ? "1" : "0"); settings_set("adblock_zero", adblock_zero_tolerance ? "1" : "0"); }

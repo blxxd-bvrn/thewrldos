@@ -6,6 +6,7 @@
 #include "animation.h"
 #include "usb.h"
 #include "tts.h"
+#include "access.h"
 
 #define MAX_WIN 64
 static window_t *wins[MAX_WIN];
@@ -1040,6 +1041,7 @@ static void handle_key(key_event_t *e) {
     /* the Alt-tap state (see below), also used to close an open menu with Alt */
     static bool alt_alone, alt_held;
     static uint32_t alt_down_at;
+    if (access_key(e)) return;                          /* Sticky/Filter/Toggle Keys */
     if (mousekeys_key(e)) return;                       /* the keypad moves the pointer (Mouse Keys) */
     if (flip3d_active()) { flip3d_key(e); return; }
     bool had_effect = e->pressed && wm_active && effect_for(wm_active) != NULL;
@@ -1132,6 +1134,7 @@ static bool wm_any_dirty(void) {
     }
     return false;
 }
+extern void w32_display_changed(int w, int h);
 static void screen_resized(void) {
     effects_cancel();
     rect_t wa = wm_work_area();
@@ -1151,6 +1154,7 @@ static void screen_resized(void) {
     shell_wallpaper_changed();
     desktop_refresh();
     wm_redraw_all();
+    w32_display_changed(SCREEN_W, SCREEN_H);
 }
 void wm_init(void) {
     wm_animations = !boot_safe_mode;

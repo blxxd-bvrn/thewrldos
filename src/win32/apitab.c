@@ -3,8 +3,8 @@
  * replaces a stub there. */
 #include "w32.h"
 
-extern const w32_api_t regcompat_api[], registry_api[], k32more_api[], shell_api[], comctl_api[], usermore_api[], bcrypt_api[], misc_api[], shellva_api[], msvcp60_api[], dinput_api[], dsound_api[], gdiplus_api[];
-static const w32_api_t *const tables[] = { regcompat_api, registry_api, k32more_api, shell_api, comctl_api, usermore_api, gdiplus_api, bcrypt_api, misc_api, shellva_api, msvcp60_api, dinput_api, dsound_api };
+extern const w32_api_t regcompat_api[], registry_api[], k32more_api[], shell_api[], comctl_api[], usermore_api[], bcrypt_api[], misc_api[], shellva_api[], msvcp60_api[], dinput_api[], dsound_api[], gdiplus_api[], uxtheme_api[], winevent_api[];
+static const w32_api_t *const tables[] = { regcompat_api, registry_api, k32more_api, shell_api, comctl_api, usermore_api, gdiplus_api, bcrypt_api, misc_api, shellva_api, msvcp60_api, dinput_api, dsound_api, uxtheme_api, winevent_api };
 
 void *w32_extra_find(const char *dll, const char *name) {
     char g[64]; w32_dll_group(dll ? dll : "", g, sizeof g);

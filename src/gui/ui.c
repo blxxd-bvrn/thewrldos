@@ -5,6 +5,8 @@
 #include "theme.h"
 #include "wm.h"
 #include "apps.h"
+#include "access.h"
+#include "tts.h"
 
 static void ui_blink_request(window_t *w);
 
@@ -44,10 +46,18 @@ void ui_end(window_t *w) {
     } else w->blink_next = 0;
 }
 /* a widget that can take the keyboard focus; ring: draw the dotted focus rectangle around r */
-static void focusable(window_t *w, int id, rect_t r, bool ring) {
+static window_t *narr_win; static int narr_id; static char narr_text[160];
+static void narrate_focus(window_t *w, int id, const char *label) {
+    if (!tts_narrator || !label || !*label) return;
+    if (narr_win == w && narr_id == id && !strcmp(narr_text, label)) return;
+    narr_win = w; narr_id = id; strlcpy(narr_text, label, sizeof narr_text);
+    tts_narrate(label);
+}
+static void focusable(window_t *w, int id, rect_t r, bool ring, const char *label) {
     ui_t *u = &w->ui;
     if (u->nf < (int)ARRAY_LEN(u->fids)) u->fids[u->nf++] = id;
-    if (ring && u->focus == id && u->kbd) dotted_rect(w->surf, r.x - 2, r.y - 1, r.w + 4, r.h + 2, T.text);
+    if (ring && u->focus == id && (u->kbd || access_keyboard_pref)) dotted_rect(w->surf, r.x - 2, r.y - 1, r.w + 4, r.h + 2, T.text);
+    if (u->focus == id) narrate_focus(w, id, label);
 }
 /* Enter or Space on the focused widget */
 static bool key_press(window_t *w, int id) {
@@ -85,7 +95,7 @@ bool ui_button_ex(window_t *w, rect_t r, const char *label, bool enabled, bool i
     int id = ui_id(w);
     bool hot = false, held = false;
     bool clicked = enabled ? behave(w, id, r, &hot, &held) : false;
-    if (enabled) focusable(w, id, r, false);
+    if (enabled) focusable(w, id, r, false, label);
     bool focus = w->ui.focus == id || (is_default && !w->ui.focus);
     if (enabled && w->ui.has_key && focus && (w->ui.key.key == KEY_ENTER || w->ui.key.key == ' ')) { clicked = true; w->ui.has_key = false; }
     draw_button(w->surf, r, label, hot && enabled, held, focus && enabled, enabled);
@@ -98,7 +108,7 @@ bool ui_icon_button(window_t *w, rect_t r, int icon, const char *label) {
     bool hot, held;
     bool clicked = behave(w, id, r, &hot, &held) || key_press(w, id);
     canvas_t *c = w->surf;
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, label && *label ? label : "Button");
     if (hot || held) {
         if (T.classic) bevel(c, r.x, r.y, r.w, r.h, !held);
         else if (dark_mode) { fill_round_rect(c, r.x, r.y, r.w, r.h, 3, held ? T.btn_hot_b : T.face_light); draw_round_rect(c, r.x, r.y, r.w, r.h, 3, T.face_dark); }
@@ -119,7 +129,7 @@ bool ui_link(window_t *w, int x, int y, int font, const char *label, uint32_t co
     rect_t r = R(x, y, text_width(font, label), font_height(font));
     bool hot;
     bool clicked = behave(w, id, r, &hot, NULL) || key_press(w, id);
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, label);
     draw_text(w->surf, font, x, y, label, hot ? lighten(col, 60) : col);
     if (hot) { hline(w->surf, x, y + font_ascent(font) + 2, r.w, hot ? lighten(col, 60) : col); w->ui.cursor = CURSOR_HAND; }
     return clicked;
@@ -132,7 +142,7 @@ bool ui_link_wrapped(window_t *w, int x, int y, int maxw, int font, const char *
     rect_t r = R(x, y, maxw, h);
     bool hot;
     bool clicked = behave(w, id, r, &hot, NULL) || key_press(w, id);
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, label);
     draw_text_wrapped(w->surf, font, x, y, maxw, label, hot ? lighten(col, 60) : col, 2);
     if (hot) w->ui.cursor = CURSOR_HAND;
     return clicked;
@@ -142,7 +152,7 @@ bool ui_checkbox(window_t *w, int x, int y, const char *label, bool *v) {
     rect_t r = R(x, y, 18 + text_width(FONT_UI, label), 15);
     bool hot;
     bool clicked = behave(w, id, r, &hot, NULL) || key_is(w, id, ' ');
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, label);
     if (clicked) { *v = !*v; w->ui.focus = id; }
     draw_check(w->surf, x, y + 1, *v, hot);
     draw_text(w->surf, FONT_UI, x + 19, y + 1, label, T.text);
@@ -153,7 +163,7 @@ bool ui_radio(window_t *w, int x, int y, const char *label, bool checked) {
     rect_t r = R(x, y, 18 + text_width(FONT_UI, label), 15);
     bool hot;
     bool clicked = behave(w, id, r, &hot, NULL) || key_press(w, id);
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, label);
     draw_radio(w->surf, x, y + 1, checked, hot);
     draw_text(w->surf, FONT_UI, x + 19, y + 1, label, T.text);
     return clicked;
@@ -171,7 +181,7 @@ bool ui_slider(window_t *w, rect_t r, int *v, int lo, int hi) {
     }
     if (u->released && u->active == id) changed = true;
     if (hot && u->wheel) { *v = CLAMP(*v - u->wheel * MAX(1, (hi - lo) / 20), lo, hi); changed = true; }
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, "Slider");
     if (u->focus == id && u->has_key) {                   /* arrows step, Page Up/Down jump, Home/End */
         int k = u->key.key, step = MAX(1, (hi - lo) / 20), nv = *v;
         if (k == KEY_LEFT || k == KEY_DOWN) nv -= step; else if (k == KEY_RIGHT || k == KEY_UP) nv += step;
@@ -205,7 +215,7 @@ bool ui_textbox_ex_id(window_t *w, rect_t r, char *buf, int cap, bool flat, uint
     bool clicked = behave(w, id, r, &hot, NULL);
     if (clicked || (u->pressed && hot)) u->focus = id;
     if (hot) u->cursor = CURSOR_IBEAM;
-    focusable(w, id, r, false);
+    focusable(w, id, r, false, "Text box");
     bool focused = u->focus == id;
     if (focused_out) *focused_out = focused;
     bool enter = false;
@@ -269,7 +279,7 @@ bool ui_password(window_t *w, rect_t r, char *buf, int cap) {
     bool clicked = behave(w, id, r, &hot, NULL);
     if (clicked || (u->pressed && hot)) u->focus = id;
     if (hot) u->cursor = CURSOR_IBEAM;
-    focusable(w, id, r, false);
+    focusable(w, id, r, false, "Password");
     bool focused = u->focus == id;
     bool enter = false;
     if (focused && u->has_key) {
@@ -304,7 +314,7 @@ int ui_list(window_t *w, rect_t r, const char **items, int n, int *sel, int *scr
     behave(w, id, r, &hot, NULL);
     int ih = font_height(FONT_UI) + 4, vis = (r.h - 4) / ih;
     int result = -1;
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, "List");
     if (u->focus == id && u->has_key && *sel < 0 && n && (u->key.key == KEY_DOWN || u->key.key == KEY_UP)) { *sel = 0; u->has_key = false; }
     if (hot && u->wheel) *scroll = CLAMP(*scroll + u->wheel * 3, 0, MAX(0, n - vis));
     if (hot && u->pressed && u->mx < r.x + r.w - 17) {
@@ -329,6 +339,7 @@ int ui_list(window_t *w, rect_t r, const char **items, int n, int *sel, int *scr
         if (*sel >= *scroll + vis) *scroll = *sel - vis + 1;
         u->has_key = false;
     }
+    if (u->focus == id && *sel >= 0 && *sel < n) narrate_focus(w, id, items[*sel]);
     canvas_t *c = w->surf;
     draw_sunken_box(c, r, T.window_bg);
     rect_t old = canvas_push_clip(c, R(r.x + 2, r.y + 2, r.w - 4, r.h - 4));
@@ -386,7 +397,7 @@ bool ui_tab(window_t *w, rect_t r, const char *label, bool active) {
     bool hot;
     bool clicked = behave(w, id, r, &hot, NULL) || key_press(w, id);
     draw_tab(w->surf, r, label, active, hot);
-    focusable(w, id, R(r.x + 2, r.y + 2, r.w - 4, r.h - 4), true);
+    focusable(w, id, R(r.x + 2, r.y + 2, r.w - 4, r.h - 4), true, label);
     return clicked;
 }
 static window_t *dd_win; static int *dd_sel;
@@ -402,7 +413,7 @@ bool ui_dropdown(window_t *w, rect_t r, const char **items, int n, int *sel) {
         u->has_key = false;
     }
     canvas_t *c = w->surf;
-    focusable(w, id, r, true);
+    focusable(w, id, r, true, "Drop-down list");
     draw_sunken_box(c, r, T.window_bg);
     if (*sel >= 0 && *sel < n) draw_text_ellipsis(c, FONT_UI, r.x + 4, r.y + (r.h - font_height(FONT_UI)) / 2, r.w - 24, items[*sel], T.text);
     rect_t b = R(r.x + r.w - 18, r.y + 1, 17, r.h - 2);

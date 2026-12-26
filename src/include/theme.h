@@ -10,6 +10,9 @@ extern int theme_id, theme_hue;
 extern bool dark_mode;             /* dark windows, menus and apps */
 extern bool theme_transparency;    /* glass transparency for Aero and Aero-like themes */
 void theme_apply(int id, int hue);
+bool theme_high_contrast_active(void);
+bool theme_visual_styles_active(void);   /* a visual style (not Classic/High Contrast) is active */
+void theme_high_contrast_set(bool on);   /* accessibility High Contrast on/off */
 extern int theme_sat, theme_light;             /* -100..100 / -60..60, applied with the hue */
 void theme_set_tone(int sat, int light);
 void theme_compute(int id, int hue, theme_t *out);

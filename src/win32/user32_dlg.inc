@@ -1320,12 +1320,40 @@ static BOOL WINAPI SendNotifyMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     SendMessageA(h, m, wp, lp); return 1;
 }
 static UINT WINAPI RegisterWindowMessageW(const WCHAR *s) { return 0xC100 + (w_len(s) & 0xFF); }
-static BOOL WINAPI SystemParametersInfoW(UINT a, UINT b, void *p, UINT f) { return SystemParametersInfoA(a, b, p, f); }
 static HWND WINAPI FindWindowW(const WCHAR *c, const WCHAR *t) { char a[256]; if (!t) return 0; w2u(t, a, sizeof a); return FindWindowA(NULL, a); }
 static DWORD WINAPI GetWindowThreadProcessId(HWND h, DWORD *pid) { w32win_t *w = W(h); if (pid) *pid = w ? (DWORD)w->proc->pid : 0; return w ? (DWORD)w->proc->pid : 0; }
-static BOOL WINAPI GetMonitorInfoA(HANDLE m, void *mi) { RECT32 *r = (RECT32 *)((uint8_t *)mi + 4); r->l = r->t = 0; r->r = SCREEN_W; r->b = SCREEN_H; r[1] = r[0]; r[1].b = SCREEN_H - T.taskbar_h; *(DWORD *)((uint8_t *)mi + 36) = 1; return 1; }
-static HANDLE WINAPI MonitorFromPoint(LONG x, LONG y, DWORD f) { return 0x30001; }
-static HANDLE WINAPI MonitorFromRect(const RECT32 *r, DWORD f) { return 0x30001; }
+static void mon_info_fill(void *mi, bool wide) {
+    if (!mi) return;
+    uint8_t *b = mi; DWORD cb = *(DWORD *)b;
+    RECT32 *r = (RECT32 *)(b + 4);
+    r[0].l = 0; r[0].t = 0; r[0].r = SCREEN_W; r[0].b = SCREEN_H;
+    r[1] = r[0]; r[1].b = SCREEN_H - T.taskbar_h;
+    *(DWORD *)(b + 36) = 1;                                   /* MONITORINFOF_PRIMARY */
+    if (cb >= (DWORD)(wide ? 104 : 72)) {
+        if (wide) u2w("\\\\.\\DISPLAY1", (WCHAR *)(b + 40), 32);
+        else strlcpy((char *)(b + 40), "\\\\.\\DISPLAY1", 32);
+    }
+}
+static BOOL WINAPI GetMonitorInfoA(HANDLE m, void *mi) {
+    if ((uintptr_t)m != 0x4D4F4E31 || !mi) return 0;
+    DWORD cb = *(DWORD *)mi; if (cb != 40 && cb < 72) return 0;
+    mon_info_fill(mi, false); return 1;
+}
+static BOOL WINAPI GetMonitorInfoW(HANDLE m, void *mi) {
+    if ((uintptr_t)m != 0x4D4F4E31 || !mi) return 0;
+    DWORD cb = *(DWORD *)mi; if (cb != 40 && cb < 104) return 0;
+    mon_info_fill(mi, true); return 1;
+}
+static HANDLE WINAPI MonitorFromPoint(POINT32 pt, DWORD f) {
+    if (pt.x >= 0 && pt.y >= 0 && pt.x < SCREEN_W && pt.y < SCREEN_H) return (HANDLE)0x4D4F4E31;
+    if (f == 0) return 0;
+    return (HANDLE)0x4D4F4E31;
+}
+static HANDLE WINAPI MonitorFromRect(const RECT32 *r, DWORD f) {
+    if (r && r->r > 0 && r->b > 0 && r->l < SCREEN_W && r->t < SCREEN_H) return (HANDLE)0x4D4F4E31;
+    if (f == 0) return 0;
+    return (HANDLE)0x4D4F4E31;
+}
 static BOOL WINAPI MessageBeep2(UINT t) { return 1; }
 static BOOL WINAPI GetUpdateRect(HWND h, RECT32 *r, BOOL erase) {
     w32win_t *w = W(h);
@@ -1387,12 +1415,6 @@ static BOOL WINAPI GetIconInfo(HANDLE i, void *ii) {
 static HANDLE WINAPI CopyImage(HANDLE h, UINT t, int cx, int cy, UINT f) { return h; }
 static BOOL WINAPI ClipCursor(const RECT32 *r) { return 1; }
 static BOOL WINAPI GetClipCursor(RECT32 *r) { r->l = r->t = 0; r->r = SCREEN_W; r->b = SCREEN_H; return 1; }
-static int WINAPI GetSystemMetricsForDpi(int i, UINT dpi) { return GetSystemMetrics(i); }
-static UINT WINAPI GetDpiForWindow(HWND h) { return 96; }
-static UINT WINAPI GetDpiForSystem(void) { return 96; }
-static BOOL WINAPI SetProcessDPIAware(void) { return 1; }
-static BOOL WINAPI SetProcessDpiAwarenessContext(HANDLE c) { return 1; }
-static BOOL WINAPI IsProcessDPIAware(void) { return 1; }
 static BOOL WINAPI AdjustWindowRectExForDpi(RECT32 *r, DWORD s, BOOL m, DWORD ex, UINT dpi) { return AdjustWindowRect(r, s, m); }
 static BOOL WINAPI UnhookWindowsHookEx(HANDLE h) { return 1; }
 static LRESULT WINAPI CallNextHookEx(HANDLE h, int c, WPARAM wp, LPARAM lp) { return 0; }

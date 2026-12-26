@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "wm.h"
 #include "fs.h"
+#include "disk.h"
 
 theme_t T;
 int theme_id = THEME_LUNA_BLUE, theme_hue = 0;
@@ -163,6 +164,28 @@ void theme_apply(int id, int hue) {
     theme_hue = ((hue % 360) + 360) % 360;
     theme_compute(theme_id, theme_hue, &T);
     wm_theme_changed();
+}
+bool theme_high_contrast_active(void) { return T.high_contrast; }
+bool theme_visual_styles_active(void) { return !T.classic && !T.high_contrast; }
+void theme_high_contrast_set(bool on) {
+    if (on) {
+        if (T.high_contrast) return;
+        const char *f = style_file(theme_id);
+        if (f && *f) settings_set("hc_prev", f);
+        theme_apply(THEME_HC_BLACK, 0);
+        wallpaper_id = wallpaper_count - 1;
+        shell_wallpaper_changed();
+        settings_set("theme", style_file(theme_id)); settings_save();
+    } else {
+        if (!T.high_contrast) return;
+        char prev[64] = "";
+        const char *p = settings_get("hc_prev");
+        if (p && *p) strlcpy(prev, p, sizeof prev);
+        int id = prev[0] ? style_find(prev) : THEME_LUNA_BLUE;
+        if (id < 0 || id >= THEME_COUNT || wrldstyle_base(id)->high_contrast) id = THEME_LUNA_BLUE;
+        theme_apply(id, 0);
+        settings_set("theme", style_file(theme_id)); settings_save();
+    }
 }
 
 /* ---------------- drawing helpers ---------------- */

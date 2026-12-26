@@ -9,6 +9,7 @@
 #include "disk.h"
 #include "net.h"
 #include "audio.h"
+#include "access.h"
 #include "tts.h"
 #include "gpu3d.h"
 #include "intelgpu.h"
@@ -1493,6 +1494,7 @@ static void page_fonts(window_t *w, cp_t *c, int ox, int oy) {
 }
 static void page_ease(window_t *w, cp_t *c, int ox, int oy) {
     canvas_t *s = w->surf;
+    oy -= c->scroll;
     heading(s, ox + 20, oy + 16, "Make your computer easier to use", NULL);
     int y = oy + 68;
     draw_icon(s, ICON_CP_EASE, 48, ox + 24, y);
@@ -1526,11 +1528,26 @@ static void page_ease(window_t *w, cp_t *c, int ox, int oy) {
         bool mk = mouse_keys_on;
         if (ui_checkbox(w, ox + 84, y, "Turn on Mouse Keys (the numeric keypad moves the pointer)", &mk)) mousekeys_set(mk);
         y += 22;
-        draw_text_wrapped(s, FONT_UI, ox + 104, y, s->w - ox - 130,
+        y += draw_text_wrapped(s, FONT_UI, ox + 104, y, s->w - ox - 130,
             "8 2 4 6 move, 5 clicks, + double-clicks, 0 holds the button and . lets go; Left Alt + Left Shift + Num Lock turns it on and off. "
             "Without Mouse Keys: Tab and Shift+Tab move between controls, Space and Enter press them, Alt or F10 opens the menu bar, "
-            "the Windows key opens the Start menu, Win+D shows the desktop and Alt+Tab switches windows.", W7_TEXT, 2);
+            "the Windows key opens the Start menu, Win+D shows the desktop and Alt+Tab switches windows.", W7_TEXT, 2) + 14;
     }
+    draw_text(s, FONT_UI_BOLD, ox + 84, y, "Make the keyboard easier to use", T.text); y += 22;
+    bool sk = access_sticky_keys;
+    if (ui_checkbox(w, ox + 84, y, "Turn on Sticky Keys (press Shift, Ctrl or Alt one at a time)", &sk)) access_set_sticky(sk);
+    y += 22;
+    bool fk = access_filter_keys;
+    if (ui_checkbox(w, ox + 84, y, "Turn on Filter Keys (ignore brief or repeated keystrokes)", &fk)) access_set_filter(fk);
+    y += 22;
+    bool tk = access_toggle_keys;
+    if (ui_checkbox(w, ox + 84, y, "Turn on Toggle Keys (beep for Caps Lock and Num Lock)", &tk)) access_set_toggle(tk);
+    y += 22;
+    bool kp = access_keyboard_pref;
+    if (ui_checkbox(w, ox + 84, y, "Always show keyboard focus indicators", &kp)) access_set_keyboard_pref(kp);
+    y += 30;
+    c->scroll_max = MAX(0, y + 20 - s->h);
+    if (c->scroll > c->scroll_max) { c->scroll = c->scroll_max; w->dirty = true; }
 }
 
 static void cp_refresh_theme(void *arg) { (void)arg; wm_redraw_all(); }
@@ -1590,7 +1607,7 @@ static void cp_tick(window_t *w) {
         if (before != devmgr_count() || strcmp(a, b)) w->dirty = true;
     }
 }
-static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound") || !strcmp(c->page, "effects") || !strcmp(c->page, "icons"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
+static void cp_mouse(window_t *w, int type, int x, int y, int b) { cp_t *c = w->data; if (type == ME_WHEEL && (!strcmp(c->page, "devices") || !strcmp(c->page, "sound") || !strcmp(c->page, "effects") || !strcmp(c->page, "icons") || !strcmp(c->page, "ease"))) { c->scroll = CLAMP(c->scroll + b * 40, 0, c->scroll_max); w->dirty = true; } }
 static void cp_menu(window_t *w, int id) {
     cp_t *c = w->data;
     if (id <= -1000 && !strcmp(c->page, "effects")) { wm_effects_changed(); settings_save(); }

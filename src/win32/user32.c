@@ -2,6 +2,8 @@
  * queued per process and dispatched on the program's own thread. */
 #include "w32.h"
 #include "theme.h"
+#include "access.h"
+#include "disk.h"
 
 #define P w32_cur()
 
@@ -330,6 +332,9 @@ typedef struct w32win {
     uintptr_t owner_hwnd;                /* owner passed to CreateWindowEx (tooltips) */
     uintptr_t btn_image; UINT btn_image_type;   /* BS_/SS_/STM_SETIMAGE picture */
     void *cc;                            /* a common control's state (comctl.inc) */
+    uintptr_t theme_handle;              /* GetWindowTheme / SetWindowTheme handle */
+    char theme_app[48], theme_sub[64];
+    bool theme_disabled, theme_dialog_texture;
 } w32win_t;
 /* comctl.inc */
 static int cc_class(const char *n); static const char *cc_class_name(int ctl); static void cc_created(w32win_t *w);
@@ -357,6 +362,9 @@ static w32win_t *top_of(w32win_t *w) { while (w && w->parent) w = w->parent; ret
 static void abs_origin(w32win_t *w, int *ox, int *oy) { *ox = 0; *oy = 0; for (w32win_t *c = w; c && c->parent; c = c->parent) { *ox += c->x; *oy += c->y; } }
 static uint32_t cref(COLORREF c) { return RGB(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF); }
 static LRESULT send(w32win_t *w, UINT msg, WPARAM wp, LPARAM lp);
+static void w32_notify_event(DWORD ev, uintptr_t hwnd, LONG obj, LONG child);
+static void w32_pump_winevents(w32_proc_t *p);
+static void w32_ux_cleanup(w32_proc_t *p);
 
 /* ---------------- GDI objects ---------------- */
 enum { OBJ_PEN = 1, OBJ_BRUSH, OBJ_FONT, OBJ_BITMAP, OBJ_REGION, OBJ_PALETTE };
@@ -381,7 +389,7 @@ static gdiobj_t *OBJ(uintptr_t h) {
         const uint32_t cols[32] = { T.sb_track, T.desktop_bg, T.title_top, T.ititle_top, T.menu_bg, T.window_bg,
             T.frame_out, T.text, T.text, T.title_text, T.frame_mid, T.iframe_mid, T.face_dark, T.select, T.select_text,
             T.face, T.face_dark, T.gray_text, T.text, T.ititle_text, T.face_light, mix(T.face_dark, BLACK, 128), T.face,
-            T.text, dark_mode ? T.face : HEX(0xFFFFE1), T.face, T.link, T.title_bot, T.ititle_bot, T.hot, T.face, T.face };
+            T.text, dark_mode ? T.face : HEX(0xFFFFE1), T.title_text, T.link, T.title_bot, T.ititle_bot, T.hot, T.face, T.face };
         int i = h - 1;
         sys[i].magic = OBJMAGIC; sys[i].type = OBJ_BRUSH; sys[i].color = cols[i]; sys[i].stock = true;
         return &sys[i];
@@ -659,10 +667,25 @@ static BOOL WINAPI StretchBlt(HDC dst, int x, int y, int w, int h, HDC src, int 
     return 1;
 }
 static BOOL WINAPI PatBlt(HDC h, int x, int y, int w, int ht, DWORD rop) { return BitBlt(h, x, y, w, ht, 0, 0, 0, 0x00F00021); }
-static int WINAPI GetDeviceCaps(HDC h, int i) { switch (i) { case 8: return SCREEN_W; case 10: return SCREEN_H; case 12: return 32; case 14: return 1; case 88: case 90: return 96; } return 0; }
+static int WINAPI GetDeviceCaps(HDC h, int i) {
+    (void)h;
+    switch (i) {
+    case 2: return 1;                       /* TECHNOLOGY: raster display */
+    case 8: return SCREEN_W;                /* HORZRES */
+    case 10: return SCREEN_H;               /* VERTRES */
+    case 12: return 32;                     /* BITSPIXEL */
+    case 14: return 1;                      /* PLANES */
+    case 88: case 90: return 96;            /* LOGPIXELSX/Y */
+    case 116: return 60;                    /* VREFRESH */
+    case 117: return SCREEN_H;              /* DESKTOPVERTRES */
+    case 118: return SCREEN_W;              /* DESKTOPHORZRES */
+    }
+    return 0;
+}
 
 /* ---------------- rects ---------------- */
 typedef struct { LONG l, t, r, b; } RECT32;
+typedef struct { LONG x, y; } POINT32;
 static BOOL WINAPI SetRect(RECT32 *r, int l, int t, int ri, int b) { r->l = l; r->t = t; r->r = ri; r->b = b; return 1; }
 static BOOL WINAPI SetRectEmpty(RECT32 *r) { memset(r, 0, sizeof *r); return 1; }
 static BOOL WINAPI CopyRect(RECT32 *d, const RECT32 *s) { *d = *s; return 1; }
@@ -792,7 +815,17 @@ void w32_theme_changed(void) {
     /* Repaint on each application's own message loop; do not call PE window
      * procedures on the shell's stack. Explicit GDI drawing colours stay put. */
     for (w32win_t *w = all_wins; w; w = w->all_next)
-        if (!w->destroyed && !w->parent) win_invalidate_full(w, true);
+        if (!w->destroyed && !w->parent) {
+            win_invalidate_full(w, true);
+            w32_post(w->proc, (uintptr_t)w, 0x031A, 0, 0);       /* WM_THEMECHANGED */
+        }
+}
+void w32_display_changed(int dw, int dh) {
+    for (w32win_t *w = all_wins; w; w = w->all_next)
+        if (!w->destroyed && !w->parent) {
+            w32_post(w->proc, (uintptr_t)w, 0x007E, fb_info.bpp, ((dw & 0xFFFF) | ((dh & 0xFFFF) << 16)));
+            win_invalidate_full(w, true);
+        }
 }
 static LRESULT WINAPI ctl_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 static bool ctl_mouse_ext(w32win_t *c, window_t *win, int type, int lx, int ly, int btn);
@@ -1024,7 +1057,13 @@ static void wm_resized_cb(window_t *win) {
     w32_post(t->proc, (uintptr_t)t, WM_SIZE, 0, (t->w & 0xFFFF) | (t->h << 16));
 }
 static void wm_destroy_cb(window_t *win) { w32win_t *t = win->w32; if (t && W((uintptr_t)t)) t->top = NULL; }
-static void wm_activate_cb(window_t *win, bool a) { w32win_t *t = win->w32; if (t) w32_post(t->proc, (uintptr_t)t, WM_ACTIVATE, a ? 1 : 0, 0); }
+static void wm_activate_cb(window_t *win, bool a) {
+    w32win_t *t = win->w32;
+    if (t) {
+        w32_post(t->proc, (uintptr_t)t, WM_ACTIVATE, a ? 1 : 0, 0);
+        if (a) w32_notify_event(0x0003, (uintptr_t)t, 0, 0);   /* EVENT_SYSTEM_FOREGROUND */
+    }
+}
 static void wm_menu_cb(window_t *win, int id) { w32win_t *t = win->w32; if (t && id >= 0) w32_post(t->proc, (uintptr_t)t, WM_COMMAND, id & 0xFFFF, 0); }
 
 /* ---------------- menus ---------------- */
@@ -1142,10 +1181,12 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
     if (ctl >= CTL_TOOLBAR) cc_created(win);
     if (win->parent && win->ctl) draw_control(win);
     else if (win->parent) win_invalidate_full(win, false);
+    w32_notify_event(0x8000, (uintptr_t)win, 0, 0);          /* EVENT_OBJECT_CREATE */
     return (HWND)win;
 }
 static void destroy_rec(w32win_t *w) {
     if (w->destroyed) return;
+    w32_notify_event(0x8001, (uintptr_t)w, 0, 0);            /* EVENT_OBJECT_DESTROY */
     send(w, WM_DESTROY, 0, 0);
     for (w32win_t *c = w->child; c; c = c->next) destroy_rec(c);
     send(w, WM_NCDESTROY, 0, 0);
@@ -1237,9 +1278,11 @@ static BOOL WINAPI SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy
 }
 static BOOL WINAPI SetWindowTextA(HWND h, const char *t) {
     w32win_t *w = W(h); if (!w) return 0;
+    char old[128]; strlcpy(old, w->text, sizeof old);
     strlcpy(w->text, t ? t : "", sizeof w->text);
     if (w->top) wm_set_title(w->top, w->text);
     if (w->ctl) draw_control(w);
+    if (strcmp(old, w->text)) w32_notify_event(0x800C, (uintptr_t)w, 0, 0);   /* EVENT_OBJECT_NAMECHANGE */
     return 1;
 }
 static int WINAPI GetWindowTextA(HWND h, char *b, int n) { w32win_t *w = W(h); if (!w || n <= 0) return 0; strlcpy(b, w->text, n); return strlen(b); }
@@ -1257,7 +1300,14 @@ static BOOL WINAPI SetDlgItemTextA(HWND h, int id, const char *t) { return SetWi
 static UINT WINAPI GetDlgItemTextA(HWND h, int id, char *b, int n) { return GetWindowTextA(GetDlgItem(h, id), b, n); }
 static BOOL WINAPI SetDlgItemInt(HWND h, int id, UINT v, BOOL s) { char b[16]; snprintf(b, sizeof b, s ? "%d" : "%u", v); return SetDlgItemTextA(h, id, b); }
 static UINT WINAPI GetDlgItemInt(HWND h, int id, BOOL *ok, BOOL s) { char b[32] = ""; GetDlgItemTextA(h, id, b, 32); if (ok) *ok = isdigit(b[0]) || b[0] == '-'; return atoi(b); }
-static HWND WINAPI SetFocus(HWND h) { w32win_t *w = W(h); HWND o = (HWND)focus_win; w32win_t *of = focus_win; focus_win = w; if (of && W((uintptr_t)of) && of->ctl) draw_control(of); if (w && w->ctl) draw_control(w); return o; }
+static HWND WINAPI SetFocus(HWND h) {
+    w32win_t *w = W(h); HWND o = (HWND)focus_win; w32win_t *of = focus_win;
+    focus_win = w;
+    if (of && W((uintptr_t)of) && of->ctl) draw_control(of);
+    if (w && w->ctl) draw_control(w);
+    if (of != w) w32_notify_event(0x8005, w ? (uintptr_t)w : (uintptr_t)of, -4, 0);   /* EVENT_OBJECT_FOCUS */
+    return o;
+}
 static HWND WINAPI GetFocus(void) { return (HWND)focus_win; }
 static HWND WINAPI GetActiveWindow(void) { window_t *a = wm_active; return a && a->w32 ? (HWND)a->w32 : 0; }
 static HWND WINAPI GetForegroundWindow(void) { return GetActiveWindow(); }
@@ -1346,6 +1396,7 @@ bool w32_pump_timers(w32_proc_t *p) {
     return any;
 }
 static bool get_msg(w32_proc_t *p, MSG32 *m, bool remove) {
+    w32_pump_winevents(p);
     w32_pump_timers(p);
     if (p->qt != p->qh) { *m = p->q[p->qt]; if (remove) p->qt = (p->qt + 1) % MSGQ; return true; }
     if (p->quit_posted) { memset(m, 0, sizeof *m); m->message = WM_QUIT; m->wParam = p->quit_code; if (remove) p->quit_posted = false; return true; }
@@ -1547,9 +1598,33 @@ static BOOL WINAPI MessageBeep(UINT t) { speaker_beep(t == 0x10 ? 440 : 880, 80)
 /* ---------------- misc user32 ---------------- */
 static int WINAPI GetSystemMetrics(int i) {
     switch (i) {
-    case 0: case 16: return SCREEN_W; case 1: return SCREEN_H; case 17: return SCREEN_H - T.taskbar_h - T.title_h;
-    case 4: return T.title_h; case 5: case 6: case 32: case 33: return T.border; case 11: case 12: return 32; case 49: case 50: return 16;
-    case 15: return T.menubar_h; case 2: case 3: case 20: case 21: return 17; case 43: return 3; case 80: return 1;
+    case 0: return SCREEN_W; case 1: return SCREEN_H;
+    case 2: case 3: case 9: case 10: case 20: case 21: return 17;
+    case 4: return T.title_h;
+    case 5: case 6: case 7: case 8: case 32: case 33: return T.border;
+    case 11: case 12: case 13: case 14: return 32;
+    case 15: return T.menubar_h;
+    case 16: return SCREEN_W; case 17: return SCREEN_H - T.taskbar_h;
+    case 19: return 1;                                  /* mouse present */
+    case 23: return mouse_swap_buttons ? 1 : 0;
+    case 34: return 120; case 35: return 80;
+    case 36: case 37: return (int)wm_dblclick_ms;
+    case 38: case 39: return 72;
+    case 43: return 3;                                  /* mouse buttons */
+    case 45: case 46: return 2;
+    case 49: case 50: return 16;
+    case 52: case 53: return 18;
+    case 55: return T.menubar_h ? T.menubar_h - 1 : 18;
+    case 57: return 160; case 58: return T.taskbar_h;
+    case 61: return SCREEN_W; case 62: return SCREEN_H;
+    case 67: return boot_safe_mode ? 2 : 0;             /* clean boot */
+    case 68: case 69: return 4;
+    case 70: return 0;                                  /* SM_SHOWSOUNDS: no visual sound alerts */
+    case 71: case 72: return 13;
+    case 75: return 1;                                  /* mouse wheel present */
+    case 80: return 1;                                  /* one monitor */
+    case 92: return 1;                                  /* padded border */
+    case 0x1000: case 0x2000: return 0;                 /* not remote, not shutting down */
     }
     return 0;
 }
@@ -1625,8 +1700,19 @@ static BOOL WINAPI IsCharAlphaNumericA(char c) { return isalnum(c); }
 static BOOL WINAPI CloseClipboard(void) { return 1; }
 static HANDLE WINAPI SetWindowsHookExA(int a, void *b, HINSTANCE c, DWORD d) { return 0; }
 static UINT WINAPI RegisterWindowMessageA(const char *s) { return 0xC100 + (strlen(s) & 0xFF); }
-static BOOL WINAPI SystemParametersInfoA(UINT a, UINT b, void *p, UINT f) { if (a == 0x30 && p) { RECT32 *r = p; r->l = r->t = 0; r->r = SCREEN_W; r->b = SCREEN_H - T.taskbar_h; } return 1; }
-static HANDLE WINAPI MonitorFromWindow(HWND h, DWORD f) { return 0x30001; }
+static HANDLE WINAPI MonitorFromWindow(HWND h, DWORD f) {
+    w32win_t *w = W((uintptr_t)h);
+    if (w) {
+        w32win_t *t = top_of(w);
+        if (t && t->top) {
+            window_t *win = t->top;
+            if (win->state != WS_MINIMIZED && win->x + win->w > 0 && win->y + win->h > 0 && win->x < SCREEN_W && win->y < SCREEN_H)
+                return (HANDLE)0x4D4F4E31;
+        } else if (w->w > 0 && w->h > 0) return (HANDLE)0x4D4F4E31;
+    }
+    if (f == 0) return 0;                                /* MONITOR_DEFAULTTONULL */
+    return (HANDLE)0x4D4F4E31;                          /* primary / nearest */
+}
 static UINT WINAPI GetDoubleClickTime(void) { return wm_dblclick_ms; }
 static BOOL WINAPI ScrollWindow(HWND h, int dx, int dy, const RECT32 *a, const RECT32 *b) { InvalidateRect(h, NULL, 1); return 1; }
 static BOOL WINAPI SetScrollRange(HWND h, int b, int mn, int mx, BOOL r) { return 1; }
@@ -1638,6 +1724,8 @@ static HANDLE WINAPI BeginDeferWindowPos(int n) { return 1; }
 #include "user32_more.inc"
 #include "comctl.inc"
 #include "gdiplus.inc"
+#include "theming.inc"
+#include "accesswin.inc"
 
 /* for opengl32/d3d9 (gl.c, d3d9.c): the window behind a DC, and a window's client pixels */
 uintptr_t w32_dc_hwnd(uintptr_t hdc) { dc_t *d = DC(hdc); return d && d->win ? (uintptr_t)d->win : 0; }
@@ -1664,6 +1752,7 @@ int w32_window_idle(window_t *win, uint32_t ms) {
 void w32_user_cleanup(w32_proc_t *p) {
     for (int i = 0; i < 64; i++) if (timers[i].proc == p) timers[i].used = false;
     cursor_forget(p);
+    w32_ux_cleanup(p);
     for (w32win_t **pp = &all_wins; *pp;) {
         w32win_t *w = *pp;
         if (w->proc == p) {
@@ -1722,7 +1811,7 @@ const w32_export_t user32_exports[] = {
     E(SetScrollInfo), E(GetScrollInfo), E(GetWindowPlacement), E(SetWindowPlacement), E(MessageBoxIndirectW), E(MessageBoxIndirectA), E(EnumChildWindows),
     E(ChildWindowFromPoint), E(WindowFromPoint), E(IsChild), E(GetAncestor), E(LockWindowUpdate), E(SetParent), E(MapWindowPoints), E(EnableScrollBar), E(IsWindowUnicode),
     E(CallWindowProcW), E(SendMessageTimeoutA), E(SendNotifyMessageA), E(RegisterWindowMessageW), E(SystemParametersInfoW), E(FindWindowW), E(GetWindowThreadProcessId),
-    E(GetMonitorInfoA), { "GetMonitorInfoW", (void *)GetMonitorInfoA }, E(MonitorFromPoint), E(MonitorFromRect), E(GetUpdateRect), E(GetUpdateRgn), E(InvalidateRgn), E(ValidateRgn),
+    E(GetMonitorInfoA), { "GetMonitorInfoW", (void *)GetMonitorInfoW }, E(MonitorFromPoint), E(MonitorFromRect), E(GetUpdateRect), E(GetUpdateRgn), E(InvalidateRgn), E(ValidateRgn),
     E(EndDeferWindowPos), E(DeferWindowPos), E(OpenIcon), E(CloseWindow), E(ShowWindowAsync), E(DestroyCursor), E(CopyIcon), E(CreateIconIndirect), E(GetIconInfo), E(CopyImage),
     E(ClipCursor), E(GetClipCursor), E(GetSystemMetricsForDpi), E(GetDpiForWindow), E(GetDpiForSystem), E(SetProcessDPIAware), E(SetProcessDpiAwarenessContext), E(IsProcessDPIAware),
     E(AdjustWindowRectExForDpi), E(UnhookWindowsHookEx), E(CallNextHookEx), E(TranslateMDISysAccel), E(DestroyAcceleratorTable), E(CreateAcceleratorTableA), E(DragDetect),
