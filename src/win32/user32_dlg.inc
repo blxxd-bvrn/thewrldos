@@ -548,6 +548,10 @@ static bool ctl_msg_ext(w32win_t *w, UINT msg, WPARAM wp, LPARAM lp, LRESULT *re
         case 0xB8: *res = 0; return true;                                                /* EM_GETMODIFY */
         }
     }
+    if (w->ctl == CTL_STATIC) {
+        if (msg == 0x172) { uintptr_t o = w->btn_image; w->btn_image_type = (UINT)wp; w->btn_image = (uintptr_t)lp; draw_control(w); *res = (LRESULT)o; return true; }   /* STM_SETIMAGE */
+        if (msg == 0x173) { if (wp) *(HGDIOBJ *)wp = (HGDIOBJ)w->btn_image; *res = (LRESULT)w->btn_image; return true; }   /* STM_GETIMAGE */
+    }
     if (w->ctl == CTL_BUTTON) {
         switch (msg) {
         case 0xF5: {                                                                     /* BM_CLICK */
@@ -558,11 +562,12 @@ static bool ctl_msg_ext(w32win_t *w, UINT msg, WPARAM wp, LPARAM lp, LRESULT *re
         case 0xF4: w->style = (w->style & ~0xFFFFu) | (wp & 0xFFFF); draw_control(w); *res = 0; return true;   /* BM_SETSTYLE */
         case 0xF2: *res = (w->checked ? 1 : 0) | (w->pressed ? 4 : 0) | (focus_win == w ? 8 : 0); return true;   /* BM_GETSTATE */
         case 0xF3: w->pressed = wp != 0; draw_control(w); *res = 0; return true;          /* BM_SETSTATE */
-        case 0xF7: case 0xF6: *res = 0; return true;                                      /* BM_SETIMAGE / GETIMAGE */
+        case 0xF7: { uintptr_t o = w->btn_image; w->btn_image_type = (UINT)wp; w->btn_image = (uintptr_t)lp; draw_control(w); *res = (LRESULT)o; return true; }   /* BM_SETIMAGE */
+        case 0xF6: { if (wp) *(HGDIOBJ *)wp = (HGDIOBJ)w->btn_image; *res = (LRESULT)w->btn_image; return true; }   /* BM_GETIMAGE */
         }
     }
     if (msg == 0x0B) { *res = 0; return true; }                                          /* WM_SETREDRAW */
-    if (msg == 0x87) { *res = w->ctl == CTL_EDIT ? 0x81 : w->ctl == CTL_LISTBOX || w->ctl == CTL_TREE ? 0x05 : w->ctl == CTL_BUTTON ? 0x2001 : 0; return true; }   /* WM_GETDLGCODE */
+    if (msg == 0x87) { *res = (w->ctl == CTL_EDIT || w->ctl == CTL_DATETIME || w->ctl == CTL_IPADDR || w->ctl == CTL_HOTKEY) ? 0x81 : (w->ctl == CTL_LISTBOX || w->ctl == CTL_TREE || w->ctl == CTL_MONTHCAL) ? 0x05 : w->ctl == CTL_BUTTON ? 0x2001 : 0; return true; }   /* WM_GETDLGCODE */
     return false;
 }
 
@@ -881,6 +886,11 @@ SYS_WNDPROC(listview, CTL_LISTVIEW)
 SYS_WNDPROC(header, CTL_HEADER)
 SYS_WNDPROC(quiet, CTL_QUIET)
 SYS_WNDPROC(tooltip, CTL_TOOLTIP)
+SYS_WNDPROC(monthcal, CTL_MONTHCAL)
+SYS_WNDPROC(datetime, CTL_DATETIME)
+SYS_WNDPROC(ipaddr, CTL_IPADDR)
+SYS_WNDPROC(hotkey, CTL_HOTKEY)
+SYS_WNDPROC(link, CTL_LINK)
 static void *sys_wndproc_for_kind(int kind) {
     switch (kind) {
     case CTL_BUTTON: return (void *)sys_button_wndproc;
@@ -900,6 +910,11 @@ static void *sys_wndproc_for_kind(int kind) {
     case CTL_LISTVIEW: return (void *)sys_listview_wndproc;
     case CTL_HEADER: return (void *)sys_header_wndproc;
     case CTL_TOOLTIP: return (void *)sys_tooltip_wndproc;
+    case CTL_MONTHCAL: return (void *)sys_monthcal_wndproc;
+    case CTL_DATETIME: return (void *)sys_datetime_wndproc;
+    case CTL_IPADDR: return (void *)sys_ipaddr_wndproc;
+    case CTL_HOTKEY: return (void *)sys_hotkey_wndproc;
+    case CTL_LINK: return (void *)sys_link_wndproc;
     default: return (void *)sys_quiet_wndproc;
     }
 }
@@ -917,7 +932,7 @@ static bool sys_class_info(const char *n, void **proc, uint32_t *style, uintptr_
     if (kind < 0) return false;
     *proc = sys_wndproc_for_kind(kind);
     *style = 0x0000000B;       /* CS_VREDRAW | CS_HREDRAW | CS_DBLCLKS */
-    *bg = (kind == CTL_EDIT || kind == CTL_LISTBOX || kind == CTL_COMBO || kind == CTL_TREE || kind == CTL_LISTVIEW || kind == CTL_QUIET) ? 6 : 16;
+    *bg = (kind == CTL_EDIT || kind == CTL_LISTBOX || kind == CTL_COMBO || kind == CTL_TREE || kind == CTL_LISTVIEW || kind == CTL_QUIET || kind == CTL_MONTHCAL || kind == CTL_DATETIME || kind == CTL_IPADDR || kind == CTL_HOTKEY || kind == CTL_TOOLTIP) ? 6 : 16;
     *extra = 0;
     return true;
 }

@@ -295,7 +295,7 @@ static void rgn_build_polygon(rgn_t *g, const LONG *pts, int n, int mode) {
 static rgn_t *RGN(HGDIOBJ h);
 
 enum { CTL_NONE, CTL_BUTTON, CTL_STATIC, CTL_EDIT, CTL_LISTBOX, CTL_COMBO, CTL_TREE, CTL_SCROLLBAR,
-       CTL_TOOLBAR = 20, CTL_STATUS, CTL_REBAR, CTL_PROGRESS, CTL_TRACKBAR, CTL_UPDOWN, CTL_TAB, CTL_LISTVIEW, CTL_HEADER, CTL_QUIET, CTL_TOOLTIP };   /* comctl.inc */
+       CTL_TOOLBAR = 20, CTL_STATUS, CTL_REBAR, CTL_PROGRESS, CTL_TRACKBAR, CTL_UPDOWN, CTL_TAB, CTL_LISTVIEW, CTL_HEADER, CTL_QUIET, CTL_TOOLTIP, CTL_MONTHCAL, CTL_DATETIME, CTL_IPADDR, CTL_HOTKEY, CTL_LINK };   /* comctl.inc */
 typedef struct w32cls { char name[64]; void *proc; uintptr_t brush; uint32_t style; w32_proc_t *owner; struct w32cls *next; int wnd_extra; bool unicode;
                        uintptr_t menu_id; char menu_name[64]; HINSTANCE inst; } w32cls_t;   /* the class menu (lpszMenuName) */
 struct tvitem;
@@ -327,6 +327,8 @@ typedef struct w32win {
     int cb_droph; menu_item_t *cb_menu;  /* combo box: dropped-down list height, its popup */
     bool sent_size; struct tvitem *tv_root, *tv_sel; int tv_scroll; bool tv_unicode; void *tv_nm;   /* tree view */
     int limit;                           /* edit: EM_LIMITTEXT */
+    uintptr_t owner_hwnd;                /* owner passed to CreateWindowEx (tooltips) */
+    uintptr_t btn_image; UINT btn_image_type;   /* BS_/SS_/STM_SETIMAGE picture */
     void *cc;                            /* a common control's state (comctl.inc) */
 } w32win_t;
 /* comctl.inc */
@@ -730,14 +732,27 @@ static void draw_control(w32win_t *c) {
         if (bs == 7) { draw_group(s, r, label); }
         else if (bs == 2 || bs == 3 || bs == 5 || bs == 6) { fill_rect(s, r.x, r.y, r.w, r.h, T.face); draw_check(s, r.x, r.y + (r.h - 13) / 2, c->checked, c->hot); draw_text(s, f, r.x + 18, r.y + (r.h - font_height(f)) / 2, label, c->enabled ? T.text : T.gray_text); }
         else if (bs == 4 || bs == 9) { fill_rect(s, r.x, r.y, r.w, r.h, T.face); draw_radio(s, r.x, r.y + (r.h - 13) / 2, c->checked, c->hot); draw_text(s, f, r.x + 18, r.y + (r.h - font_height(f)) / 2, label, c->enabled ? T.text : T.gray_text); }
-        else draw_button(s, r, label, c->hot, c->pressed && c->hot, focus_win == c || bs == 1, c->enabled);
+        else {
+            draw_button(s, r, label, c->hot, c->pressed && c->hot, focus_win == c || bs == 1, c->enabled);
+            gdiobj_t *bi = c->btn_image ? OBJ(c->btn_image) : NULL;
+            if (bi && bi->type == OBJ_BITMAP && bi->bmp) {
+                int iw = MIN(r.w - 8, bi->bmp->w), ih = MIN(r.h - 8, bi->bmp->h);
+                if (iw > 0 && ih > 0) blit_scaled_bilinear(s, R(r.x + (r.w - iw) / 2, r.y + (r.h - ih) / 2, iw, ih), bi->bmp, 255);
+            }
+        }
     } else if (c->ctl >= CTL_TOOLBAR) {
         cc_draw(c, s, r, f);
     } else if (c->ctl == CTL_COMBO || c->ctl == CTL_TREE || c->ctl == CTL_SCROLLBAR) {
         draw_ext(c, s, r, f);
     } else if (c->ctl == CTL_STATIC) {
         int ss = c->style & 0x1F;
-        if (ss == 0x0E || ss == 0x0F) {}
+        if (ss == 0x0E || ss == 0x0F) {
+            gdiobj_t *bi = c->btn_image ? OBJ(c->btn_image) : NULL;
+            if (bi && bi->type == OBJ_BITMAP && bi->bmp) {
+                int iw = MIN(r.w, bi->bmp->w), ih = MIN(r.h, bi->bmp->h);
+                if (iw > 0 && ih > 0) blit_scaled_bilinear(s, R(r.x + (r.w - iw) / 2, r.y + (r.h - ih) / 2, iw, ih), bi->bmp, 255);
+            }
+        }
         else if (ss == 0x10) hline(s, r.x, r.y, r.w, T.face_dark), hline(s, r.x, r.y + 1, r.w, T.face_light);      /* SS_ETCHEDHORZ */
         else if (ss == 0x11) vline(s, r.x, r.y, r.h, T.face_dark), vline(s, r.x + 1, r.y, r.h, T.face_light);      /* SS_ETCHEDVERT */
         else if (ss == 0x12 || ss == 0x07 || ss == 0x08 || ss == 0x09) bevel_deep(s, r.x, r.y, r.w, r.h, true);   /* frames */
@@ -864,8 +879,10 @@ static w32win_t *child_at(w32win_t *w, int x, int y) {
     return NULL;
 }
 static w32win_t *hot_ctl;
+static void tooltip_hover_update(window_t *win, int x, int y, int type);
 static void wm_mouse_cb(window_t *win, int type, int x, int y, int btn) {
     w32win_t *t = win->w32; if (!t) return;
+    tooltip_hover_update(win, x, y, type);
     w32win_t *target = child_at(t, x, y);
     if (!target) target = t;
     int ox, oy; abs_origin(target, &ox, &oy);
@@ -1067,7 +1084,7 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
     w32win_t *pw = W(parent);
     if ((style & WS_CHILD) && !pw) { p->last_error = 1406; return 0; }
     w32win_t *win = kzalloc(sizeof(w32win_t));
-    win->magic = W32MAGIC; win->proc = p; win->cls = cls; win->ctl = ctl;
+    win->magic = W32MAGIC; win->proc = p; win->cls = cls; win->ctl = ctl; win->owner_hwnd = (uintptr_t)parent;
     win->style = style; win->exstyle = ex;
     win->wndproc = cls ? cls->proc : (void *)ctl_proc;
     win->enabled = !(style & WS_DISABLED);
@@ -1085,7 +1102,7 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
         if (ctl == CTL_COMBO && (style & 3) != 1) { win->cb_droph = win->h; win->h = MIN(win->h, font_height(FONT_UI) + 8); }
         w32win_t **pp = &pw->child; while (*pp) pp = &(*pp)->next; *pp = win;
         win->visible = (style & WS_VISIBLE) != 0;
-    } else if (ctl == CTL_TOOLTIP || ctl == CTL_QUIET) {          /* tooltips and the like: a window that is never shown */
+    } else if (ctl == CTL_QUIET) {                               /* the rarer classes: a window that is never shown */
         win->w = 1; win->h = 1; win->visible = false;
     } else {
         int cw = w == (int)CW_USEDEFAULT ? 480 : w - 2 * T.border, ch = h == (int)CW_USEDEFAULT ? 340 : h - T.title_h - T.border;
@@ -1097,6 +1114,7 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
         if (!(style & WS_MINIMIZEBOX)) flags |= WF_NO_MIN;
         if (!(style & WS_CAPTION) && (style & 0x80000000u)) flags |= WF_POPUP;
         if (!(style & WS_VISIBLE)) flags |= WF_HIDDEN;
+        if (ctl == CTL_TOOLTIP) flags |= WF_HIDDEN;
         window_t *tw = wm_create(win->text, x == (int)CW_USEDEFAULT ? -1 : x, y == (int)CW_USEDEFAULT ? -1 : y, cw, ch, flags);
         if (!tw) { win->destroyed = true; return 0; }
         tw->w32 = win; tw->icon = ICON_EXE; tw->pid = p->pid;
@@ -1106,7 +1124,7 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
         if (wm_active == tw) wm_activate_cb(tw, true);
         gfx_clear(tw->surf, T.window_bg);
         win->top = tw; win->w = tw->surf->w; win->h = tw->surf->h;
-        win->visible = (style & WS_VISIBLE) != 0;
+        win->visible = (style & WS_VISIBLE) != 0 && ctl != CTL_TOOLTIP;
         win_invalidate_full(win, true);
         if (!menu && cls && (cls->menu_id || cls->menu_name[0])) {      /* the class's menu */
             extern HANDLE WINAPI w32_load_menu(HINSTANCE, uintptr_t);
