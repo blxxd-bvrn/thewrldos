@@ -208,6 +208,90 @@ static bool rgn_equal(const rgn_t *a, const rgn_t *b) {
     }
     return true;
 }
+/* ---------------- non-rectangular region rasterization: horizontal spans ---------------- */
+static int rgn_ceil(double v) { int i = (int)v; return v > (double)i ? i + 1 : i; }
+static double rgn_sqrt(double v) {
+    if (v <= 0) return 0;
+    double x = v > 1 ? v : 1;
+    for (int i = 0; i < 24; i++) x = 0.5 * (x + v / x);
+    return x;
+}
+static void rgn_push_span(rgn_t *g, int y, double left, double right, int cl, int cr) {
+    if (right <= left) return;
+    int xl = rgn_ceil(left - 0.5), xr = rgn_ceil(right - 0.5);
+    if (xl < cl) xl = cl; if (xr > cr) xr = cr;
+    if (xr > xl) rgn_push(g, xl, y, xr - xl, 1, true);
+}
+static void rgn_build_ellipse(rgn_t *g, int l, int t, int r, int b) {
+    rgn_free_data(g);
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    if (r <= l || b <= t) return;
+    double cx = (l + r) / 2.0, cy = (t + b) / 2.0, rx = (r - l) / 2.0, ry = (b - t) / 2.0;
+    for (int y = t; y < b; y++) {
+        double dy = (y + 0.5 - cy) / ry, q = 1.0 - dy * dy;
+        if (q <= 0) continue;
+        double dx = rx * rgn_sqrt(q);
+        rgn_push_span(g, y, cx - dx, cx + dx, l, r);
+    }
+    g->complex = true; rgn_recalc(g);
+}
+static void rgn_build_round_rect(rgn_t *g, int l, int t, int r, int b, int ew, int eh) {
+    rgn_free_data(g);
+    if (r < l) { int q = l; l = r; r = q; } if (b < t) { int q = t; t = b; b = q; }
+    if (r <= l || b <= t) return;
+    double rx = ew > 0 ? ew / 2.0 : 0, ry = eh > 0 ? eh / 2.0 : 0;
+    if (rx > (r - l) / 2.0) rx = (r - l) / 2.0;
+    if (ry > (b - t) / 2.0) ry = (b - t) / 2.0;
+    for (int y = t; y < b; y++) {
+        double left = l, right = r, yc = y + 0.5, dy = 0;
+        if (rx > 0 && ry > 0) {
+            if (yc < t + ry) dy = (t + ry - yc) / ry;
+            else if (yc > b - ry) dy = (yc - (b - ry)) / ry;
+            if (dy > 0) {
+                double q = 1.0 - dy * dy; if (q <= 0) continue;
+                double dx = rx * rgn_sqrt(q);
+                left = l + rx - dx; right = r - rx + dx;
+            }
+        }
+        rgn_push_span(g, y, left, right, l, r);
+    }
+    g->complex = true; rgn_recalc(g);
+}
+typedef struct { double x; int dir; } rgn_cross_t;
+static void rgn_build_polygon(rgn_t *g, const LONG *pts, int n, int mode) {
+    rgn_free_data(g);
+    if (!pts || n < 3) return;
+    int l = pts[0], t = pts[1], r = pts[0], b = pts[1];
+    for (int i = 1; i < n; i++) { l = MIN(l, pts[2 * i]); r = MAX(r, pts[2 * i]); t = MIN(t, pts[2 * i + 1]); b = MAX(b, pts[2 * i + 1]); }
+    if (r <= l || b <= t) return;
+    rgn_cross_t *c = kmalloc((size_t)n * sizeof(rgn_cross_t));
+    if (!c) return;
+    for (int y = t; y < b; y++) {
+        double yc = y + 0.5; int nx = 0;
+        for (int i = 0; i < n; i++) {
+            int j = (i + 1) % n;
+            double x1 = pts[2 * i], y1 = pts[2 * i + 1], x2 = pts[2 * j], y2 = pts[2 * j + 1];
+            if ((y1 <= yc && y2 > yc) || (y2 <= yc && y1 > yc)) {
+                c[nx].x = x1 + (yc - y1) * (x2 - x1) / (y2 - y1);
+                c[nx].dir = y2 > y1 ? 1 : -1;
+                nx++;
+            }
+        }
+        for (int i = 1; i < nx; i++) { rgn_cross_t v = c[i]; int j = i - 1; while (j >= 0 && c[j].x > v.x) { c[j + 1] = c[j]; j--; } c[j + 1] = v; }
+        if (mode == 2) {
+            int wind = 0; double start = 0;
+            for (int k = 0; k < nx; k++) {
+                int old = wind; wind += c[k].dir;
+                if (old == 0 && wind != 0) start = c[k].x;
+                else if (old != 0 && wind == 0) rgn_push_span(g, y, start, c[k].x, l, r);
+            }
+        } else {
+            for (int k = 0; k + 1 < nx; k += 2) rgn_push_span(g, y, c[k].x, c[k + 1].x, l, r);
+        }
+    }
+    kfree(c);
+    g->complex = true; rgn_recalc(g);
+}
 static rgn_t *RGN(HGDIOBJ h);
 
 enum { CTL_NONE, CTL_BUTTON, CTL_STATIC, CTL_EDIT, CTL_LISTBOX, CTL_COMBO, CTL_TREE, CTL_SCROLLBAR,

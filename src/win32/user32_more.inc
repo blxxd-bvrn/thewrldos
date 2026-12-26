@@ -430,18 +430,14 @@ static rgn_t *RGN(HGDIOBJ h) { gdiobj_t *o = OBJ(h); return o && o->type == OBJ_
 static HGDIOBJ WINAPI CreateRectRgn(int l, int t, int r, int b) { return (HGDIOBJ)new_rgn(l, t, r, b); }
 static HGDIOBJ WINAPI CreateRectRgnIndirect(const RECT32 *r) { return CreateRectRgn(r->l, r->t, r->r, r->b); }
 static HGDIOBJ WINAPI CreateEllipticRgn(int l, int t, int r, int b) {
-    gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = true; return (HGDIOBJ)o;
+    gdiobj_t *o = new_rgn_obj(); rgn_build_ellipse(o->rgn, l, t, r, b); return (HGDIOBJ)o;
 }
 static HGDIOBJ WINAPI CreateEllipticRgnIndirect(const RECT32 *r) { return CreateEllipticRgn(r->l, r->t, r->r, r->b); }
 static HGDIOBJ WINAPI CreateRoundRectRgn(int l, int t, int r, int b, int w, int h) {
-    (void)w; (void)h; gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = true; return (HGDIOBJ)o;
+    gdiobj_t *o = new_rgn_obj(); rgn_build_round_rect(o->rgn, l, t, r, b, w, h); return (HGDIOBJ)o;
 }
 static HGDIOBJ WINAPI CreatePolygonRgn(const LONG *pts, int n, int mode) {
-    (void)mode;
-    if (n < 1) return CreateRectRgn(0, 0, 0, 0);
-    int l = pts[0], t = pts[1], r = pts[0], b = pts[1];
-    for (int i = 1; i < n; i++) { l = MIN(l, pts[2 * i]); r = MAX(r, pts[2 * i]); t = MIN(t, pts[2 * i + 1]); b = MAX(b, pts[2 * i + 1]); }
-    gdiobj_t *o = new_rgn(l, t, r, b); o->rgn->complex = n != 4; return (HGDIOBJ)o;
+    gdiobj_t *o = new_rgn_obj(); rgn_build_polygon(o->rgn, pts, n, mode); return (HGDIOBJ)o;
 }
 static BOOL WINAPI SetRectRgn(HGDIOBJ h, int l, int t, int r, int b) {
     rgn_t *g = RGN(h); if (!g) return 0;
