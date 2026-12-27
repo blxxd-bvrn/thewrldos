@@ -563,7 +563,11 @@ static int map_pipe_factor(uint32_t d3d) {
 static int map_pipe_blendop(uint32_t d3d) { return (d3d >= 1 && d3d <= 5) ? (int)d3d - 1 : 0; }
 static void emit_rasterizer(vcmd_t *b, uint32_t handle, const gpu3d_draw_t *d) {
     int cull = d->cull >= 1 && d->cull <= 3 ? (int)d->cull - 1 : 0;
-    uint32_t s0 = (1u << 1) | (1u << 29) | ((uint32_t)cull << 8) | (d->front_ccw ? (1u << 15) : 0);
+    /* D3D's viewport has y pointing down, GL's y points up (the colour readback
+     * flips rows back). A triangle that is clockwise in D3D's screen space is
+     * counter-clockwise in GL window space, so the GL front-face rule is the
+     * opposite of D3D's FrontCounterClockwise flag. */
+    uint32_t s0 = (1u << 1) | (1u << 29) | ((uint32_t)cull << 8) | (d->front_ccw ? 0 : (1u << 15));
     cmd_hdr(b, VIRGL_CCMD_CREATE_OBJECT, VIRGL_OBJ_RASTERIZER, 9);
     cmd_dw(b, handle); cmd_dw(b, s0); cmd_f(b, 1.0f); cmd_dw(b, 0); cmd_dw(b, 0);
     cmd_f(b, 1.0f); cmd_f(b, 0.0f); cmd_f(b, 0.0f); cmd_f(b, 0.0f);

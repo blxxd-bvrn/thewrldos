@@ -78,8 +78,14 @@ static bool vg_cmd(const void *req, uint32_t req_len, void *resp, uint32_t resp_
     void *bufs[2] = { G.req, resp };
     uint32_t lens[2] = { req_len, resp_len };
     bool wr_[2] = { false, true };
-    if (!virtio_vq_run(&G.v, 2, bufs, lens, wr_)) return false;
-    uint32_t t = ((vg_hdr_t *)resp)->type;
+    /* The control queue and its request/response buffers are shared by the
+     * display task and the 3D backend. Keep a whole transaction atomic so a
+     * concurrent scanout transfer cannot overwrite the in-flight request. */
+    task_preempt_disable();
+    bool ok = virtio_vq_run(&G.v, 2, bufs, lens, wr_);
+    uint32_t t = ok ? ((vg_hdr_t *)resp)->type : 0;
+    task_preempt_enable();
+    if (!ok) return false;
     if (rtype) *rtype = t;
     return t != 0;
 }
@@ -221,8 +227,10 @@ void virtgpu_cpu_fallback(void) { G.ready = false; }
 
 /* ---------------- virgl 3D control commands ---------------- */
 uint32_t virtgpu_alloc_resource_id(void) {
+    task_preempt_disable();
     uint32_t id = ++G.next_resource;
     if (!id) id = ++G.next_resource;
+    task_preempt_enable();
     return id;
 }
 bool virtgpu_virgl_available(void) {
@@ -277,8 +285,11 @@ bool virtgpu_submit_3d(const void *buf, uint32_t len) {
     void *bufs[3] = { G.req, (void *)buf, G.resp };
     uint32_t lens[3] = { 32, len, 4096 };
     bool wr_[3] = { false, false, true };
-    if (!virtio_vq_run(&G.v, 3, bufs, lens, wr_)) return false;
-    uint32_t t = ((vg_hdr_t *)G.resp)->type;
+    task_preempt_disable();
+    bool ok = virtio_vq_run(&G.v, 3, bufs, lens, wr_);
+    uint32_t t = ok ? ((vg_hdr_t *)G.resp)->type : 0;
+    task_preempt_enable();
+    if (!ok) return false;
     if (t != RESP_OK_NODATA) {
         klog("virtio-gpu: SUBMIT_3D rejected (response %08x)", t);
         return false;

@@ -199,21 +199,33 @@ fail-closed outcome, not a pass.
 ## Paravirtual virgl / VirtIO GPU 3D validation status
 
 `gpu3d_virgl.c` is host-tested through a mocked virtio-gpu transport
-(`build64/virgltest`, included in `make check-shaders`). This proves SM3 to
-TGSI translation (flow control, comparisons, `TEX`/`TXL`), sampler-state
-encoding, command construction, row transposition and fail-closed cleanup
-against mocks, not host GPU execution. End-to-end virgl pixels require
-QEMU/another host with `VIRTIO_GPU_F_VIRGL` and a working virglrenderer GL
-context. In this environment QEMU's `virtio-vga-gl` with
-`-display egl-headless,gl=on`, `gtk,gl=on` and `sdl,gl=on` aborts with access
-violations, so the following remain outstanding:
+(`build64/virgltest`, included in `make check-shaders`). In addition, real
+host virglrenderer validation was completed on 2026-12-27 using QEMU 11.1.4
+`-device virtio-vga-gl -display egl-headless,gl=on` and Mesa3D 26.3.3 x64 EGL
+DLLs on the host `PATH`:
 
-- shader compilation and pixel results on a real virglrenderer host;
-- wrap/mirror/clamp/border sampler rendering, including RGBA border colours and
-  `TEX`/`TXL` sampling;
-- colour/depth readback orientation and precision against a real GL host;
-- performance and broader state coverage (mipmaps, cube/3D textures).
+- `GALLIUM_DRIVER=d3d12`, `GL_RENDERER` `D3D12 (NVIDIA GeForce RTX 4060 Ti)`:
+  real host GPU rendering through Mesa D3D12 and virglrenderer;
+- `GALLIUM_DRIVER=llvmpipe`: Mesa llvmpipe software host GL.
 
-Emulated or mocked results must not be reported as physical GPU validation.
+Results on both hosts:
+- `gpuverify.exe` (committed SM4/SM5 textured/lit/depth-tested cube verifier):
+  36 checks passed; 8 GPU draws, 0 CPU draws; 0/19200 bad pixels; worst
+  `mean_x1000` 21 (d3d12) / 6 (llvmpipe).
+- Full-screen D3D10 sampler/depth harness: point and linear filters with
+  wrap/mirror/clamp/border address modes, RGBA border colour
+  `(1.0, 0.25, 0.5, 0.75)` including alpha, `TEX` and `TXL`, and D32_FLOAT
+  depth readback. Point and TXL were bit-exact; linear differed by at most
+  1 LSB due to filtering rounding; depth readback matched exactly (centre
+  `0.503906`, error 0) and colour readback matched with non-trivial alpha.
+
+This run found and fixed the GL front-face winding inversion (D3D y-down
+viewports versus GL y-up window coordinates) and serialized shared virtio-gpu
+control-queue transactions against concurrent display transfers.
+
+Still outstanding for virgl: mipmaps, cube/3D textures, scissored/sub-viewport
+GPU draws, performance, and broader state coverage. These paravirtual results
+are real host GL/virglrenderer execution, not validation of a physical guest
+GPU driver; physical Intel/AMD/NVIDIA validation remains outstanding.
 VMware SVGA3D validation (README) used VMware Workstation's host renderer, not
 a physical guest GPU driver.

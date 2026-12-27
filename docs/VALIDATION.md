@@ -55,11 +55,44 @@ modes and transport failures. `build64/d3d10test` also checks arbitrary
 sampler border colours through the D3D10 GPU draw path and its CPU fallback.
 These are host/mock results only.
 
-QEMU `virtio-vga-gl` requires a GL display backend (`-display egl-headless,gl=on`,
-`gtk,gl=on` or `sdl,gl=on`); in the current Windows test kit all three abort
-with access violations, so virgl host-GPU pixel execution has not been
-validated under QEMU. Physical Intel/AMD/NVIDIA validation remains outstanding
-as described in [PHYSICAL_GPU_VALIDATION.md](PHYSICAL_GPU_VALIDATION.md).
+QEMU `virtio-vga-gl` needs a working EGL/GL implementation on the host. The
+Windows test kit's QEMU 11.1.4 aborts its GL display backends unless EGL/GLES
+DLLs are available; with Mesa3D 26.3.3 x64 (`libEGL.dll`/`libGLESv2.dll` from
+mesa-dist-win) on `PATH`, `-device virtio-vga-gl -display egl-headless,gl=on`
+runs virglrenderer successfully. Real end-to-end validation was run on
+2026-12-27 with two Mesa EGL host implementations:
+
+- `GALLIUM_DRIVER=d3d12` — `GL_RENDERER` `D3D12 (NVIDIA GeForce RTX 4060 Ti)`,
+  i.e. real host GPU execution through Mesa's D3D12 backend;
+- `GALLIUM_DRIVER=llvmpipe` — Mesa llvmpipe software GL.
+
+Both booted `wrldos64.iso` with `virtio-gpu: modern transport ... virgl
+advertised`, `gpu: VirtIO GPU virgl 3D context ready (host virglrenderer)`,
+and `w32: d3d10: GPU draw path active (VirtIO GPU virgl 3D), fenced readback`.
+
+- `C:\Samples\gpuverify.exe` (the committed SM4/SM5 cube verifier): **36 checks
+  passed** on both hosts; 8 GPU draws with 0 CPU draws; `bad_pixels=0/19200`
+  for every pose. Worst `mean_x1000` was 21 on d3d12 and 6 on llvmpipe (the
+  verifier allows 2000; bad-pixel threshold is channel diff > 24).
+- A temporary full-screen D3D10 sampler/depth harness through the same GPU
+  path exercised point and linear filtering with wrap/mirror/clamp/border
+  address modes, RGBA border colour `(1.0, 0.25, 0.5, 0.75)`, `TEX` and `TXL`,
+  and D32_FLOAT depth readback. Point and TXL matched the CPU reference
+  exactly (max channel diff 0); linear filtering matched within 1 LSB (rounding)
+  with zero pixels over threshold; depth readback matched exactly (centre
+  `0.503906` on both, max error 0) and centre colour `43f5badb` matched with
+  non-trivial texture alpha.
+
+This real-hardware pass exposed and fixed two bugs: the rasterizer's front-face
+winding rule was inverted for GL (D3D's y-down screen space versus GL's y-up
+window space), causing back faces to render, and virtio-gpu control-queue
+transactions were not serialized against concurrent scanout transfers.
+
+Still outstanding for virgl: mipmaps, cube/3D textures, scissored/sub-viewport
+GPU draws, and performance/broader state coverage. Physical Intel/AMD/NVIDIA
+guest GPU validation remains outstanding as described in
+[PHYSICAL_GPU_VALIDATION.md](PHYSICAL_GPU_VALIDATION.md). Paravirtual virgl
+host-GPU results are not physical guest GPU driver validation.
 
 ## QEMU validation runner
 

@@ -2089,9 +2089,15 @@ device manager's job is to say what the computer has and which driver runs it.
         address modes or failed commands fall back per draw to the CPU without modifying
         caller buffers. Host-side mock tests (`build64/virgltest`, part of
         `make check-shaders`) validate the generated TGSI, sampler-state encoding, full
-        command stream and fail-closed cleanup; end-to-end pixels still require a working
-        host virglrenderer and have not been validated here (QEMU `virtio-vga-gl` with the
-        GL display backends listed in [Validation](docs/VALIDATION.md) aborts on this host).
+        command stream and fail-closed cleanup. End-to-end pixels were validated on a real
+        host virglrenderer with QEMU `virtio-vga-gl` + `egl-headless,gl=on` and Mesa3D
+        EGL (`GALLIUM_DRIVER=d3d12` on an NVIDIA RTX 4060 Ti and `llvmpipe`): the SM4/SM5
+        cube verifier passed all 36 checks on both (8 GPU draws, 0 CPU draws, 0 bad pixels),
+        and a sampler/depth harness validated point/linear filtering, wrap/mirror/clamp/
+        border (including RGBA border colours), `TEX`/`TXL` and D32_FLOAT depth readback
+        (bit-exact point/TXL/depth, linear within 1 LSB). See
+        [Validation](docs/VALIDATION.md) for the setup and remaining coverage limits
+        (mipmaps, cube/3D textures, scissored/sub-viewport draws, performance).
       - **D3D10/D3D11 GPU borders:** the D3D10/D3D11 GPU draw paths forward sampler
         wrap/mirror/clamp/border modes and arbitrary float border colours packed to clamped
         8-bit ARGB for GPU backends; a backend that cannot represent the requested colour

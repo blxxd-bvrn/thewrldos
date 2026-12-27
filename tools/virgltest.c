@@ -48,7 +48,7 @@ void klog(const char *fmt, ...) {
 
 /* ---------------- mocked virtio-gpu transport ---------------- */
 #define MAX_RES 512
-enum { OBJ_BLEND = 1, OBJ_SHADER = 4, OBJ_SAMPLER_STATE = 7 };
+enum { OBJ_BLEND = 1, OBJ_RASTERIZER = 2, OBJ_SHADER = 4, OBJ_SAMPLER_STATE = 7 };
 enum { CCMD_CREATE_OBJECT = 1, CCMD_DESTROY_OBJECT = 3, CCMD_DRAW_VBO = 8 };
 
 typedef struct {
@@ -68,6 +68,8 @@ static uint32_t m_cmd[32768], m_cmd_words;
 static uint32_t m_cleanup[8192], m_cleanup_words;
 static int m_samp_count;
 static uint32_t m_samp_handle, m_samp_s0, m_samp_border[4];
+static int m_rast_count;
+static uint32_t m_rast_s0;
 static char m_vs_tgsi[16384], m_ps_tgsi[16384];
 static bool m_has_draw;
 static uint32_t m_draw_indices, m_draw_prim;
@@ -86,6 +88,7 @@ static void mock_reset(void) {
     m_cmd_words = m_cleanup_words = 0;
     m_samp_count = 0; m_samp_handle = 0; m_samp_s0 = 0;
     memset(m_samp_border, 0, sizeof m_samp_border);
+    m_rast_count = 0; m_rast_s0 = 0;
     m_vs_tgsi[0] = m_ps_tgsi[0] = 0;
     m_has_draw = false; m_draw_indices = m_draw_prim = 0;
     m_create_cmds = m_destroy_cmds = 0;
@@ -125,6 +128,9 @@ static void parse_main_cmds(void) {
                     for (int k = 0; k < 4; k++) m_samp_border[k] = d[5 + k];
                 }
                 m_samp_count++;
+            } else if (obj == OBJ_RASTERIZER && len == 9) {
+                if (m_rast_count == 0) m_rast_s0 = d[1];
+                m_rast_count++;
             }
         } else if (cmd == CCMD_DRAW_VBO && len >= 3) {
             m_has_draw = true;
@@ -631,6 +637,10 @@ static void encoder_tests(void) {
           strstr(m_ps_tgsi, "IF TEMP[1].xxxx\n") != NULL &&
           strstr(m_ps_tgsi, "ELSE\n") != NULL && strstr(m_ps_tgsi, "ENDIF\n") != NULL);
     check("virgl sampler state in command stream", m_samp_count == 1 && m_samp_handle != 0);
+    /* D3D's y-down viewport is reflected by the GL viewport/readback, so the
+     * clockwise D3D front face (FrontCounterClockwise=0) is CCW in GL. */
+    check("virgl rasterizer inverts D3D front-face winding",
+          m_rast_count == 1 && ((m_rast_s0 >> 8) & 3u) == 0u && (m_rast_s0 & (1u << 15)) != 0);
     uint32_t expect_s0 = 0u | (3u << 3) | (0u << 6) | (1u << 9) | (2u << 11) | (1u << 13);
     check("virgl sampler wrap/filter bits", m_samp_s0 == expect_s0);
     check("virgl sampler border colour floats",
@@ -652,6 +662,15 @@ static void encoder_tests(void) {
         if (color_word(y, x) != want) read_ok = false;
     }
     check("virgl colour readback transposes rows back", read_ok);
+
+    /* D3D front-counter-clockwise + back-face culling maps to the opposite GL
+     * front-face rule while keeping the cull-face selection. */
+    mock_reset();
+    init_draw(&d, &vs, &ps, true, false);
+    d.front_ccw = true; d.cull = 3;
+    ok = gpu3d_virgl_backend.draw(&d);
+    check("virgl rasterizer keeps CCW and culls back faces",
+          ok && m_rast_count == 1 && ((m_rast_s0 >> 8) & 3u) == 2u && (m_rast_s0 & (1u << 15)) == 0);
 
     /* Strip topology + depth resources and depth readback. */
     mock_reset();
