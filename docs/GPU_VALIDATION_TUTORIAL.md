@@ -328,9 +328,10 @@ same submenu in their Limine boot menu. No command-line editing is needed:
 
 `gpuval` entries automatically save the full kernel log to
 `C:\tmp\gpuval-report.log` and open it in Notepad after logon, so you do not
-need to type `dmesg`. Read-only entries are safe to try first; the experimental
-entries may fail closed and keep CPU/Basic Display active. Keep the serial log or
-a photo of Notepad as evidence.
+need to type `dmesg`. In Notepad press **Ctrl+F** to open Find and **F3** to
+find the next match (for example search for `gsp-hw:` or `GPUVERIFY`). Read-only
+entries are safe to try first; the experimental entries may fail closed and keep
+CPU/Basic Display active. Keep the serial log or a photo of Notepad as evidence.
 
 ### Custom boot options (if needed)
 

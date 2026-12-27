@@ -97,6 +97,7 @@ typedef struct {
     int top, left;          /* first visible line, horizontal scroll px */
     bool wrap, modified, dragging;
     char path[256];
+    char find[128];         /* last Find text (Ctrl+F / F3) */
     int *lines; int nlines, lcap;   /* visual line starts */
     window_t *win;
     bool closing;
@@ -144,6 +145,39 @@ static void ensure_visible(np_t *n) {
         if (x > n->left + n->win->surf->w - 40) n->left = x - n->win->surf->w + 80;
     } else n->left = 0;
 }
+static void np_find_next(np_t *n) {
+    int fl = (int)strlen(n->find);
+    if (fl <= 0 || !n->win || !wm_alive(n->win)) return;
+    if (fl > n->len) { msgbox("Notepad", "Cannot find the text.", MBI_INFO, MBX_OK, NULL, NULL); return; }
+    int start = CLAMP(n->cur, 0, n->len);
+    int hit = -1;
+    for (int i = start; i + fl <= n->len; i++) {
+        if (!strncasecmp(n->buf + i, n->find, fl)) { hit = i; break; }
+    }
+    if (hit < 0) {
+        for (int i = 0; i < start && i + fl <= n->len; i++) {
+            if (!strncasecmp(n->buf + i, n->find, fl)) { hit = i; break; }
+        }
+    }
+    if (hit < 0) {
+        char m[220];
+        snprintf(m, sizeof m, "Cannot find \"%s\".", n->find);
+        msgbox("Notepad", m, MBI_INFO, MBX_OK, NULL, NULL);
+        return;
+    }
+    n->anchor = hit;
+    n->cur = hit + fl;
+    n->dragging = false;
+    ensure_visible(n);
+    n->win->dirty = true;
+}
+static void np_find_cb(void *ctx, const char *text) {
+    window_t *w = ctx;
+    if (!wm_alive(w)) return;
+    np_t *n = w->data;
+    strlcpy(n->find, text ? text : "", sizeof n->find);
+    if (n->find[0]) np_find_next(n);
+}
 static bool np_load(np_t *n, const char *path) {
     vnode_t *v = vfs_resolve(path, NULL);
     if (!v || v->dir) return false;
@@ -182,7 +216,7 @@ static bool np_close(window_t *w) {
     msgbox("Notepad", m, MBI_WARNING, MBX_YESNOCANCEL, close_ask_cb, w);
     return false;
 }
-enum { NP_NEW = 1, NP_OPEN, NP_SAVE, NP_SAVEAS, NP_EXIT, NP_CUT, NP_COPY, NP_PASTE, NP_DEL, NP_ALL, NP_TIME, NP_WRAP, NP_ABOUT, NP_RUN };
+enum { NP_NEW = 1, NP_OPEN, NP_SAVE, NP_SAVEAS, NP_EXIT, NP_CUT, NP_COPY, NP_PASTE, NP_DEL, NP_ALL, NP_TIME, NP_WRAP, NP_ABOUT, NP_RUN, NP_FIND, NP_FINDNEXT };
 static void np_cmd(window_t *w, int id) {
     np_t *n = w->data;
     int a, b; sel_range(n, &a, &b);
@@ -196,6 +230,8 @@ static void np_cmd(window_t *w, int id) {
     case NP_PASTE: if (clip_text()) insert(n, clip_text(), strlen(clip_text())); break;
     case NP_DEL: if (b > a) del_sel(n); else if (n->cur < n->len) del_range(n, n->cur, n->cur + 1); break;
     case NP_ALL: n->anchor = 0; n->cur = n->len; break;
+    case NP_FIND: input_box("Find", "Find what:", n->find, np_find_cb, w); break;
+    case NP_FINDNEXT: if (n->find[0]) np_find_next(n); else input_box("Find", "Find what:", "", np_find_cb, w); break;
     case NP_TIME: { rtc_time_t t; rtc_now(&t); char s[40]; snprintf(s, sizeof s, "%d:%02d %s %d/%d/%d", t.hour % 12 ? t.hour % 12 : 12, t.minute, t.hour >= 12 ? "PM" : "AM", t.month, t.day, t.year); insert(n, s, strlen(s)); break; }
     case NP_WRAP: n->wrap = !n->wrap; w->menus[2].items[0].flags = n->wrap ? MI_CHECKED : 0; break;
     case NP_ABOUT: about_open(); break;
@@ -213,6 +249,7 @@ static void np_key(window_t *w, key_event_t *e) {
         switch (tolower(e->key)) {
         case 's': np_cmd(w, NP_SAVE); return; case 'o': np_cmd(w, NP_OPEN); return; case 'n': np_cmd(w, NP_NEW); return;
         case 'x': np_cmd(w, NP_CUT); return; case 'c': np_cmd(w, NP_COPY); return; case 'v': np_cmd(w, NP_PASTE); return; case 'a': np_cmd(w, NP_ALL); return;
+        case 'f': np_cmd(w, NP_FIND); return;
         }
     }
     np_layout(n);
@@ -230,6 +267,7 @@ static void np_key(window_t *w, key_event_t *e) {
     case KEY_PGUP: { int t = MAX(0, l - vis); n->cur = MIN(n->lines[t] + col, line_end(n, t)); break; }
     case KEY_PGDN: { int t = MIN(n->nlines - 1, l + vis); n->cur = MIN(n->lines[t] + col, line_end(n, t)); break; }
     case KEY_F5: np_cmd(w, NP_TIME); return;
+    case KEY_F3: np_cmd(w, NP_FINDNEXT); return;
     default: move = false;
     }
     if (move) {
@@ -300,7 +338,7 @@ static void np_blink(window_t *w) { if (wm_active == w) w->dirty = true; }
 static void np_destroy(window_t *w) { np_t *n = w->data; kfree(n->buf); kfree(n->lines); kfree(n); }
 static const menu_t np_menus[] = {
     { "File", { { "New\tCtrl+N", NP_NEW, 0 }, { "Open...\tCtrl+O", NP_OPEN, 0 }, { "Save\tCtrl+S", NP_SAVE, 0 }, { "Save As...", NP_SAVEAS, 0 }, { "-", 0, 0 }, { "Run this file", NP_RUN, 0 }, { "-", 0, 0 }, { "Exit", NP_EXIT, 0 }, { NULL } } },
-    { "Edit", { { "Cut\tCtrl+X", NP_CUT, 0 }, { "Copy\tCtrl+C", NP_COPY, 0 }, { "Paste\tCtrl+V", NP_PASTE, 0 }, { "Delete\tDel", NP_DEL, 0 }, { "-", 0, 0 }, { "Select All\tCtrl+A", NP_ALL, 0 }, { "Time/Date\tF5", NP_TIME, 0 }, { NULL } } },
+    { "Edit", { { "Cut\tCtrl+X", NP_CUT, 0 }, { "Copy\tCtrl+C", NP_COPY, 0 }, { "Paste\tCtrl+V", NP_PASTE, 0 }, { "Delete\tDel", NP_DEL, 0 }, { "-", 0, 0 }, { "Find...\tCtrl+F", NP_FIND, 0 }, { "Find Next\tF3", NP_FINDNEXT, 0 }, { "-", 0, 0 }, { "Select All\tCtrl+A", NP_ALL, 0 }, { "Time/Date\tF5", NP_TIME, 0 }, { NULL } } },
     { "Format", { { "Word Wrap", NP_WRAP, 0 }, { NULL } } },
     { "Help", { { "About Notepad", NP_ABOUT, 0 }, { NULL } } },
 };
