@@ -1141,7 +1141,10 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       without writing config space or MMIO and without claiming a driver, modeset or 3D path.
       `make check-intel` runs its matcher/summary tests. See
       [Validation](docs/VALIDATION.md) for the host/QEMU validation runner and the
-      `gpuval` boot-time read-only GPU report.
+      `gpuval` boot-time read-only GPU report, and
+      [GPU Validation Tutorial](docs/GPU_VALIDATION_TUTORIAL.md) for a step-by-step
+      walkthrough (host tests, real virgl via `tools/validate_virgl.py`, VMware
+      SVGA3D and physical-machine boot options).
     - **NVIDIA Nouveau-style probe, pre-GSP Pascal foundation and GSP firmware**
       (`nouveau`, `src/kernel/nouveau.c`, `nouveau_mem.c`, `nouveau_cmd.c`,
       `gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`, `src/include/gsp.h`):

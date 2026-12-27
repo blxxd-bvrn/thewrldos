@@ -14,6 +14,10 @@ the `intelgpu=validate` boot option has proven the Intel Gen9 driver on physical
 hardware. QEMU cannot emulate an Intel Gen9 GPU; it only uses the firmware
 framebuffer / WRLD Basic Display path.
 
+For a step-by-step walkthrough of all validation levels, including the
+`tools/validate_virgl.py` real-host-GL runner and physical-machine boot options,
+see [GPU_VALIDATION_TUTORIAL.md](GPU_VALIDATION_TUTORIAL.md).
+
 ## Host tests
 
 Host tests compile kernel and userland sources against the host compiler with
@@ -69,6 +73,8 @@ runs virglrenderer successfully. Real end-to-end validation was run on
 Both booted `wrldos64.iso` with `virtio-gpu: modern transport ... virgl
 advertised`, `gpu: VirtIO GPU virgl 3D context ready (host virglrenderer)`,
 and `w32: d3d10: GPU draw path active (VirtIO GPU virgl 3D), fenced readback`.
+`tools/validate_virgl.py` automates this run and writes a Markdown report plus
+the serial/QEMU logs; see [GPU_VALIDATION_TUTORIAL.md](GPU_VALIDATION_TUTORIAL.md).
 
 - `C:\Samples\gpuverify.exe` (the committed SM4/SM5 cube verifier): **36 checks
   passed** on both hosts; 8 GPU draws with 0 CPU draws; `bad_pixels=0/19200`
