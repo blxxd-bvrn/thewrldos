@@ -285,6 +285,10 @@ static BOOL spi_common(UINT a, UINT b, void *p, UINT f, bool wide) {
         if (send) ux_broadcast_msg(0x001A, 0x003B, 0);
         return 1;
     }
+    case 0x001F:                                        /* SPI_GETICONTITLELOGFONT */
+        if (!p) return 0;
+        ux_logfont(p, wide, FONT_UI, 400);
+        return 1;
     case 0x0029: if (!p) return 0; if (*(UINT *)p < (wide ? 504u : 344u)) return 0; ux_fill_nonclient(p, wide); return 1;   /* GETNONCLIENTMETRICS */
     case 0x002D: if (!p) return 0; if (*(UINT *)p < (wide ? 108u : 76u)) return 0; ux_fill_iconmetrics(p, wide); return 1; /* GETICONMETRICS */
     case 0x002B: {                                      /* GETMINIMIZEDMETRICS */

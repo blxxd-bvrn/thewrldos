@@ -467,12 +467,12 @@ static void ux_draw_bg(ux_theme_t *t, dc_t *d, int part, int state, const RECT32
     if (!strcmp(t->cls, "BUTTON")) {
         if (part == 3) {                                     /* checkbox */
             bool checked = state >= 5 && state <= 12;
-            fill_rect(s, r.x, r.y, r.w, r.h, T.face);
-            draw_check(s, r.x, r.y + (r.h - 13) / 2, checked, state == 2 || state == 6);
-            if (state >= 9 && state <= 12) fill_rect(s, r.x + 3, r.y + r.h / 2 - 1, 7, 2, T.text);
+            int x = r.x + (r.w - 13) / 2, y = r.y + (r.h - 13) / 2;
+            draw_check(s, x, y, checked, state == 2 || state == 6);
+            if (state >= 9 && state <= 12) fill_rect(s, x + 3, y + 6, 7, 2, T.text);
         } else if (part == 2) {                              /* radio */
-            fill_rect(s, r.x, r.y, r.w, r.h, T.face);
-            draw_radio(s, r.x, r.y + (r.h - 13) / 2, state >= 5 && state <= 8, state == 2 || state == 6);
+            int x = r.x + (r.w - 13) / 2, y = r.y + (r.h - 13) / 2;
+            draw_radio(s, x, y, state >= 5 && state <= 8, state == 2 || state == 6);
         } else if (part == 4) {
             draw_group(s, r, "");
         } else {

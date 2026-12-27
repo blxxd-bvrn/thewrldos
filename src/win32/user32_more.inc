@@ -109,6 +109,38 @@ static void dib_in(gdiobj_t *o) {
         for (int x = 0; x < d->w; x++) t[x] = dib_px(row, x, d->bpp, d->pal, d->masks);
     }
 }
+static bool dib_argb32(const dib_t *d) { return d && d->bpp == 32 && d->masks[0] == 0xFF0000 && d->masks[2] == 0xFF; }
+/* GDI+ keeps the alpha channel of a 32-bit DIB section: the DIB stores premultiplied ARGB
+ * (what UpdateLayeredWindow expects) and the canvas holds straight ARGB. */
+static void dib_in_gp(gdiobj_t *o) {
+    dib_t *d = o->dib; canvas_t *c = o->bmp;
+    if (!dib_argb32(d)) { dib_in(o); return; }
+    for (int y = 0; y < d->h; y++) {
+        const uint32_t *s = (const uint32_t *)(d->bits + (size_t)(d->bottomup ? d->h - 1 - y : y) * d->stride);
+        uint32_t *t = c->px + (size_t)y * c->stride;
+        for (int x = 0; x < d->w; x++) {
+            uint32_t v = s[x]; int a = (int)(v >> 24);
+            if (!a) { t[x] = 0; continue; }
+            int r = (int)((v >> 16) & 255), g = (int)((v >> 8) & 255), b = (int)(v & 255);
+            if (a != 255) { r = MIN(255, (r * 255 + a / 2) / a); g = MIN(255, (g * 255 + a / 2) / a); b = MIN(255, (b * 255 + a / 2) / a); }
+            t[x] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+        }
+    }
+}
+static void dib_out_gp(gdiobj_t *o) {
+    dib_t *d = o->dib; canvas_t *c = o->bmp;
+    if (!dib_argb32(d)) { dib_out(o); return; }
+    for (int y = 0; y < d->h; y++) {
+        uint32_t *row = (uint32_t *)(d->bits + (size_t)(d->bottomup ? d->h - 1 - y : y) * d->stride);
+        const uint32_t *s = c->px + (size_t)y * c->stride;
+        for (int x = 0; x < d->w; x++) {
+            uint32_t p = s[x]; int a = (int)(p >> 24);
+            if (!a) { row[x] = 0; continue; }
+            int r = (int)((p >> 16) & 255) * a / 255, g = (int)((p >> 8) & 255) * a / 255, b = (int)(p & 255) * a / 255;
+            row[x] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+        }
+    }
+}
 static int nearest_pal(const dib_t *d, uint32_t px) {
     int best = 0, bd = 1 << 30;
     for (int i = 0; i < d->npal; i++) { int dr = (int)((px >> 16) & 255) - (int)((d->pal[i] >> 16) & 255), dg = (int)((px >> 8) & 255) - (int)((d->pal[i] >> 8) & 255), db = (int)(px & 255) - (int)(d->pal[i] & 255); int e = dr * dr + dg * dg + db * db; if (e < bd) { bd = e; best = i; if (!e) break; } }
@@ -257,7 +289,19 @@ static HGDIOBJ bitmap_from_packed(const uint8_t *d, uint32_t n) {
     return (HGDIOBJ)o;
 }
 static HGDIOBJ load_bitmap(HINSTANCE inst, uintptr_t name, bool wide) {
-    if (!inst && name < 0x10000) { gdiobj_t *o = (gdiobj_t *)CreateCompatibleBitmap(0, 16, 16); gfx_clear(o->bmp, T.face); return (HGDIOBJ)o; }   /* OBM_* */
+    if (!inst && name < 0x10000) {                       /* OBM_* stock bitmaps */
+        if (name == 32759) {                              /* OBM_CHECKBOXES: 4 columns x 3 rows of 13x13 */
+            gdiobj_t *o = (gdiobj_t *)CreateCompatibleBitmap(0, 52, 39);
+            if (!o) return 0;
+            gfx_clear(o->bmp, T.face);
+            for (int row = 0; row < 3; row++) for (int col = 0; col < 4; col++) {
+                draw_check(o->bmp, col * 13, row * 13, row == 1, col == 1);
+                if (row == 2) fill_rect(o->bmp, col * 13 + 3, row * 13 + 6, 7, 2, T.text);
+            }
+            return (HGDIOBJ)o;
+        }
+        gdiobj_t *o = (gdiobj_t *)CreateCompatibleBitmap(0, 16, 16); gfx_clear(o->bmp, T.face); return (HGDIOBJ)o;
+    }
     uintptr_t r = w32_find_resource_in(P, inst, 2, name, wide, 0);
     uint32_t sz = 0; const uint8_t *d = r ? w32_resource_data(P, r, &sz) : NULL;
     if (!d) { P->last_error = 1814; klog("w32: LoadBitmap(%p, %p): no such bitmap resource", (void *)inst, (void *)name); return 0; }
@@ -1054,10 +1098,16 @@ static BOOL WINAPI DrawFrameControl(HDC h, RECT32 *r, UINT type, UINT st) {
     }
     if (type == 4) {
         int kind = st & 0x1F;
-        if (kind == 0 || kind == 0x10) { fill_rect(d->surf, x, y, w, ht, T.face); bevel_deep(d->surf, x, y, w, ht, !pushed); }    /* DFCS_BUTTONPUSH */
-        else if (kind == 4) { int s = MIN(w, ht); fill_round_rect(d->surf, x, y, s, s, s / 2, WHITE); draw_round_rect(d->surf, x, y, s, s, s / 2, T.frame_out); if (checked) fill_round_rect(d->surf, x + s / 3, y + s / 3, s / 3 + 1, s / 3 + 1, s / 6, ink); }
-        else { int s = MIN(w, ht); fill_rect(d->surf, x, y, s, s, WHITE); draw_rect(d->surf, x, y, s, s, T.frame_out);
-            if (checked) for (int i = 0; i < 3; i++) { draw_line(d->surf, x + 3, y + s / 2 - 1 + i, x + s / 2 - 1, y + s - 4 + i, ink); draw_line(d->surf, x + s / 2 - 1, y + s - 4 + i, x + s - 4, y + 3 + i, ink); } }
+        if (kind == 0x10) { fill_rect(d->surf, x, y, w, ht, T.face); bevel_deep(d->surf, x, y, w, ht, !pushed); }    /* DFCS_BUTTONPUSH */
+        else if (kind == 4) {                                 /* DFCS_BUTTONRADIO */
+            int s = MIN(w, ht), cx = x + (w - 13) / 2, cy = y + (ht - 13) / 2;
+            if (s == 13) draw_radio(d->surf, cx, cy, checked, false);
+            else { fill_round_rect(d->surf, x, y, s, s, s / 2, WHITE); draw_round_rect(d->surf, x, y, s, s, s / 2, T.frame_out); if (checked) fill_round_rect(d->surf, x + s / 3, y + s / 3, s / 3 + 1, s / 3 + 1, s / 6, ink); }
+        } else {                                              /* DFCS_BUTTONCHECK / DFCS_BUTTON3STATE */
+            int cx = x + (w - 13) / 2, cy = y + (ht - 13) / 2;
+            draw_check(d->surf, cx, cy, checked, pushed);
+            if (kind == 8 && checked) fill_rect(d->surf, cx + 3, cy + 6, 7, 2, ink);   /* three-state mixed */
+        }
     } else if (type == 3 || type == 1) {                      /* DFC_SCROLL, DFC_CAPTION */
         fill_rect(d->surf, x, y, w, ht, T.face); bevel_deep(d->surf, x, y, w, ht, !pushed);
         int k = st & 0xF, cx = x + w / 2, cy = y + ht / 2, s = MIN(w, ht) / 4;
@@ -1315,9 +1365,121 @@ static HWND WINAPI FindWindowExW(HWND parent, HWND after, const WCHAR *cls, cons
 static HWND WINAPI GetTopWindow(HWND h) { w32win_t *w = W(h); if (w) return (HWND)w->child; for (w32win_t *x = all_wins; x; x = x->all_next) if (!x->destroyed && !x->parent && x->proc == P) return (HWND)x; return 0; }
 static HWND WINAPI GetLastActivePopup(HWND h) { return h; }
 static BOOL WINAPI ShowOwnedPopups(HWND h, BOOL s) { return 1; }
-static BOOL WINAPI SetLayeredWindowAttributes(HWND h, COLORREF k, BYTE a, DWORD f) { return W(h) != NULL; }
-static BOOL WINAPI GetLayeredWindowAttributes(HWND h, COLORREF *k, BYTE *a, DWORD *f) { if (a) *a = 255; if (f) *f = 2; return 1; }
-static BOOL WINAPI UpdateLayeredWindow(HWND h, HDC d, void *p, void *s, HDC src, void *sp, COLORREF k, void *bl, DWORD f) { return 1; }
+/* Apply LWA_COLORKEY / LWA_ALPHA to the window's surface. The application paints normally
+ * through WM_PAINT/GetDC, so these rules must be re-applied after every paint rather than
+ * only once when SetLayeredWindowAttributes is called (which is usually before the first
+ * paint). Keyed pixels keep their RGB with alpha 0 so repeated/changed keys can be undone. */
+static void layered_apply(w32win_t *w) {
+    if (!w || !w->layered || !w->layered_attr) return;
+    window_t *top = w->top; if (!top || !top->surf) return;
+    canvas_t *s = top->surf;
+    bool do_key = (w->layered_flags & 1) != 0;
+    bool do_alpha = (w->layered_flags & 2) != 0;
+    uint32_t key = w->layered_key & 0xFFFFFFu;
+    int alpha = w->layered_alpha;
+    for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++) {
+        uint32_t *px = &s->px[(size_t)y * s->stride + x];
+        uint32_t rgb = *px & 0xFFFFFFu;
+        bool keyed = do_key && rgb == key;
+        int pa = keyed ? 0 : (do_alpha ? alpha : 255);
+        *px = pa ? (rgb | ((uint32_t)pa << 24)) : rgb;
+    }
+    top->dirty = true; wm_need_redraw = true;
+}
+static BOOL WINAPI SetLayeredWindowAttributes(HWND h, COLORREF k, BYTE a, DWORD f) {
+    w32win_t *w = W(h); if (!w) return 0;
+    w->layered = true; w->layered_attr = true; w->layered_flags = f;
+    if (f & 1) w->layered_key = k & 0xFFFFFFu;
+    if (f & 2) w->layered_alpha = a;
+    window_t *top = w->top;
+    if (top) {
+        if (!(top->flags & WF_SKINNED)) wm_set_skinned(top, true);
+        layered_apply(w);
+    }
+    return 1;
+}
+static BOOL WINAPI GetLayeredWindowAttributes(HWND h, COLORREF *k, BYTE *a, DWORD *f) {
+    w32win_t *w = W(h); if (!w || !w->layered) return 0;
+    if (k) *k = w->layered_key;
+    if (a) *a = (w->layered_flags & 2) ? w->layered_alpha : 255;
+    if (f) *f = w->layered_flags;
+    return 1;
+}
+/* Read one pixel from a source DC in logical coordinates, preserving the alpha channel of a
+ * 32-bit DIB section (GDI+ writes premultiplied ARGB there, which is what UpdateLayeredWindow
+ * takes). Other DC pixels are opaque. */
+static uint32_t layered_src_px(dc_t *s, int x, int y, bool *alpha_ok) {
+    if (!s || !s->surf) return 0;
+    if (s->bitmap && s->bitmap->dib && s->bitmap->dib->bpp == 32) {
+        dib_t *d = s->bitmap->dib;
+        if (x >= 0 && y >= 0 && x < d->w && y < d->h) {
+            int by = d->bottomup ? d->h - 1 - y : y;
+            uint32_t v; memcpy(&v, d->bits + (size_t)by * d->stride + (size_t)x * 4, 4);
+            *alpha_ok = true; return v;
+        }
+        return 0;
+    }
+    *alpha_ok = false;
+    if (x < 0 || y < 0) return 0;
+    return get_pixel(s->surf, s->ox + x, s->oy + y);
+}
+static BOOL WINAPI UpdateLayeredWindow(HWND h, HDC dst, void *ppos, void *psize, HDC src, void *psrc, COLORREF key, void *pblend, DWORD flags) {
+    w32win_t *w = W(h); if (!w) return 0;
+    window_t *top = w->top;
+    dc_t *sd = src ? DC(src) : NULL;
+    if (src && !sd) return 0;
+    if (sd) dc_src(sd);
+    int nw = w->w, nh = w->h;
+    if (psize) { const LONG *sz = psize; nw = sz[0]; nh = sz[1]; }
+    if (nw <= 0 || nh <= 0 || nw > 8192 || nh > 8192) return 0;
+    w->layered = true; w->layered_attr = false; w->layered_flags = flags;
+    if (top) {
+        if (!(top->flags & WF_SKINNED)) wm_set_skinned(top, true);
+        if (!(flags & 8) && (nw != w->w || nh != w->h)) {   /* ULW_EX_NORESIZE */
+            wm_resize_client(top, nw, nh);
+            w->w = nw; w->h = nh;
+        }
+        if (ppos) {
+            const LONG *pt = ppos;
+            /* the window may be a framed top-level (rare for layered windows); use client offsets */
+            if (top->flags & (WF_POPUP | WF_SKINNED)) { top->x = pt[0]; top->y = pt[1]; }
+            else { rect_t cr = wm_client_rect(top); top->x = pt[0] - (cr.x - top->x); top->y = pt[1] - (cr.y - top->y); }
+        }
+        canvas_t *s = top->surf;
+        if (s && sd) {
+            int sx = psrc ? ((const LONG *)psrc)[0] : 0, sy = psrc ? ((const LONG *)psrc)[1] : 0;
+            int sca = 255, afmt = 0;
+            if (pblend) { const uint8_t *b = pblend; sca = b[2]; afmt = b[3]; }
+            bool use_alpha = (flags & 2) && afmt == 1;       /* ULW_ALPHA with AC_SRC_ALPHA */
+            uint32_t ckey = key & 0xFFFFFFu;
+            for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++) {
+                bool alpha_ok = false;
+                uint32_t p = layered_src_px(sd, sx + x, sy + y, &alpha_ok);
+                uint32_t out;
+                if (use_alpha) {
+                    int a0 = (int)(p >> 24), a = a0;
+                    if (!a) { out = 0; }
+                    else {
+                        int r = (int)((p >> 16) & 255), g = (int)((p >> 8) & 255), b = (int)(p & 255);
+                        /* DIB alpha from GDI+ is premultiplied; a canvas DC holds straight
+                         * ARGB (GDI+ clears it to alpha 0 for transparent areas). Unpremultiply
+                         * with the original alpha before SourceConstantAlpha scales the result. */
+                        if (alpha_ok && a0 != 255) { r = MIN(255, (r * 255 + a0 / 2) / a0); g = MIN(255, (g * 255 + a0 / 2) / a0); b = MIN(255, (b * 255 + a0 / 2) / a0); }
+                        if (sca < 255) a = a * sca / 255;
+                        if ((flags & 1) && ((uint32_t)(r << 16 | g << 8 | b) & 0xFFFFFFu) == ckey) a = 0;
+                        out = a ? (((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b) : 0;
+                    }
+                } else {
+                    if ((flags & 1) && (p & 0xFFFFFFu) == ckey) out = 0;
+                    else out = p | 0xFF000000u;
+                }
+                s->px[(size_t)y * s->stride + x] = out;
+            }
+        }
+        top->dirty = true; wm_need_redraw = true;
+    }
+    return 1;
+}
 static int WINAPI SetWindowRgn(HWND h, HGDIOBJ r, BOOL redraw) {
     w32win_t *w = W(h); if (!w) return 0;
     if (r) {

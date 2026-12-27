@@ -62,6 +62,20 @@ static bool sync_call(w32win_t *w) { return w32_cur() == w->proc; }   /* running
 
 /* ---------------------------------------------------------------- list storage (list box, combo box) */
 static int item_h(int f) { return font_height(f) + 3; }
+/* owner-draw variable list boxes ask their parent (the VCL form) to measure each new
+ * item through WM_MEASUREITEM; VCL forwards it to TNewCheckListBox.MeasureItem. */
+typedef struct { UINT type, id, item, w, h; uintptr_t data; } sys_meast_t;
+static void list_measure_item(w32win_t *w, int at) {
+    if (!w || !w->parent || !(w->style & 0x30) || at < 0 || at >= w->lb_n) return;
+    int f = w->font && OBJ(w->font) ? OBJ(w->font)->font : FONT_UI;
+    sys_meast_t mis; memset(&mis, 0, sizeof mis);
+    mis.type = 2;                                           /* ODT_LISTBOX */
+    mis.id = (UINT)w->id; mis.item = (UINT)at; mis.w = (UINT)w->w;
+    mis.h = (UINT)(w->lb_heights && w->lb_heights[at] > 0 ? w->lb_heights[at] : item_h(f));
+    mis.data = w->lb_data ? w->lb_data[at] : 0;
+    send(w->parent, 0x2C, (WPARAM)w->id, (LPARAM)&mis);
+    if (W((uintptr_t)w) && at < w->lb_n && mis.h > 0) w->lb_heights[at] = (int)mis.h;
+}
 static void list_insert(w32win_t *w, int at, const char *s) {
     if (at < 0 || at > w->lb_n) at = w->lb_n;
     w->lb_items = krealloc(w->lb_items, (w->lb_n + 1) * sizeof(char *));
@@ -75,6 +89,7 @@ static void list_insert(w32win_t *w, int at, const char *s) {
     w->lb_items[at] = strdup(s ? s : ""); w->lb_data[at] = 0; w->lb_selbits[at] = 0; w->lb_heights[at] = 0;
     w->lb_n++;
     if (w->lb_sel >= at) w->lb_sel++;
+    list_measure_item(w, at);
 }
 static void list_delete(w32win_t *w, int i) {
     if (i < 0 || i >= w->lb_n) return;

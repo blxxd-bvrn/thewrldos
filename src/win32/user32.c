@@ -335,6 +335,11 @@ typedef struct w32win {
     uintptr_t theme_handle;              /* GetWindowTheme / SetWindowTheme handle */
     char theme_app[48], theme_sub[64];
     bool theme_disabled, theme_dialog_texture;
+    /* WS_EX_LAYERED: alpha/key state from UpdateLayeredWindow / SetLayeredWindowAttributes */
+    bool layered;
+    bool layered_attr;                   /* SetLayeredWindowAttributes: key/alpha applied after each paint */
+    uint32_t layered_key, layered_flags;
+    uint8_t layered_alpha;
 } w32win_t;
 /* comctl.inc */
 static int cc_class(const char *n); static const char *cc_class_name(int ctl); static void cc_created(w32win_t *w);
@@ -504,6 +509,7 @@ static HGDIOBJ WINAPI CreateBitmap(int w, int h, UINT planes, UINT bpp, const vo
 }
 static void dib_in(gdiobj_t *o);   /* user32_more.inc: a DIB section's bits to its canvas, and back */
 static void dib_out(gdiobj_t *o);
+static void layered_apply(w32win_t *w);   /* user32_more.inc: re-apply LWA_COLORKEY / LWA_ALPHA after painting */
 static void dc_begin(dc_t *d, rect_t *save) {
     if (d->bitmap && d->bitmap->dib && d->memdc) dib_in(d->bitmap);
     *save = d->surf->clip;
@@ -516,7 +522,7 @@ static void dc_end(dc_t *d, rect_t save) {
     d->surf->clip = save;
     if (d->clip_depth > 0) { int i = --d->clip_depth; d->surf->clip_rgn = d->saved_rgn[i]; d->surf->clip_rgn_n = d->saved_rgn_n[i]; }
     if (d->bitmap && d->bitmap->dib && d->memdc) dib_out(d->bitmap);
-    if (!d->memdc) wm_need_redraw = true;
+    if (!d->memdc) { if (d->win && d->win->layered) layered_apply(d->win); wm_need_redraw = true; }
 }
 static void dc_src(dc_t *s) { if (s && s->memdc && s->bitmap && s->bitmap->dib) dib_in(s->bitmap); }
 static int WINAPI SetBkMode(HDC h, int m) { dc_t *d = DC(h); if (!d) return 0; int o = d->bkmode; d->bkmode = m; return o; }
@@ -1163,6 +1169,11 @@ static HWND WINAPI CreateWindowExA(DWORD ex, const char *clsname, const char *ti
         if (wm_active == tw) wm_activate_cb(tw, true);
         gfx_clear(tw->surf, T.window_bg);
         win->top = tw; win->w = tw->surf->w; win->h = tw->surf->h;
+        if (ex & 0x80000) {                                     /* WS_EX_LAYERED: content comes from UpdateLayeredWindow */
+            win->layered = true;
+            wm_set_skinned(tw, true);
+            gfx_clear(tw->surf, 0);
+        }
         win->visible = (style & WS_VISIBLE) != 0 && ctl != CTL_TOOLTIP;
         win_invalidate_full(win, true);
         if (!menu && cls && (cls->menu_id || cls->menu_name[0])) {      /* the class's menu */
@@ -1500,6 +1511,7 @@ static LRESULT default_proc(w32win_t *w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: DestroyWindow((HWND)w); return 0;
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint((HWND)w, &ps); EndPaint((HWND)w, &ps); return 0; }
     case WM_ERASEBKGND: {
+        if (w->layered && !w->layered_attr) return 1;       /* layered pixels are owned by UpdateLayeredWindow */
         dc_t *d = DC(wp); if (!d) return 0;
         gdiobj_t *b = w->cls ? OBJ(w->cls->brush) : NULL;
         uint32_t col = b ? b->color : T.face;
@@ -1601,7 +1613,11 @@ static int WINAPI GetSystemMetrics(int i) {
     case 0: return SCREEN_W; case 1: return SCREEN_H;
     case 2: case 3: case 9: case 10: case 20: case 21: return 17;
     case 4: return T.title_h;
-    case 5: case 6: case 7: case 8: case 32: case 33: return T.border;
+    /* standard window border metrics: SM_CXBORDER/SM_CYBORDER are the single-pixel
+     * control border, not the desktop frame width (T.border); controls such as
+     * TEdit size their auto-height from SM_CYBORDER */
+    case 5: case 6: return 1;
+    case 7: case 8: case 32: case 33: return T.border;
     case 11: case 12: case 13: case 14: return 32;
     case 15: return T.menubar_h;
     case 16: return SCREEN_W; case 17: return SCREEN_H - T.taskbar_h;

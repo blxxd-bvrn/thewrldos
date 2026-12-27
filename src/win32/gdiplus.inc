@@ -218,7 +218,7 @@ static void gp_begin(gpgfx_t *g, gp_save_t *sv) {
     canvas_t *c = g->c;
     sv->c = c; sv->old_clip = c->clip; sv->old_rgn = c->clip_rgn; sv->old_n = c->clip_rgn_n; sv->dc = g->dc; sv->use_rgn = false;
     memset(&sv->rgn, 0, sizeof sv->rgn);
-    if (sv->dc && sv->dc->bitmap && sv->dc->bitmap->dib && sv->dc->memdc) dib_in(sv->dc->bitmap);
+    if (sv->dc && sv->dc->bitmap && sv->dc->bitmap->dib && sv->dc->memdc) dib_in_gp(sv->dc->bitmap);
     rect_t base = rect_intersect(R(0, 0, c->w, c->h), sv->old_clip);
     if (sv->dc) base = rect_intersect(base, sv->dc->clip);
     bool need = g->clip_set || (sv->dc && sv->dc->clip_rgn.n) || (sv->old_rgn && sv->old_n > 0);
@@ -236,8 +236,8 @@ static void gp_end(gp_save_t *sv) {
     canvas_t *c = sv->c;
     c->clip = sv->old_clip; c->clip_rgn = sv->old_rgn; c->clip_rgn_n = sv->old_n;
     if (sv->use_rgn) rgn_free_data(&sv->rgn);
-    if (sv->dc && sv->dc->bitmap && sv->dc->bitmap->dib && sv->dc->memdc) dib_out(sv->dc->bitmap);
-    if (sv->dc && !sv->dc->memdc) wm_need_redraw = true;
+    if (sv->dc && sv->dc->bitmap && sv->dc->bitmap->dib && sv->dc->memdc) dib_out_gp(sv->dc->bitmap);
+    if (sv->dc && !sv->dc->memdc) { if (sv->dc->win && sv->dc->win->layered) layered_apply(sv->dc->win); wm_need_redraw = true; }
 }
 static bool gp_clip_active(gpgfx_t *g, int x, int y) {
     gp_save_t sv; gp_begin(g, &sv);
@@ -2077,6 +2077,7 @@ static GpStatus gp_draw_image_rect_f(gpgfx_t *g, gpimage_t *i, float dx, float d
     int x0 = MAX(0, (int)gp_floorf(minx)), x1 = MIN(d->w, (int)gp_ceilf(maxx) + 1);
     int y0 = MAX(0, (int)gp_floorf(miny)), y1 = MIN(d->h, (int)gp_ceilf(maxy) + 1);
     bool nearest = g->interp == 5;
+    bool dst_alpha = g->image_target || (g->dc && g->dc->bitmap && dib_argb32(g->dc->bitmap->dib));
     if (dw < 0) { dx += dw; dw = -dw; } if (dh < 0) { dy += dh; dh = -dh; }
     for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) {
         if (!canvas_in_clip(d, xx, yy)) continue;
@@ -2090,7 +2091,7 @@ static GpStatus gp_draw_image_rect_f(gpgfx_t *g, gpimage_t *i, float dx, float d
         uint32_t p = gp_sample_pixel(s, srcx, srcy, nearest);
         p = gp_image_attr_apply(attrs, p);
         if (!(p >> 24)) continue;
-        if (g->image_target) gp_over_pixel(d, xx, yy, p);
+        if (dst_alpha) gp_over_pixel(d, xx, yy, p);
         else blend_pixel(d, xx, yy, p, (int)(p >> 24));
     }
     gp_end(&sv);

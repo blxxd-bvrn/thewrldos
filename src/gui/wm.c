@@ -499,7 +499,16 @@ static void paint_window_at(canvas_t *c, window_t *w, int x, int y) {
     for (int yy = r.y; yy < r.y + r.h; yy++) {
         const uint32_t *s = w->surf->px + (size_t)(yy - cr.y) * w->surf->stride + (r.x - cr.x);
         uint32_t *d = c->px + (size_t)yy * c->stride + r.x;
-        for (int xx = 0; xx < r.w; xx++) if (s[xx] >> 24) d[xx] = s[xx] | 0xFF000000u;
+        for (int xx = 0; xx < r.w; xx++) {
+            uint32_t sp = s[xx]; int a = (int)(sp >> 24);
+            if (a == 255) { d[xx] = sp | 0xFF000000u; continue; }
+            if (!a) continue;
+            uint32_t bg = d[xx];
+            int rr = ((int)((sp >> 16) & 255) * a + (int)((bg >> 16) & 255) * (255 - a)) / 255;
+            int gg = ((int)((sp >> 8) & 255) * a + (int)((bg >> 8) & 255) * (255 - a)) / 255;
+            int bb = ((int)(sp & 255) * a + (int)(bg & 255) * (255 - a)) / 255;
+            d[xx] = 0xFF000000u | ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | (uint32_t)bb;
+        }
     }
 }
 void wm_begin_move(window_t *w) {
