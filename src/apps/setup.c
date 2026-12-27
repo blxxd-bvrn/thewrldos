@@ -609,6 +609,7 @@ static bool do_install(int disk, int slot, int mode) {
             { "AMD GCN - 3D self-test (experimental)", "gpuval verbose amdgpu=3d" },
             { "NVIDIA - read-only validation", "gpuval verbose nouveau=validate" },
             { "NVIDIA - GSP firmware diagnostics (read-only)", "gpuval verbose nouveau=gspdiag" },
+            { "NVIDIA - GSP hardware preflight (read-only)", "gpuval verbose nouveau=gspbootpre" },
             { "NVIDIA Pascal - memory/VMM/PFIFO self-test (experimental)", "gpuval verbose nouveau=all" },
         };
         if (co > 0 && (size_t)co < sizeof cfg) {

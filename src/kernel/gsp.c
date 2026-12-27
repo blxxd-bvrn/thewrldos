@@ -563,6 +563,8 @@ gsp_err_t gsp_boot(gsp_state_t *g) {
     /* Check the required hardware-stage hooks before touching MMIO or the queues. */
     if (g->layout.frts_size && !g->ops.fwsec_frts)
         return gsp_fail(g, GSP_ERR_UNSUPPORTED_STAGE, "FWsec-FRTS stage is not implemented on this backend");
+    if (!g->ops.falcon_reset)
+        return gsp_fail(g, GSP_ERR_UNSUPPORTED_STAGE, "GSP Falcon reset/select stage is not implemented on this backend");
     if (!g->ops.sec2_booter_load)
         return gsp_fail(g, GSP_ERR_UNSUPPORTED_STAGE, "SEC2 booter load stage is not implemented on this backend");
 
@@ -572,10 +574,14 @@ gsp_err_t gsp_boot(gsp_state_t *g) {
         if (err != GSP_OK) return gsp_fail(g, err, "FWsec-FRTS boot stage failed");
     }
 
+    g->falcon_called++;
+    gsp_err_t err = g->ops.falcon_reset(g->ops.ctx, g);
+    if (err != GSP_OK) return gsp_fail(g, err, "GSP Falcon reset/select stage failed");
+
     uint8_t reg[256];
     uint32_t reg_len = gsp_registry_build(reg, sizeof reg, (int)g->fw.version_id);
     if (!reg_len) return gsp_fail(g, GSP_ERR_NOMEM, "cannot build GSP registry table");
-    gsp_err_t err = gsp_rpc_push_async(g, GSP_FN_SET_REGISTRY, reg, reg_len);
+    err = gsp_rpc_push_async(g, GSP_FN_SET_REGISTRY, reg, reg_len);
     if (err != GSP_OK) return err;
 
     g->booter_called++;
@@ -587,6 +593,11 @@ gsp_err_t gsp_boot(gsp_state_t *g) {
 
     err = wait_init_done(g);
     if (err != GSP_OK) return err;
+    if (g->ops.rm_init) {
+        g->rm_init_called++;
+        err = g->ops.rm_init(g->ops.ctx, g);
+        if (err != GSP_OK) return gsp_fail(g, err, "GSP-RM initialization RPC stage failed");
+    }
     g->booted = true;
     snprintf(g->stage, sizeof g->stage, "init_done");
     gsp_log(g, "gsp: GSP-RM reported GSP_INIT_DONE (host-side mock/core path; physical validation still required)");

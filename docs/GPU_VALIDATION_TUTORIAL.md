@@ -323,6 +323,7 @@ same submenu in their Limine boot menu. No command-line editing is needed:
 | AMD GCN - 3D self-test (experimental) | `gpuval verbose amdgpu=3d` | Opt-in VRAM/ring + GCN 3D colour/depth self-test; CPU fallback on failure |
 | NVIDIA - read-only validation | `gpuval verbose nouveau=validate` | Read-only NVIDIA BAR0/BOOT0/BOOT1 validation |
 | NVIDIA - GSP firmware diagnostics (read-only) | `gpuval verbose nouveau=gspdiag` | Read-only firmware-bundle/layout diagnostics (needs a supplied firmware bundle on Turing+) |
+| NVIDIA - GSP hardware preflight (read-only) | `gpuval verbose nouveau=gspbootpre` | Reads BOOT/Falcon/FB/VGA registers, checks WPR/FRTS layout and logs the next missing hardware stage; works with or without firmware, no MMIO writes or boot |
 | NVIDIA Pascal - memory/VMM/PFIFO self-test (experimental) | `gpuval verbose nouveau=all` | Opt-in Pascal GP10x memory/VMM/PFIFO self-test (no 3D backend) |
 
 `gpuval` entries automatically save the full kernel log to
@@ -422,8 +423,13 @@ record the `AMD 3D:` status lines and do not claim acceleration.
 | `nouveau=modeset` | Legacy pre-GSP cards only (same-mode PCRTC scanout); rejected on GSP-required cards |
 
 NVIDIA has no native 3D engine backend yet. A timed-out self-test with pinned VRAM
-is an expected fail-closed result, not a pass. See [NOUVEAU.md](NOUVEAU.md) and
-[GSP.md](GSP.md). Physical Pascal / GSP hardware validation remains outstanding.
+is an expected fail-closed result, not a pass. On Turing/Ampere/Ada, start with the
+read-only `nouveau=gspbootpre` entry (or `gpuval verbose nouveau=gspbootpre`) to
+log BOOT/Falcon/FB/VGA reads, layout checks and the next missing stage hook; add
+the signed firmware bundle and `nouveau=gspdiag` to validate it. `nouveau=gsp`
+still stops at `FWsec-FRTS` until the real hardware boot hooks are implemented.
+See [NOUVEAU.md](NOUVEAU.md) and [GSP.md](GSP.md). Physical Pascal / GSP hardware
+validation remains outstanding.
 
 ---
 

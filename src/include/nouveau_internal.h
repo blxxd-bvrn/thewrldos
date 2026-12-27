@@ -78,6 +78,7 @@ void nouveau_legacy_diagnostics(char *out, size_t cap);
 
 /* GSP firmware glue (gsp_nouveau.c); only used by the kernel build. */
 bool gsp_nouveau_run(uint16_t device, bool diag);
+bool gsp_nouveau_preflight(uint16_t device);
 const char *gsp_nouveau_status(void);
 const char *gsp_nouveau_summary(void);
 void gsp_nouveau_report(char *out, size_t cap);

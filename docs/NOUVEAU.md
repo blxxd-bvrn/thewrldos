@@ -122,8 +122,9 @@ bring-up drivers.
 | --- | --- |
 | `nouveau=off` | Decline the adapter completely. Firmware scanout, WRLD Basic Display and CPU rendering remain active. |
 | `nouveau=probe` (default) | Read-only PCI match, BAR0 map, and BOOT0/BOOT1 read. No MMIO/config writes. |
-| `nouveau=gspdiag` | Loads/validates a user-supplied GSP firmware bundle and prepares the boot layout in RAM, reporting sizes/WPR layout. No MMIO writes. |
-| `nouveau=gsp` | Prepares the same layout and enters the boot-stage runner; the current real backend stops before hardware stages because VBIOS/FWSEC and SEC2 booter hooks are not implemented, with no GPU MMIO writes. |
+| `nouveau=gspdiag` | Loads/validates a user-supplied GSP firmware bundle and prepares the boot layout in RAM, reporting sizes/WPR layout and the read-only hardware preflight. No MMIO writes. |
+| `nouveau=gspbootpre` | Read-only GSP hardware preflight (with or without a firmware bundle): reads BOOT0/BOOT1/Falcon/FB/VGA registers, checks the WPR/FRTS layout and prints the next missing stage hook. No MMIO writes, no GPU boot. |
+| `nouveau=gsp` | Prepares the layout, logs the preflight and enters the boot-stage runner; the current real backend stops before hardware stages because VBIOS/FWSEC, GSP Falcon reset and SEC2 booter hooks are not implemented, with no GPU MMIO writes. |
 | `nouveau=modeset` | **Legacy only.** Enables the conservative same-mode PCRTC scanout stage on pre-GSP cards; rejected for GSP-required cards. No arbitrary mode/clock programming or 3D. |
 | `nouveau=mem` | **Pascal GP10x only.** Opt-in VRAM discovery/allocator, reserved scanout-safe head/tail ranges and BAR0-window read/write self-test. Rejected on GSP-required/non-Pascal cards. |
 | `nouveau=vm` | Implies `mem`; builds the GP100 49-bit 2 MiB-page VMM tree in VRAM and programs BAR1's context object with timeout/rollback. |

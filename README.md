@@ -1149,15 +1149,18 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       auto-run `gpuverify`, and `gpuval` reports opened in Notepad.
     - **NVIDIA Nouveau-style probe, pre-GSP Pascal foundation and GSP firmware**
       (`nouveau`, `src/kernel/nouveau.c`, `nouveau_mem.c`, `nouveau_cmd.c`,
-      `gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`, `src/include/gsp.h`):
+      `gsp.c`, `gsp_fw.c`, `gsp_hw.c`, `gsp_nouveau.c`, `src/include/gsp.h`,
+      `src/include/gsp_hw.h`):
       identifies NVIDIA PCI display adapters and maps BAR0 to read BOOT0/BOOT1 for
       diagnostics only. It is **not a gaming, modeset or 3D driver** and does not modify
       the GPU by default. The default `nouveau=probe` is read-only; `nouveau=gspdiag`
       validates a user-supplied, NVIDIA-signed GSP firmware bundle (Turing/Ampere/Ada
       `gsp`, `bootloader`, `booter_load`, `booter_unload` files) and prepares the WPR/
-      radix3/LIBOS/shared-queue layout in RAM with no MMIO writes; `nouveau=gsp` runs
-      the same preparation and stops cleanly before hardware boot stages that still
-      need VBIOS/FWSEC and the SEC2 booter. On pre-GSP Pascal GP10x cards,
+      radix3/LIBOS/shared-queue layout in RAM with no MMIO writes; `nouveau=gspbootpre`
+      adds a read-only board preflight (BOOT/Falcon/FB/VGA reads, WPR/FRTS layout and
+      missing stage-hook report); `nouveau=gsp` runs the same preparation and stops
+      cleanly before hardware boot stages that still need VBIOS/FWSEC, GSP Falcon reset
+      and the SEC2 booter. On pre-GSP Pascal GP10x cards,
       `nouveau=mem` adds a BAR0-window VRAM manager/self-test, `nouveau=vm` builds a
       GP100 49-bit 2 MiB-page VMM tree and BAR1 context, and `nouveau=cmd`/`ring`
       sets up a minimal PFIFO/GPFIFO channel and requires real GET-pointer completion

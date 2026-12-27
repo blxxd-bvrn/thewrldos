@@ -354,9 +354,12 @@ typedef struct {
     void (*log)(void *ctx, const char *fmt, ...);
     void (*delay_ms)(void *ctx, uint32_t ms);
     /* Optional hardware stages. The real backend leaves these NULL until
-     * VBIOS/FWSEC and the SEC2 booter are implemented. */
+     * VBIOS/FWSEC, GSP Falcon reset/select and the SEC2 booter are implemented.
+     * rm_init is optional and runs after GSP_INIT_DONE when supplied. */
     gsp_err_t (*fwsec_frts)(void *ctx, gsp_state_t *g);
+    gsp_err_t (*falcon_reset)(void *ctx, gsp_state_t *g);
     gsp_err_t (*sec2_booter_load)(void *ctx, gsp_state_t *g);
+    gsp_err_t (*rm_init)(void *ctx, gsp_state_t *g);
 } gsp_ops_t;
 
 typedef struct {
@@ -443,7 +446,9 @@ struct gsp_state {
     char stage[40];
     char last_error[192];
     int frts_called;
+    int falcon_called;
     int booter_called;
+    int rm_init_called;
 };
 
 gsp_err_t gsp_prepare(gsp_state_t *g, const gsp_config_t *cfg, const gsp_ops_t *ops,

@@ -29,8 +29,12 @@ New files:
   parsing and validation.
 - `src/kernel/gsp.c` – WPR/radix3/LIBOS/shared-queue layout, RPC framing,
   registry RPC, boot-stage orchestration and diagnostics.
-- `src/kernel/gsp_nouveau.c` – kernel glue for the `nouveau=gsp` and
-  `nouveau=gspdiag` options.
+- `src/kernel/gsp_nouveau.c` – kernel glue for the `nouveau=gsp`,
+  `nouveau=gspdiag` and `nouveau=gspbootpre` options.
+- `src/kernel/gsp_hw.c` / `src/include/gsp_hw.h` – read-only GSP hardware
+  preflight: reads BOOT0/BOOT1, Falcon, FB and VGA-workspace registers, checks
+  the prepared WPR/FRTS layout and reports which hardware-stage hooks are
+  missing. It never writes MMIO.
 - `tools/gsptest.c` – host tests with a mocked GPU, DMA and synthetic
   firmware containers; built by `make check-gsp`.
 - `tools/gsp-firmware.py` – validates and installs user-supplied NVIDIA GSP
@@ -128,7 +132,8 @@ the `0x100ce0` lmag/lsca encoding on Turing, unless the caller supplies
 | --- | --- |
 | `nouveau=probe` (default) | Existing read-only PCI/BAR0 BOOT0/BOOT1 probe. No GSP loading, no MMIO writes. |
 | `nouveau=gspdiag` | Loads and validates the firmware bundle, reads FB/VGA registers, prepares the complete boot layout in RAM and prints a diagnostic report. **No MMIO writes.** |
-| `nouveau=gsp` | Same preparation, then starts the boot-stage runner. In the current real backend it stops before the first hardware stage because VBIOS/FWSEC and SEC2 booter hooks are not implemented; it performs **no GPU MMIO writes** in that case. |
+| `nouveau=gsp` | Same preparation and hardware preflight, then starts the boot-stage runner. In the current real backend it stops before the first hardware stage because VBIOS/FWSEC, GSP Falcon reset and SEC2 booter hooks are not implemented; it performs **no GPU MMIO writes** in that case. |
+| `nouveau=gspbootpre` | Read-only hardware preflight (works with or without the firmware bundle): loads/validates the bundle if present, reads BOOT0/BOOT1/Falcon/FB/VGA registers, checks the WPR/FRTS layout and lists the next missing stage hook. **No MMIO writes, no GPU boot.** |
 | `nouveau=modeset` | Rejected on GSP-required cards; see [NOUVEAU.md](NOUVEAU.md) for the conservative pre-GSP legacy scanout and Pascal `mem`/`vm`/`cmd` stages. |
 
 On Fermi/Kepler/Maxwell/Pascal/Volta cards, `nouveau=gsp`/`gspdiag` reports
@@ -172,11 +177,14 @@ The following stages are not implemented in this change:
 7. **Physical validation** on real NVIDIA hardware. QEMU has no emulated
    NVIDIA GPU, so only host mocks and synthetic firmware are tested here.
 
-`gsp_boot()` represents the missing hardware stages as `fwsec_frts` and
-`sec2_booter_load` hooks on the backend. Host tests provide mocks for those
-hooks and verify the complete stage order, MMIO writes and RPC exchange. The
-real backend leaves them `NULL`, so it refuses the boot cleanly instead of
-writing registers partially.
+`gsp_boot()` represents the missing hardware stages as `fwsec_frts`,
+`falcon_reset`, `sec2_booter_load` and optional `rm_init` hooks on the backend.
+Host tests provide mocks for those hooks and verify the complete stage order,
+MMIO writes and RPC exchange. The real backend leaves them `NULL`, so
+`nouveau=gsp` refuses the boot cleanly instead of writing registers partially,
+while `nouveau=gspbootpre` logs the board/layout preflight and the next missing
+stage (`FWsec-FRTS`, `GSP Falcon reset/select`, `SEC2 booter load` or
+`GSP-RM init RPCs`).
 
 ## Testing
 
@@ -189,6 +197,8 @@ The host suite covers chip mapping, ELF/BIN/HS/bootloader parsing and
 truncation rejection, lowest-version/chip-fallback loading, DMA/radix3/LIBOS
 layout, 535/570 GSP arguments, WPR metadata, queue framing/checksum/wrap/full
 conditions, registry RPC contents, RPC transaction success/event skip/timeout/
-error paths, boot-stage hook ordering and refusal without hooks, dry-run
-behavior, and FB/VGA register decoding. No test in this suite touches real
-NVIDIA firmware or hardware.
+error paths, boot-stage hook ordering (FWsec/FRTS, Falcon, SEC2 booter, RM init)
+and refusal without hooks, dry-run behavior, FB/VGA register decoding, and the
+read-only hardware preflight (BOOT/Falcon/FB/VGA reads, layout bounds, missing
+hook reporting, no writes). No test in this suite touches real NVIDIA firmware
+or hardware.

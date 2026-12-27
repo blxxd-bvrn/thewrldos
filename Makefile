@@ -1074,9 +1074,9 @@ check-nouveau: build64/nouveautest build64/nouveaucoretest
 	./build64/nouveautest
 	./build64/nouveaucoretest
 # GSP firmware loader/layout/RPC/boot-stage host tests (mock DMA/MMIO/files).
-build64/gsptest: tools/gsptest.c src/kernel/gsp.c src/kernel/gsp_fw.c src/include/gsp.h $(wildcard src/include/*.h)
+build64/gsptest: tools/gsptest.c src/kernel/gsp.c src/kernel/gsp_fw.c src/kernel/gsp_hw.c src/include/gsp.h src/include/gsp_hw.h $(wildcard src/include/*.h)
 	@mkdir -p build64
-	$(HOSTCC) $(SHADER_HOST_FLAGS) -DGSP_HOST_TEST -o $@ tools/gsptest.c src/kernel/gsp.c src/kernel/gsp_fw.c
+	$(HOSTCC) $(SHADER_HOST_FLAGS) -DGSP_HOST_TEST -o $@ tools/gsptest.c src/kernel/gsp.c src/kernel/gsp_fw.c src/kernel/gsp_hw.c
 check-gsp: build64/gsptest
 	./build64/gsptest
 check-modeset: build64/modesettest

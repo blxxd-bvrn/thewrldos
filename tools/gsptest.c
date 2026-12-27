@@ -3,6 +3,7 @@
  * synthetic containers built here. No NVIDIA blob or hardware is needed. */
 #include "kernel.h"
 #include "gsp.h"
+#include "gsp_hw.h"
 
 extern int printf(const char *, ...);
 extern int vsnprintf(char *, size_t, const char *, va_list);
@@ -181,6 +182,7 @@ static uint64_t next_phys;
 static uint32_t mmio_reads[64], mmio_writes_off[64], mmio_writes_val[64];
 static int nreads, nwrites;
 static uint32_t reg_fb_ga10x, reg_fb_gp10x, reg_vga;
+static uint32_t reg_boot0, reg_boot1, reg_falcon_app, reg_falcon_doorbell;
 static char logs[16][256];
 static int nlogs;
 
@@ -193,10 +195,16 @@ static void reset_mocks(void) {
     memset(mmio_writes_val, 0, sizeof mmio_writes_val);
     memset(logs, 0, sizeof logs);
     reg_fb_ga10x = 8192; reg_fb_gp10x = 0; reg_vga = 0;
+    reg_boot0 = 0x12345678u; reg_boot1 = 0x9ABCDEF0u;
+    reg_falcon_app = 0x00AD1060u; reg_falcon_doorbell = 0;
 }
 static uint32_t mock_mmio_read(void *ctx, uint32_t off) {
     (void)ctx;
     if (nreads < 64) mmio_reads[nreads++] = off;
+    if (off == GSP_HW_REG_BOOT0) return reg_boot0;
+    if (off == GSP_HW_REG_BOOT1) return reg_boot1;
+    if (off == GSP_FALCON_BAR0_OFF + GSP_FALCON_REG_APP_VER) return reg_falcon_app;
+    if (off == GSP_FALCON_BAR0_OFF + GSP_FALCON_REG_DOORBELL) return reg_falcon_doorbell;
     if (off == GSP_FB_REG_GA10X_SIZE) return reg_fb_ga10x;
     if (off == GSP_FB_REG_GP10X_SIZE) return reg_fb_gp10x;
     if (off == GSP_VGA_WORKSPACE_REG) return reg_vga;
@@ -491,7 +499,8 @@ static void transact_delay(void *ctx, uint32_t ms) {
     free(buf);
 }
 
-static int frts_calls, booter_calls, order_count, order[8], frts_ret, booter_ret;
+static int frts_calls, falcon_calls, booter_calls, rm_calls, order_count, order[8];
+static int frts_ret, falcon_ret, booter_ret, rm_ret;
 static uint32_t frts_seen_size;
 static bool boot_sequence_init;
 
@@ -504,10 +513,18 @@ static gsp_err_t mock_frts(void *ctx, gsp_state_t *g) {
     if (!m || m->magic != GSP_WPR_META_MAGIC || m->revision != GSP_WPR_META_REVISION) frts_ret = GSP_ERR_HW;
     return (gsp_err_t)frts_ret;
 }
+static gsp_err_t mock_falcon(void *ctx, gsp_state_t *g) {
+    (void)ctx;
+    falcon_calls++;
+    if (order_count < 8) order[order_count++] = 2;
+    if (falcon_ret) return (gsp_err_t)falcon_ret;
+    const gsp_wpr_meta_t *m = (const gsp_wpr_meta_t *)g->wpr_meta;
+    return (m && m->magic == GSP_WPR_META_MAGIC) ? GSP_OK : GSP_ERR_HW;
+}
 static gsp_err_t mock_booter(void *ctx, gsp_state_t *g) {
     (void)ctx;
     booter_calls++;
-    if (order_count < 8) order[order_count++] = 2;
+    if (order_count < 8) order[order_count++] = 3;
     if (booter_ret) return (gsp_err_t)booter_ret;
     uint8_t *buf = malloc(GSP_MAX_RPC_SIZE);
     if (buf) {
@@ -520,6 +537,13 @@ static gsp_err_t mock_booter(void *ctx, gsp_state_t *g) {
     }
     push_rpc(g, true, GSP_EVENT_GSP_INIT_DONE, NULL, 0, 0);
     return GSP_OK;
+}
+static gsp_err_t mock_rm_init(void *ctx, gsp_state_t *g) {
+    (void)ctx;
+    rm_calls++;
+    if (order_count < 8) order[order_count++] = 4;
+    if (rm_ret) return (gsp_err_t)rm_ret;
+    return (g && g->prepared) ? GSP_OK : GSP_ERR_HW;
 }
 static gsp_err_t no_event_booter(void *ctx, gsp_state_t *g) { (void)ctx; (void)g; return GSP_OK; }
 
@@ -534,14 +558,19 @@ static gsp_err_t prepare_state(uint16_t device, const char *version, const char 
     last_appver = 0;
     add_bundle(device == 0x20B0 ? "ga100" : "ad106", version, sig_section,
                device == 0x20B0 ? 0x6A100u : 0x12345678u, 0x1234, 0x400, 7);
-    if (half_sec2) { ops.fwsec_frts = mock_frts; }
-    else if (!dry_run) { ops.fwsec_frts = mock_frts; ops.sec2_booter_load = mock_booter; }
+    if (half_sec2) { ops.fwsec_frts = mock_frts; ops.falcon_reset = mock_falcon; }
+    else if (!dry_run) {
+        ops.fwsec_frts = mock_frts; ops.falcon_reset = mock_falcon;
+        ops.sec2_booter_load = mock_booter; ops.rm_init = mock_rm_init;
+    }
     return gsp_prepare(&S, &cfg, &ops, &io, &srch);
 }
 
 static void test_layout_and_queue(void) {
     reset_mocks(); files_clear();
-    boot_sequence_init = false; frts_calls = booter_calls = 0; frts_ret = booter_ret = 0;
+    boot_sequence_init = false;
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    frts_ret = falcon_ret = booter_ret = rm_ret = 0;
     gsp_err_t e = prepare_state(0x2805, "570.144", ".fwsignature_ad10x", false, false);
     check("prepare ad106 OK", e == GSP_OK && S.prepared && !S.booted);
     if (!S.prepared) { failures++; checks++; return; }
@@ -751,43 +780,60 @@ static void test_boot_and_variants(void) {
     gsp_config_t cfg; memset(&cfg, 0, sizeof cfg);
     cfg.device = 0x20B0; cfg.fb_size = 8ull << 30; cfg.dry_run = false; cfg.rpc_timeout_polls = 4;
     cfg.wpr_os_carveout_size = 0; cfg.wpr_base_size = 8u << 20;
-    frts_calls = booter_calls = 0; frts_ret = booter_ret = 0; order_count = 0; boot_sequence_init = false;
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    frts_ret = falcon_ret = booter_ret = rm_ret = 0; order_count = 0; boot_sequence_init = false;
     gsp_err_t e = gsp_prepare(&S, &cfg, &ops, &io, &srch);
     check("GA100 prepare no FRTS", e == GSP_OK && S.layout.frts_size == 0 &&
           S.layout.frts_offset == gsp_align_down(S.layout.vga_workspace_offset, 0x20000));
     /* No hooks: must fail before any MMIO write or queue push. */
     e = gsp_boot(&S);
-    check("GA100 boot needs SEC2 hook", e == GSP_ERR_UNSUPPORTED_STAGE && strstr(S.last_error, "SEC2") &&
+    check("GA100 boot needs Falcon hook", e == GSP_ERR_UNSUPPORTED_STAGE && strstr(S.last_error, "Falcon") &&
           nwrites == 0 && !S.booted);
+    S.ops.falcon_reset = mock_falcon;
+    e = gsp_boot(&S);
+    check("GA100 boot needs SEC2 hook", e == GSP_ERR_UNSUPPORTED_STAGE && strstr(S.last_error, "SEC2") &&
+          nwrites == 0 && falcon_calls == 0 && !S.booted);
     /* Add both hooks: GA100 skips FWsec-FRTS and proceeds through the booter. */
     S.ops.fwsec_frts = mock_frts;
     S.ops.sec2_booter_load = mock_booter;
     nwrites = 0;
     e = gsp_boot(&S);
     check("GA100 boot fake path", e == GSP_OK && S.booted && !strcmp(gsp_state_stage(&S), "init_done") &&
-          frts_calls == 0 && booter_calls == 1 && boot_sequence_init &&
+          frts_calls == 0 && falcon_calls == 1 && booter_calls == 1 && boot_sequence_init &&
+          order_count == 2 && order[0] == 2 && order[1] == 3 &&
           nwrites >= 2 && mmio_writes_off[0] == GSP_FALCON_BAR0_OFF + GSP_FALCON_REG_DOORBELL &&
           mmio_writes_off[1] == GSP_FALCON_BAR0_OFF + GSP_FALCON_REG_APP_VER &&
           mmio_writes_val[1] == 0xABCDEF01);
     gsp_release(&S);
 
-    /* AD106 requires FRTS before the booter. */
+    /* AD106 requires FRTS, Falcon and SEC2 hooks before the booter. */
     reset_mocks(); files_clear();
-    frts_calls = booter_calls = 0; order_count = 0; frts_ret = booter_ret = 0; boot_sequence_init = false;
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    order_count = 0; frts_ret = falcon_ret = booter_ret = rm_ret = 0; boot_sequence_init = false;
     e = prepare_state(0x2805, "570.144", ".fwsignature_ad10x", false, false);
     check("ad106 prepare with hooks OK", e == GSP_OK);
-    /* Remove one hook to verify no writes on refusal. */
+    /* Remove hooks one by one to verify no writes on refusal. */
     S.ops.fwsec_frts = NULL;
     nwrites = 0;
     e = gsp_boot(&S);
     check("AD106 boot needs FRTS hook", e == GSP_ERR_UNSUPPORTED_STAGE && strstr(S.last_error, "FWsec") &&
-          nwrites == 0 && frts_calls == 0 && booter_calls == 0);
-    S.ops.fwsec_frts = mock_frts;
+          nwrites == 0 && frts_calls == 0 && falcon_calls == 0 && booter_calls == 0);
+    S.ops.fwsec_frts = mock_frts; S.ops.falcon_reset = NULL;
+    e = gsp_boot(&S);
+    check("AD106 boot needs Falcon hook", e == GSP_ERR_UNSUPPORTED_STAGE && strstr(S.last_error, "Falcon") &&
+          nwrites == 0 && frts_calls == 0 && falcon_calls == 0 && booter_calls == 0);
+    S.ops.falcon_reset = mock_falcon; S.ops.sec2_booter_load = NULL;
+    e = gsp_boot(&S);
+    check("AD106 boot needs SEC2 hook", e == GSP_ERR_UNSUPPORTED_STAGE && strstr(S.last_error, "SEC2") &&
+          nwrites == 0 && frts_calls == 0 && falcon_calls == 0 && booter_calls == 0);
+    S.ops.sec2_booter_load = mock_booter;
     nwrites = 0;
     e = gsp_boot(&S);
-    check("AD106 full fake boot order", e == GSP_OK && S.booted && frts_calls == 1 && booter_calls == 1 &&
-          order_count == 2 && order[0] == 1 && order[1] == 2 && frts_seen_size == 0x100000 &&
-          boot_sequence_init && nwrites == 2 && mmio_writes_val[1] == 0x12345678);
+    check("AD106 full fake boot order", e == GSP_OK && S.booted &&
+          frts_calls == 1 && falcon_calls == 1 && booter_calls == 1 && rm_calls == 1 &&
+          S.frts_called == 1 && S.falcon_called == 1 && S.booter_called == 1 && S.rm_init_called == 1 &&
+          order_count == 4 && order[0] == 1 && order[1] == 2 && order[2] == 3 && order[3] == 4 &&
+          frts_seen_size == 0x100000 && boot_sequence_init && nwrites == 2 && mmio_writes_val[1] == 0x12345678);
     gsp_release(&S);
 
     /* Dry-run refuses boot. */
@@ -798,22 +844,39 @@ static void test_boot_and_variants(void) {
 
     /* Hook failures propagate. */
     reset_mocks(); files_clear();
-    frts_ret = GSP_ERR_HW; booter_ret = 0; frts_calls = booter_calls = 0;
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    frts_ret = GSP_ERR_HW; falcon_ret = booter_ret = rm_ret = 0;
     e = prepare_state(0x2805, "570.144", ".fwsignature_ad10x", false, false);
     e = gsp_boot(&S);
-    check("FRTS failure propagates", e == GSP_ERR_HW && frts_calls == 1 && booter_calls == 0 && !S.booted);
-    frts_ret = 0; booter_ret = GSP_ERR_IO; booter_calls = 0;
+    check("FRTS failure propagates", e == GSP_ERR_HW && frts_calls == 1 && falcon_calls == 0 &&
+          booter_calls == 0 && rm_calls == 0 && !S.booted);
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    frts_ret = 0; falcon_ret = GSP_ERR_HW;
     e = gsp_boot(&S);
-    check("booter failure propagates", e == GSP_ERR_IO && booter_calls == 1 && !S.booted);
+    check("Falcon reset failure propagates", e == GSP_ERR_HW && frts_calls == 1 && falcon_calls == 1 &&
+          booter_calls == 0 && rm_calls == 0 && !S.booted);
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    falcon_ret = 0; booter_ret = GSP_ERR_IO;
+    e = gsp_boot(&S);
+    check("booter failure propagates", e == GSP_ERR_IO && frts_calls == 1 && falcon_calls == 1 &&
+          booter_calls == 1 && rm_calls == 0 && !S.booted);
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    booter_ret = 0; rm_ret = GSP_ERR_RPC;
+    e = gsp_boot(&S);
+    check("GSP-RM init failure propagates", e == GSP_ERR_RPC && rm_calls == 1 &&
+          strstr(S.last_error, "GSP-RM") && !S.booted);
     gsp_release(&S);
 
     /* Init-done timeout. */
     reset_mocks(); files_clear();
+    frts_calls = falcon_calls = booter_calls = rm_calls = 0;
+    frts_ret = falcon_ret = booter_ret = rm_ret = 0;
     e = prepare_state(0x2805, "570.144", ".fwsignature_ad10x", false, false);
     S.ops.sec2_booter_load = no_event_booter;
     S.cfg.rpc_timeout_polls = 3;
     e = gsp_boot(&S);
-    check("init-done timeout", e == GSP_ERR_TIMEOUT && strstr(S.last_error, "GSP_INIT_DONE") && !S.booted);
+    check("init-done timeout", e == GSP_ERR_TIMEOUT && strstr(S.last_error, "GSP_INIT_DONE") &&
+          rm_calls == 0 && !S.booted);
     gsp_release(&S);
 
     /* Variants: vga workspace register, 535/GA100 and errors. */
@@ -868,12 +931,66 @@ static void test_boot_and_variants(void) {
     gsp_release(&tmp);
 }
 
+static void test_preflight(void) {
+    reset_mocks(); files_clear();
+    gsp_err_t e = prepare_state(0x2805, "570.144", ".fwsignature_ad10x", false, false);
+    check("preflight prepare ad106", e == GSP_OK && S.prepared);
+    gsp_hw_preflight_t pf;
+    char rep[640];
+    nwrites = 0;
+    e = gsp_hw_preflight(&S, &pf, rep, sizeof rep);
+    check("preflight reads Ada board registers read-only",
+          e == GSP_OK && pf.device == 0x2805 && !strcmp(pf.chip, "ad106") &&
+          !strcmp(pf.family, "ga10x") && pf.boot0 == reg_boot0 && pf.boot1 == reg_boot1 &&
+          pf.boot_live && pf.falcon_app_ver == reg_falcon_app &&
+          pf.falcon_doorbell == reg_falcon_doorbell && nwrites == 0);
+    check("preflight reports prepared firmware and layout",
+          pf.firmware_loaded && pf.layout_valid && pf.need_frts && pf.frts_in_range &&
+          pf.wpr_in_range && pf.fb_size_valid && pf.fb_size == (8ull << 30) &&
+          pf.vga_workspace_valid && pf.vga_workspace == (8ull << 30) - (1ull << 20));
+    check("preflight reports supplied hooks ready",
+          pf.fwsec_frts_ready && pf.falcon_reset_ready && pf.sec2_booter_ready &&
+          pf.rm_init_ready && strstr(gsp_hw_next_stage(&pf), "none") != NULL &&
+          strstr(rep, "GSP-HW preflight") != NULL && strstr(rep, "next missing=none") != NULL);
+
+    S.ops.falcon_reset = NULL;
+    S.ops.rm_init = NULL;
+    nlogs = 0; nwrites = 0;
+    gsp_hw_log_preflight(&S);
+    e = gsp_hw_preflight(&S, &pf, rep, sizeof rep);
+    check("preflight reports missing Falcon/RM hooks",
+          e == GSP_OK && !pf.falcon_reset_ready && !pf.rm_init_ready &&
+          !strcmp(gsp_hw_next_stage(&pf), "GSP Falcon reset/select") &&
+          nwrites == 0 && logs_contain("gsp-hw: preflight") &&
+          logs_contain("FalconReset=0") && logs_contain("RMInit=0") &&
+          logs_contain("read-only preflight"));
+    gsp_release(&S);
+
+    /* No firmware yet: board info still read-only, next stage is the bundle. */
+    reset_mocks(); files_clear();
+    gsp_state_t U; memset(&U, 0, sizeof U);
+    U.chip = *gsp_chip_for_device(0x2805); U.have_chip = true; U.ops = make_ops();
+    nwrites = 0;
+    e = gsp_hw_preflight(&U, &pf, rep, sizeof rep);
+    check("preflight without firmware reports bundle missing",
+          e == GSP_OK && !pf.firmware_loaded && !pf.layout_valid && pf.boot_live &&
+          !strcmp(gsp_hw_next_stage(&pf), "firmware bundle/layout") &&
+          strstr(rep, "firmware=0") != NULL && nwrites == 0);
+
+    /* Dead all-ones BOOT words are reported, not treated as live. */
+    reg_boot0 = reg_boot1 = 0xFFFFFFFFu;
+    e = gsp_hw_preflight(&U, &pf, rep, sizeof rep);
+    check("preflight detects dead BOOT0/BOOT1", e == GSP_OK && !pf.boot_live);
+    files_clear();
+}
+
 int main(void) {
     test_chip_and_errors();
     test_parsers();
     test_fw_loader();
     test_layout_and_queue();
     test_boot_and_variants();
+    test_preflight();
     files_clear();
     reset_mocks();
     printf("gsptest: %d checks, %d failures\n", checks, failures);

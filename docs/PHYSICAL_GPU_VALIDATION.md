@@ -196,6 +196,16 @@ self-test, plus a baseline `nouveau=off` boot proving firmware display and CPU
 fallback remain intact. A timed-out self-test with pinned VRAM is an expected
 fail-closed outcome, not a pass.
 
+For Turing/Ampere/Ada (GSP-required) cards, start with the **read-only** hardware
+preflight (`gpuval verbose nouveau=gspbootpre`, or the **NVIDIA - GSP hardware
+preflight (read-only)** boot-menu entry). It reads BOOT0/BOOT1, Falcon, FB and
+VGA-workspace registers, checks the prepared WPR/FRTS layout and logs the next
+missing stage hook (`FWsec-FRTS`, `GSP Falcon reset/select`, `SEC2 booter load`
+or `GSP-RM init RPCs`) without writing MMIO or booting the GPU. A supplied
+NVIDIA-signed firmware bundle can then be validated with `nouveau=gspdiag`;
+`nouveau=gsp` still stops cleanly before hardware boot until those hooks are
+implemented. Read-only probe/preflight logs are not 3D validation.
+
 ## Paravirtual virgl / VirtIO GPU 3D validation status
 
 `gpu3d_virgl.c` is host-tested through a mocked virtio-gpu transport

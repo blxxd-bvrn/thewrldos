@@ -265,6 +265,15 @@ static void validate_tests(void) {
           strstr(diag, "physical validation not performed"));
     check("validate stage summary mentions validation diagnostics",
           strstr(nouveau_stage_summary(), "validation diagnostics") != NULL);
+
+    reset(); bootinfo.cmdline = "nouveau=gspbootpre";
+    check("nouveau=gspbootpre requests the GSP preflight path",
+          nouveau_cmdline_requested());
+    check("host probe parses gspbootpre option",
+          nouveau_probe(&p) && nouveau_available() &&
+          strstr(nouveau_status(), "GSP option parsed") != NULL);
+    reset(); bootinfo.cmdline = "nouveau=gspbootpre,off";
+    check("gspbootpre,off is declined", !nouveau_cmdline_requested());
 }
 
 static void modeset_tests(void) {
