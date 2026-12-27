@@ -16,7 +16,11 @@ framebuffer / WRLD Basic Display path.
 
 For a step-by-step walkthrough of all validation levels, including the
 `tools/validate_virgl.py` real-host-GL runner and physical-machine boot options,
-see [GPU_VALIDATION_TUTORIAL.md](GPU_VALIDATION_TUTORIAL.md).
+see [GPU_VALIDATION_TUTORIAL.md](GPU_VALIDATION_TUTORIAL.md). The Limine and GRUB
+menus (and the installed system's Limine menu) also include a **GPU Validation**
+submenu with ready-made read-only, self-test, modeset and auto-run `GPUVERIFY`
+entries; `gpuval` entries save the kernel log to `C:\tmp\gpuval-report.log` and
+open it in Notepad.
 
 ## Host tests
 

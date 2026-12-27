@@ -1144,7 +1144,9 @@ The kernel is moving from C to Rust one module at a time. `rust/` is a `no_std` 
       `gpuval` boot-time read-only GPU report, and
       [GPU Validation Tutorial](docs/GPU_VALIDATION_TUTORIAL.md) for a step-by-step
       walkthrough (host tests, real virgl via `tools/validate_virgl.py`, VMware
-      SVGA3D and physical-machine boot options).
+      SVGA3D and physical-machine boot options). All boot menus also include a
+      **GPU Validation** submenu with ready-made read-only/stage/self-test entries,
+      auto-run `gpuverify`, and `gpuval` reports opened in Notepad.
     - **NVIDIA Nouveau-style probe, pre-GSP Pascal foundation and GSP firmware**
       (`nouveau`, `src/kernel/nouveau.c`, `nouveau_mem.c`, `nouveau_cmd.c`,
       `gsp.c`, `gsp_fw.c`, `gsp_nouveau.c`, `src/include/gsp.h`):

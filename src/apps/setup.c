@@ -577,8 +577,8 @@ static bool do_install(int disk, int slot, int mode) {
         ts_present();
     }
     if (use_limine) {
-        char cfg[2048];
-        snprintf(cfg, sizeof cfg,
+        char cfg[4096];
+        int co = snprintf(cfg, sizeof cfg,
             "# THE WRLD OS boot menu - written by Setup\n"
             "timeout: 4\n"
             "default_entry: 1\n"
@@ -596,8 +596,34 @@ static bool do_install(int disk, int slot, int mode) {
             "    protocol: multiboot2\n"
             "    path: boot():/boot/wrld.elf\n"
             "    cmdline: root=%08X safe\n"
-            "    resolution: 1024x768x32\n",
+            "    resolution: 1024x768x32\n\n",
             serial, serial, serial);
+        static const struct { const char *title, *opts; } gpu_boot[] = {
+            { "GPU report (read-only, opens in Notepad)", "gpuval verbose" },
+            { "GPU 3D verifier (auto-run GPUVERIFY at logon)", "gpuverify verbose" },
+            { "GPU 3D verifier with CPU/GPU windows", "gpuverify=show verbose" },
+            { "Intel Gen9 - read-only validation", "gpuval verbose intelgpu=validate" },
+            { "Intel Gen9 - 3D self-test (experimental)", "gpuval verbose intelgpu=3d" },
+            { "Intel Gen9 - modeset commit (experimental, rolls back)", "gpuval verbose intelgpu=modeset" },
+            { "AMD GCN - read-only validation", "gpuval verbose amdgpu=validate" },
+            { "AMD GCN - 3D self-test (experimental)", "gpuval verbose amdgpu=3d" },
+            { "NVIDIA - read-only validation", "gpuval verbose nouveau=validate" },
+            { "NVIDIA - GSP firmware diagnostics (read-only)", "gpuval verbose nouveau=gspdiag" },
+            { "NVIDIA Pascal - memory/VMM/PFIFO self-test (experimental)", "gpuval verbose nouveau=all" },
+        };
+        if (co > 0 && (size_t)co < sizeof cfg) {
+            co += snprintf(cfg + co, sizeof cfg - (size_t)co,
+                "/GPU Validation (read-only first)\n"
+                "    comment: Read-only entries first; experimental entries may fall back to CPU/Basic Display.\n");
+            for (size_t i = 0; i < sizeof gpu_boot / sizeof gpu_boot[0] && co > 0 && (size_t)co < sizeof cfg; i++) {
+                co += snprintf(cfg + co, sizeof cfg - (size_t)co,
+                    "//%s\n"
+                    "    protocol: multiboot2\n"
+                    "    path: boot():/boot/wrld.elf\n"
+                    "    cmdline: root=%08X %s\n\n",
+                    gpu_boot[i].title, serial, gpu_boot[i].opts);
+            }
+        }
         if (!vol_write(v, "boot\\limine\\limine.conf", cfg, strlen(cfg), false)) {
             message_screen("Setup could not write the Limine boot menu to the disk.\n\nPress ENTER to return.", "ENTER=Continue");
             vol_unmount(v); bootfiles_free(&bf); return false;

@@ -149,6 +149,22 @@ Exit status is `0` only when the pass pattern appears and no failure pattern
 (`GPUVERIFY FAILED`, `EXCEPTION`, `PAGE_FAULT`, virtio-gpu transfer/flush or
 submit rejection) appears.
 
+### Boot-menu shortcut (no Command Prompt needed)
+
+The Limine and GRUB menus include a **GPU Validation** submenu with these
+ready-made entries:
+
+- **GPU 3D verifier (auto-run GPUVERIFY at logon)** — boots with `gpuverify`;
+  after you press Enter/Space at the welcome screen, the desktop starts and
+  `C:\Samples\gpuverify.exe` runs automatically. Its `GPUVERIFY` results appear
+  in the serial log (`-serial file:...` or a serial console).
+- **GPU 3D verifier with CPU/GPU windows** — boots with `gpuverify=show`, which
+  opens the CPU and GPU result windows while still logging the results.
+
+This works for QEMU `virtio-vga-gl`, VMware SVGA3D and any other supported
+paravirtual 3D backend. It does not replace the serial-log check: a real pass must
+still show `GPUVERIFY passed 36 checks` with GPU draws and zero CPU draws.
+
 ### Manual equivalent
 
 If you prefer to drive the VM yourself:
@@ -289,17 +305,45 @@ claiming a pass.
   `nouveau=off`, safe mode. If the screen goes blank, power-cycle and boot with
   `video=basic` or the vendor `off` option.
 
-### How to add boot options
+### Ready-made GPU validation boot menu entries
+
+All live images (`wrldos64.iso`, `wrldos32.iso`, `wrldos.iso`, `wrldos-grub.iso`)
+now have a **GPU Validation (read-only first)** submenu; installed systems get the
+same submenu in their Limine boot menu. No command-line editing is needed:
+
+| Menu entry | Kernel command line | What happens |
+| --- | --- | --- |
+| GPU report (read-only, opens in Notepad) | `gpuval verbose` | Writes the kernel log to `C:\tmp\gpuval-report.log` and opens it in Notepad after logon |
+| GPU 3D verifier (auto-run GPUVERIFY at logon) | `gpuverify verbose` | Runs `C:\Samples\gpuverify.exe` automatically after logon; results go to the serial log |
+| GPU 3D verifier with CPU/GPU windows | `gpuverify=show verbose` | Same, with `--show` windows comparing CPU and GPU images |
+| Intel Gen9 - read-only validation | `gpuval verbose intelgpu=validate` | Read-only Intel Gen9 snapshot; log opens in Notepad |
+| Intel Gen9 - 3D self-test (experimental) | `gpuval verbose intelgpu=3d` | Opt-in GTT/RCS + Gen9 3D colour/depth self-test; falls back to CPU on failure |
+| Intel Gen9 - modeset commit (experimental, rolls back) | `gpuval verbose intelgpu=modeset` | Same-mode full modeset commit with snapshot rollback |
+| AMD GCN - read-only validation | `gpuval verbose amdgpu=validate` | Read-only AMD DCE timing/plane/clock snapshot |
+| AMD GCN - 3D self-test (experimental) | `gpuval verbose amdgpu=3d` | Opt-in VRAM/ring + GCN 3D colour/depth self-test; CPU fallback on failure |
+| NVIDIA - read-only validation | `gpuval verbose nouveau=validate` | Read-only NVIDIA BAR0/BOOT0/BOOT1 validation |
+| NVIDIA - GSP firmware diagnostics (read-only) | `gpuval verbose nouveau=gspdiag` | Read-only firmware-bundle/layout diagnostics (needs a supplied firmware bundle on Turing+) |
+| NVIDIA Pascal - memory/VMM/PFIFO self-test (experimental) | `gpuval verbose nouveau=all` | Opt-in Pascal GP10x memory/VMM/PFIFO self-test (no 3D backend) |
+
+`gpuval` entries automatically save the full kernel log to
+`C:\tmp\gpuval-report.log` and open it in Notepad after logon, so you do not
+need to type `dmesg`. Read-only entries are safe to try first; the experimental
+entries may fail closed and keep CPU/Basic Display active. Keep the serial log or
+a photo of Notepad as evidence.
+
+### Custom boot options (if needed)
 
 Kernel options go on the entry's command line:
 
-- On a Limine medium or installed system, add the options to the entry's
-  `cmdline:` line in `limine/limine.conf` (or `C:\boot\limine\limine.conf` on a
-  FAT32 install).
+- On a Limine medium or installed system, edit the entry's `cmdline:` line in
+  `limine/limine.conf` (or `C:\boot\limine\limine.conf` on a FAT32 install), or
+  use the bootloader editor if enabled.
 - For a quick one-off test, boot the GRUB fallback image (`wrldos-grub.iso`) and
   press `e` on the menu entry to append options, or prepare a temporary Limine
   config on a test USB.
-- Options can be combined; for example `gpuval intelgpu=validate`.
+- Options can be combined; for example `gpuval intelgpu=validate`. The
+  `gpuverify` / `gpuverify=show` and `gpuval` auto-open helpers work with any
+  custom combination.
 
 ### Step A: baseline and read-only report (all cards)
 

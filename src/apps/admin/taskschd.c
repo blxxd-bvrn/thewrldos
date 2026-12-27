@@ -3,6 +3,7 @@
  * C:\WRLD\Tasks\tasks.txt; sched_tick (from the desktop's tick) starts the ones that are due,
  * and sched_logon runs the "At log on" tasks and the Start menu's Startup folder. */
 #include "admin.h"
+#include "bootinfo.h"
 
 #define TASK_DIR "C:\\WRLD\\Tasks"
 #define TASK_FILE TASK_DIR "\\tasks.txt"
@@ -117,9 +118,36 @@ void sched_tick(void) {
         if (due) run_task(i, false);
     }
 }
+static bool boot_option(const char *token) {
+    const char *p = bootinfo.cmdline;
+    if (!p) return false;
+    size_t len = strlen(token);
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        const char *start = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+        if ((size_t)(p - start) == len && !strncmp(start, token, len)) return true;
+    }
+    return false;
+}
 void sched_logon(void) {
     tasks_load();
     restore_point_daily();
+    /* Optional boot-menu helpers: save and open the GPU validation log, and
+     * optionally run the committed GPU pixel verifier after logon. */
+    if (boot_option("gpuverify") || boot_option("gpuverify=show")) {
+        bool show = boot_option("gpuverify=show");
+        char *c = strdup(show ? "C:\\Samples\\gpuverify.exe --show" : "C:\\Samples\\gpuverify.exe");
+        if (c) { klog("startup: GPU verification requested by boot option%s", show ? " (show images)" : ""); wm_defer(run_cmd_later, c); }
+    }
+    if (boot_option("gpuval")) {
+        vfs_mkdir_p("C:\\tmp");
+        const char *log = klog_buffer();
+        if (vfs_write_file("C:\\tmp\\gpuval-report.log", log, (uint32_t)strlen(log))) {
+            klog("gpuval: report written to C:\\tmp\\gpuval-report.log");
+            shell_open_later("C:\\tmp\\gpuval-report.log");
+        }
+    }
     vfs_mkdir_p(STARTUP_DIR);
     if (policy_on("pol_nostartup")) { klog("startup: not run (Group Policy)"); return; }
     const char *v = settings_get("msc_startup");
